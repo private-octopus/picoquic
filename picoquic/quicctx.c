@@ -2164,7 +2164,8 @@ void picoquic_delete_abandoned_paths(picoquic_cnx_t* cnx, uint64_t current_time,
         /* Verify that if one path is demoted, the other
          * becomes available */
         for (int i = 0; i < cnx->nb_paths; i++) {
-            if (cnx->path[i]->path_is_demoted) {
+            /* A path that waits for a peer CID cannot replace the demoted path */
+            if (cnx->path[i]->path_is_demoted || cnx->path[i]->first_tuple->p_remote_cnxid == NULL) {
                 continue;
             }
             if (cnx->path[i]->path_is_backup && path_backup < 0) {

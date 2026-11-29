@@ -642,6 +642,16 @@ const uint8_t* picoquic_parse_new_connection_id_frame(const uint8_t* bytes, cons
     return bytes;
 }
 
+/* A path ID is abandoned when its CID list is deleted or demoted, or when its path is demoted. */
+static int picoquic_is_path_id_abandoned(picoquic_cnx_t* cnx, uint64_t unique_path_id)
+{
+    picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(cnx, unique_path_id, 0);
+    int path_index = picoquic_find_path_by_unique_id(cnx, unique_path_id);
+
+    return ((local_cnxid_list == NULL) ? unique_path_id < cnx->next_path_id_in_lists : local_cnxid_list->is_demoted) ||
+        (path_index >= 0 && cnx->path[path_index]->path_is_demoted);
+}
+
 const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max, uint64_t current_time, int is_mp)
 {
     /* store the connection ID in order to support future migration, or path creation. */
@@ -667,7 +677,7 @@ const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, cons
             picoquic_frame_type_new_connection_id);
         bytes = NULL;
     }
-    else if (cid_length > PICOQUIC_CONNECTION_ID_MAX_SIZE) {
+    else if (cid_length == 0 || cid_length > PICOQUIC_CONNECTION_ID_MAX_SIZE) {
         /* TODO: should be PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION if retire_before > sequence */
         picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_FRAME_FORMAT_ERROR,
             picoquic_frame_type_new_connection_id);
@@ -680,8 +690,7 @@ const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, cons
             (is_mp) ? picoquic_frame_type_path_new_connection_id : picoquic_frame_type_new_connection_id);
         bytes = NULL;
     }
-    else if (cnx->is_multipath_enabled && unique_path_id < cnx->next_path_id_in_lists &&
-        picoquic_find_or_create_local_cnxid_list(cnx, unique_path_id, 0) == NULL) {
+    else if (cnx->is_multipath_enabled && picoquic_is_path_id_abandoned(cnx, unique_path_id)) {
         /* Path ID already abandoned or skipped: ignore the frame, so no stash is created for it. */
     }
     else {
@@ -788,7 +797,8 @@ int picoquic_check_new_cid_needs_repeat(picoquic_cnx_t* cnx, const uint8_t* byte
     else {
         picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(cnx, unique_path_id, 0);
 
-        if (local_cnxid_list != NULL) {
+        /* The CID of an abandoned path ID is retired: do not repeat its frame */
+        if (local_cnxid_list != NULL && !(cnx->is_multipath_enabled && picoquic_is_path_id_abandoned(cnx, unique_path_id))) {
             picoquic_local_cnxid_t* local_cnxid = local_cnxid_list->local_cnxid_first;
             /* Locate the CID being acknowledged. if not present, do not repeat */
 

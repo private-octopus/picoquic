@@ -475,7 +475,8 @@ static size_t picoquic_retransmit_needed_packet(picoquic_cnx_t* cnx, picoquic_pa
                         if (cnx->is_multipath_enabled) {
                             int all_paths_dubious = 1;
                             for (int path_id = 0; path_id < cnx->nb_paths; path_id++) {
-                                if (cnx->path[path_id]->nb_retransmit == 0) {
+                                /* A path that waits for a peer CID sends nothing, so it has no losses to count */
+                                if (cnx->path[path_id]->nb_retransmit == 0 && cnx->path[path_id]->first_tuple->p_remote_cnxid != NULL) {
                                     all_paths_dubious = 0;
                                     break;
                                 }
@@ -496,7 +497,7 @@ static size_t picoquic_retransmit_needed_packet(picoquic_cnx_t* cnx, picoquic_pa
                     int all_paths_bad = 1;
                     if (cnx->is_multipath_enabled) {
                         for (int path_id = 0; path_id < cnx->nb_paths; path_id++) {
-                            if (cnx->path[path_id]->nb_retransmit <= 9) {
+                            if (cnx->path[path_id]->nb_retransmit <= 9 && cnx->path[path_id]->first_tuple->p_remote_cnxid != NULL) {
                                 all_paths_bad = 0;
                                 break;
                             }
