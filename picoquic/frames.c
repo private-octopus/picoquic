@@ -3139,8 +3139,13 @@ void picoquic_record_ack_packet_data(picoquic_ack_frame_data_t* ack_data, picoqu
             ack_data->rs_is_cwnd_limited = acked_packet->sent_cwin_limited;
             ack_data->is_set = 1;
         }
-        else if (is_path_limited) {
-            ack_data->rs_is_path_limited = 1;
+        else {
+            if (is_path_limited) {
+                ack_data->rs_is_path_limited = 1;
+            }
+            if (acked_packet->sent_cwin_limited) {
+                ack_data->rs_is_cwnd_limited = 1;
+            }
         }
         ack_data->data_acked += acked_packet->length;
     }

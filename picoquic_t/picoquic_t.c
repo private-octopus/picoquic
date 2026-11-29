@@ -223,6 +223,7 @@ static const picoquic_test_def_t test_table[] = {
     { "ack_loss_since_sent", ack_loss_since_sent_test },
     { "ack_delay_per_path", ack_delay_per_path_test },
     { "ack_old_packets_loss", ack_old_packets_loss_test },
+    { "ack_cwnd_limited", ack_cwnd_limited_test },
     { "persistent_congestion", persistent_congestion_test },
     { "ack_of_ack", ack_of_ack_test },
     { "ackfrq_basic", ackfrq_basic_test },

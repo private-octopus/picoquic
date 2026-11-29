@@ -701,6 +701,9 @@ void picoquic_queue_for_retransmit(picoquic_cnx_t* cnx, picoquic_path_t * path_x
             /* This packet filled the congestion window: the path is CWIN limited,
              * even if no further send attempt is made on it. */
             path_x->last_cwin_blocked_time = current_time;
+            if (cnx->cnx_state == picoquic_state_ready) {
+                packet->sent_cwin_limited = 1;
+            }
         }
         /* Update the pacing data */
         picoquic_update_pacing_after_send(path_x, length, current_time);
@@ -886,9 +889,6 @@ void picoquic_finalize_and_protect_packet_tuple(picoquic_cnx_t* cnx,
         packet->lost_prior = path_x->total_bytes_lost;
         packet->inflight_prior = path_x->bytes_in_transit;
         packet->delivered_app_limited = (cnx->cnx_state < picoquic_state_ready || path_x->delivered_limited_index != 0);
-        if (path_x->bytes_in_transit >= path_x->cwin && cnx->cnx_state == picoquic_state_ready) {
-            packet->sent_cwin_limited = 1;
-        }
 
         switch (packet->ptype) {
         case picoquic_packet_version_negotiation:

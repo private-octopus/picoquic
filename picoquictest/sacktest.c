@@ -1647,3 +1647,85 @@ int persistent_congestion_test(void)
     }
     return ret;
 }
+
+/* Verify that a packet filling cwin marks sent_cwin_limited and that multi-packet ACKs OR-merge it. */
+int ack_cwnd_limited_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    uint64_t current_time = 1000000;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_t* pkt1 = picoquic_create_packet(quic);
+        picoquic_packet_t* pkt2 = picoquic_create_packet(quic);
+        picoquic_ack_frame_data_t ack_data;
+
+        if (pkt1 == NULL || pkt2 == NULL) {
+            ret = -1;
+        }
+        else {
+            cnx->cnx_state = picoquic_state_ready;
+            path_x->cwin = 2000;
+            path_x->bytes_in_transit = 0;
+
+            pkt1->pc = picoquic_packet_context_application;
+            pkt1->ptype = picoquic_packet_1rtt_protected;
+            pkt1->sequence_number = 1;
+            pkt1->send_path = path_x;
+            pkt1->length = 1200;
+            pkt1->send_time = current_time - 30000;
+            picoquic_queue_for_retransmit(cnx, path_x, pkt1, 1200, current_time - 30000);
+
+            pkt2->pc = picoquic_packet_context_application;
+            pkt2->ptype = picoquic_packet_1rtt_protected;
+            pkt2->sequence_number = 2;
+            pkt2->send_path = path_x;
+            pkt2->length = 1200;
+            pkt2->send_time = current_time - 29000;
+            picoquic_queue_for_retransmit(cnx, path_x, pkt2, 1200, current_time - 29000);
+
+            /* pkt1 was below cwin (1200 < 2000); pkt2 filled/crossed cwin (2400 >= 2000). */
+            if (pkt1->sent_cwin_limited != 0 || pkt2->sent_cwin_limited != 1) {
+                DBG_PRINTF("Unexpected sent_cwin_limited: pkt1=%u, pkt2=%u",
+                    pkt1->sent_cwin_limited, pkt2->sent_cwin_limited);
+                ret = -1;
+            }
+            else {
+                /* Record pkt1 (0) first, then pkt2 (1): multi-packet ACK must preserve rs_is_cwnd_limited=1. */
+                memset(&ack_data, 0, sizeof(ack_data));
+                ack_data.acked_path = path_x;
+                picoquic_record_ack_packet_data(&ack_data, pkt1);
+                picoquic_record_ack_packet_data(&ack_data, pkt2);
+                if (ack_data.rs_is_cwnd_limited != 1) {
+                    DBG_PRINTF("Expected rs_is_cwnd_limited=1 after multi-packet ACK, got %u",
+                        ack_data.rs_is_cwnd_limited);
+                    ret = -1;
+                }
+            }
+        }
+        /* Dequeue packets cleanly before deleting minimal cnx. */
+        if (pkt1 != NULL && pkt1->is_queued_for_retransmit) {
+            picoquic_dequeue_retransmit_packet(cnx, &cnx->pkt_ctx[picoquic_packet_context_application], pkt1, 1, 0);
+            pkt1 = NULL;
+        }
+        if (pkt2 != NULL && pkt2->is_queued_for_retransmit) {
+            picoquic_dequeue_retransmit_packet(cnx, &cnx->pkt_ctx[picoquic_packet_context_application], pkt2, 1, 0);
+            pkt2 = NULL;
+        }
+        if (pkt1 != NULL) {
+            picoquic_recycle_packet(quic, pkt1);
+        }
+        if (pkt2 != NULL) {
+            picoquic_recycle_packet(quic, pkt2);
+        }
+    }
+
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}

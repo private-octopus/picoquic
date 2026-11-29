@@ -140,6 +140,7 @@ int sack_list_horizon_backward_test(void);
 int ack_loss_since_sent_test(void);
 int ack_delay_per_path_test(void);
 int ack_old_packets_loss_test(void);
+int ack_cwnd_limited_test(void);
 int persistent_congestion_test(void);
 int tls_api_two_connections_test(void);
 int cleartext_aead_test(void);

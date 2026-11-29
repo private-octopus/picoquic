@@ -806,6 +806,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(ack_cwnd_limited)
+        {
+            int ret = ack_cwnd_limited_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(persistent_congestion)
         {
             int ret = persistent_congestion_test();
