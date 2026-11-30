@@ -3924,6 +3924,30 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+
+        TEST_METHOD(bdp_retry) {
+            int ret = bdp_retry_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(bdp_zero_rtt_loss) {
+            int ret = bdp_zero_rtt_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(bdp_client_frame_each) {
+            int ret = bdp_client_frame_each_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(bdp_client_frame_path) {
+            int ret = bdp_client_frame_path_test();
+
+            Assert::AreEqual(ret, 0);
+        }
         TEST_METHOD(bbr1_seed_startup) {
             int ret = bbr1_seed_startup_test();
 
@@ -4641,6 +4665,18 @@ namespace UnitTest1
 
         TEST_METHOD(multipath_max_path_id_repeat) {
             int ret = multipath_max_path_id_repeat_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_abandon_repeat) {
+            int ret = multipath_abandon_repeat_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_observed_address_repeat) {
+            int ret = multipath_observed_address_repeat_test();
 
             Assert::AreEqual(ret, 0);
         }
