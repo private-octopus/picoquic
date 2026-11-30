@@ -466,6 +466,33 @@ int cc_ns_varylink_test(void)
     return picoquic_ns(&spec, NULL);
 }
 
+/* Check that BBR raises inflight_hi after a lossy episode: if it stays frozen, the transfer takes more than 8 seconds instead of 6. */
+static char const* cc_bbr_inflight_hi_scenario = "=b1:*1:397:7500000;";
+
+picoquic_ns_link_spec_t cc_bbr_inflight_hi_spec[] = {
+    { 1000000,  0.02,  0.02, 25000, 0, 40000, 0, 0, 0, 0 },
+    { 2000000,  0.005,  0.005, 25000, 0, 40000, 0, 3, 8, 0 },
+    { UINT64_MAX,  0.02,  0.02, 25000, 0, 40000, 0, 0, 0, 0 }
+};
+
+int cc_ns_bbr_inflight_hi_test(void)
+{
+    picoquic_ns_spec_t spec = { 0 };
+    picoquic_connection_id_t icid = { { 0xcc, 0x14, 0xbb, 0, 0, 0, 0, 0}, 8 };
+    spec.main_cc_algo = picoquic_bbr_algorithm;
+    spec.main_scenario_text = cc_bbr_inflight_hi_scenario;
+    spec.nb_connections = 1;
+    spec.data_rate_in_gbps = 0.02;
+    spec.latency = 25000;
+    spec.main_target_time = 7200000;
+    spec.queue_delay_max = 40000;
+    spec.icid = icid;
+    spec.vary_link_nb = sizeof(cc_bbr_inflight_hi_spec) / sizeof(picoquic_ns_link_spec_t);
+    spec.vary_link_spec = cc_bbr_inflight_hi_spec;
+
+    return picoquic_ns(&spec, NULL);
+}
+
 /* Check using seed bandwidth and seed RTT for a satellite test.
 * Without setting the seed parameters, this test completes in
 * 7.25 seconds. If the seed is properly set, it completes in

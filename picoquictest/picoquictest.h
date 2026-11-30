@@ -472,6 +472,7 @@ int cc_ns_wifi_suspension_test(void);
 int cc_ns_wifi_bad_cubic_test(void);
 int cc_ns_wifi_bad_bbr_test(void);
 int cc_ns_varylink_test(void);
+int cc_ns_bbr_inflight_hi_test(void);
 int cc_ns_satellite_test(void);
 int cc_ns_media_test(void);
 int cc_ns_media_repeat_test(void);

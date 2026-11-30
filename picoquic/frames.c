@@ -3136,7 +3136,6 @@ void picoquic_record_ack_packet_data(picoquic_ack_frame_data_t* ack_data, picoqu
             ack_data->lost_prior = acked_packet->lost_prior;
             ack_data->inflight_prior = acked_packet->inflight_prior;
             ack_data->rs_is_path_limited = is_path_limited;
-            ack_data->rs_is_cwnd_limited = acked_packet->sent_cwin_limited;
             ack_data->is_set = 1;
         }
         else if (is_path_limited) {
@@ -3242,7 +3241,8 @@ void picoquic_process_ack_frame_data(picoquic_cnx_t* cnx, int epoch, int pc, uin
             ack_state.nb_bytes_delivered_since_packet_sent = acked_path->delivered - ack_data->delivered_prior;
             ack_state.inflight_prior = ack_data->inflight_prior;
             ack_state.is_app_limited = ack_data->rs_is_path_limited;
-            ack_state.is_cwnd_limited = ack_data->rs_is_cwnd_limited;
+            /* CWIN limited at any time since the acked packet was sent, i.e., in the last round trip. */
+            ack_state.is_cwnd_limited = (acked_path->last_cwin_blocked_time >= ack_data->largest_sent_time);
             acked_path->is_lost_feedback_notified = 0;
             cnx->congestion_alg->alg_notify(cnx, acked_path,
                 picoquic_congestion_notification_acknowledgement,
