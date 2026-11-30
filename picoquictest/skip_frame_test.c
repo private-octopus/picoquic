@@ -1583,7 +1583,6 @@ void frame_init_test_packet(picoquic_packet_t* p, picoquic_cnx_t* cnx, int epoch
     unsigned int is_multipath_probe : 1;
     unsigned int is_ack_trap : 1;
     unsigned int delivered_app_limited : 1;
-    unsigned int sent_cwin_limited : 1;
     unsigned int is_preemptive_repeat : 1;
     unsigned int was_preemptively_repeated : 1;
     unsigned int is_queued_to_path : 1;

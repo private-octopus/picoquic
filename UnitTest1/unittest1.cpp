@@ -3331,6 +3331,14 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+
+        TEST_METHOD(cc_ns_bbr_inflight_hi)
+        {
+            int ret = cc_ns_bbr_inflight_hi_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(cc_ns_varylink)
         {
             int ret = cc_ns_varylink_test();
