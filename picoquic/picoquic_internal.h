@@ -370,7 +370,6 @@ typedef struct st_picoquic_packet_t {
     unsigned int is_multipath_probe : 1;
     unsigned int is_ack_trap : 1;
     unsigned int delivered_app_limited : 1;
-    unsigned int sent_cwin_limited : 1;
     unsigned int is_preemptive_repeat : 1;
     unsigned int was_preemptively_repeated : 1;
     unsigned int is_queued_to_path : 1;
@@ -1613,7 +1612,6 @@ typedef struct st_picoquic_ack_frame_data_t {
     uint64_t lost_prior; /* Value of nb_bytes_lost when packet was sent */
     uint64_t inflight_prior; /* Value of bytes_in_flight when packet was sent */
     unsigned int rs_is_path_limited; /* Whether the path was app limited when packet was sent */
-    unsigned int rs_is_cwnd_limited;
     unsigned int is_set; /* At least one packet sent after the last CC reset was acked */
     unsigned int is_new_ack; /* The largest packet acked by the frame was not acked before */
     uint64_t data_acked;

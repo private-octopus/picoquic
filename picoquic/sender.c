@@ -886,9 +886,6 @@ void picoquic_finalize_and_protect_packet_tuple(picoquic_cnx_t* cnx,
         packet->lost_prior = path_x->total_bytes_lost;
         packet->inflight_prior = path_x->bytes_in_transit;
         packet->delivered_app_limited = (cnx->cnx_state < picoquic_state_ready || path_x->delivered_limited_index != 0);
-        if (path_x->bytes_in_transit >= path_x->cwin && cnx->cnx_state == picoquic_state_ready) {
-            packet->sent_cwin_limited = 1;
-        }
 
         switch (packet->ptype) {
         case picoquic_packet_version_negotiation:
