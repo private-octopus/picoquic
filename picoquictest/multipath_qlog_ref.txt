@@ -179,6 +179,7 @@
 [43272, 0, "transport", "datagram_sent", { "byte_length": 1440}],
 [43498, 1, "transport", "datagram_received", { "byte_length": 1252, "addr_from" : {"ip_v4": "10.0.0.2", "port_v4":1251}}],
 [43498, 1, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 1252, "packet_number": 0, "dcid": "1209080706050403" }, "frames": [{ 
+    "frame_type": "path_new_connection_id", "path_id": 1, "sequence_number": 0, "retire_before": 0, "connection_id": "1108070605040302", "reset_token": "8800e531fc2f097805a4cdc89435631e"}, { 
     "frame_type": "path_challenge", "path_challenge": "000093cc3ddc4d76"}, { 
     "frame_type": "padding"}]}],
 [43498, 1, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1236, "packet_number": 0, "dcid": "1108070605040302" }, "frames": [{ 
@@ -206,19 +207,22 @@
 [48089, 0, "recovery", "metrics_updated", {"bytes_in_flight": 8695,"smoothed_rtt": 21407}],
 [48089, 0, "transport", "datagram_sent", { "byte_length": 1440}],
 [49695, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1424, "packet_number": 11, "dcid": "0908070605040302" }, "frames": [{ 
-    "frame_type": "stream", "id": 4, "offset": 8452, "length": 1410, "fin": false , "has_length": false, "begins_with": "0405060708090a0b"}]}],
+    "frame_type": "time_stamp", "time_stamp": 6211}, { 
+    "frame_type": "path_ack", "path_id": 0, "ack_delay": 769, "acked_ranges": [[1, 5]]}, { 
+    "frame_type": "path_ack", "path_id": 1, "ack_delay": 774, "acked_ranges": [[0, 0]]}, { 
+    "frame_type": "stream", "id": 4, "offset": 8452, "length": 1392, "fin": false , "has_length": false, "begins_with": "0405060708090a0b"}]}],
 [49695, 0, "recovery", "metrics_updated", {"bytes_in_flight": 10135,"smoothed_rtt": 21407}],
 [49695, 0, "transport", "datagram_sent", { "byte_length": 1440}],
-[51300, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 154, "packet_number": 12, "dcid": "0908070605040302" }, "frames": [{ 
-    "frame_type": "stream", "id": 4, "offset": 9862, "length": 138, "fin": true , "begins_with": "868788898a8b8c8d"}]}],
-[51300, 0, "recovery", "metrics_updated", {"bytes_in_flight": 10305,"smoothed_rtt": 21407}],
-[51300, 0, "transport", "datagram_sent", { "byte_length": 170}],
+[51300, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 172, "packet_number": 12, "dcid": "0908070605040302" }, "frames": [{ 
+    "frame_type": "stream", "id": 4, "offset": 9844, "length": 156, "fin": true , "begins_with": "7475767778797a7b"}]}],
+[51300, 0, "recovery", "metrics_updated", {"bytes_in_flight": 10323,"smoothed_rtt": 21407}],
+[51300, 0, "transport", "datagram_sent", { "byte_length": 188}],
 [63926, 0, "transport", "datagram_received", { "byte_length": 55}],
 [63926, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 6, "dcid": "0a09080706050403" }, "frames": [{ 
     "frame_type": "time_stamp", "time_stamp": 8110}, { 
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[1, 5]]}, { 
     "frame_type": "padding"}]}],
-[63926, 0, "recovery", "metrics_updated", {"pacing_rate": 7182044,"bytes_in_flight": 8810,"smoothed_rtt": 21380,"latest_rtt": 21194}],
+[63926, 0, "recovery", "metrics_updated", {"pacing_rate": 7182044,"bytes_in_flight": 8828,"smoothed_rtt": 21380,"latest_rtt": 21194}],
 [65500, 1, "transport", "datagram_received", { "byte_length": 1252, "addr_from" : {"ip_v4": "10.0.0.2", "port_v4":1251}}],
 [65500, 1, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 1252, "packet_number": 1, "dcid": "1209080706050403" }, "frames": [{ 
     "frame_type": "path_response", "path_response": "0000b92d562e39ed"}, { 
@@ -236,7 +240,7 @@
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[1, 7]]}, { 
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 210, "acked_ranges": [[0, 0]]}, { 
     "frame_type": "padding"}]}],
-[66228, 0, "recovery", "metrics_updated", {"pacing_rate": 7115503,"bytes_in_flight": 5930,"smoothed_rtt": 21577,"latest_rtt": 22956}],
+[66228, 0, "recovery", "metrics_updated", {"pacing_rate": 7115503,"bytes_in_flight": 5948,"smoothed_rtt": 21577,"latest_rtt": 22956}],
 [66228, 1, "recovery", "metrics_updated", {"pacing_rate": 6950728,"bytes_in_flight": 1440,"smoothed_rtt": 22093,"latest_rtt": 22730}],
 [67336, 1, "transport", "datagram_received", { "byte_length": 1440, "addr_from" : {"ip_v4": "10.0.0.2", "port_v4":1251}}],
 [67336, 1, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 1440, "packet_number": 2, "dcid": "1209080706050403" }, "frames": [{ 
@@ -247,7 +251,7 @@
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 138, "acked_ranges": [[1, 7]]}, { 
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 0, "acked_ranges": [[0, 2]]}, { 
     "frame_type": "padding"}]}],
-[67336, 0, "recovery", "metrics_updated", {"bytes_in_flight": 5985,"smoothed_rtt": 21577}],
+[67336, 0, "recovery", "metrics_updated", {"bytes_in_flight": 6003,"smoothed_rtt": 21577}],
 [67336, 0, "transport", "datagram_sent", { "byte_length": 55, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1234}}],
 [68530, 0, "transport", "datagram_received", { "byte_length": 55}],
 [68530, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 8, "dcid": "0a09080706050403" }, "frames": [{ 
@@ -255,96 +259,96 @@
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[1, 9]]}, { 
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 498, "acked_ranges": [[0, 0]]}, { 
     "frame_type": "padding"}]}],
-[68530, 0, "recovery", "metrics_updated", {"pacing_rate": 7097966,"bytes_in_flight": 3105,"smoothed_rtt": 21635,"latest_rtt": 22047}],
+[68530, 0, "recovery", "metrics_updated", {"pacing_rate": 7097966,"bytes_in_flight": 3123,"smoothed_rtt": 21635,"latest_rtt": 22047}],
 [70889, 0, "transport", "datagram_received", { "byte_length": 55}],
 [70889, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 9, "dcid": "0a09080706050403" }, "frames": [{ 
     "frame_type": "time_stamp", "time_stamp": 8980}, { 
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[1, 11]]}, { 
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 793, "acked_ranges": [[0, 0]]}, { 
     "frame_type": "padding"}]}],
-[70889, 0, "recovery", "metrics_updated", {"pacing_rate": 7115503,"bytes_in_flight": 225,"smoothed_rtt": 21579,"latest_rtt": 21194}],
-[71664, 0, "transport", "datagram_received", { "byte_length": 287}],
-[71664, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 287, "packet_number": 10, "dcid": "0a09080706050403" }, "frames": [{ 
+[70889, 0, "recovery", "metrics_updated", {"pacing_rate": 7115503,"bytes_in_flight": 243,"smoothed_rtt": 21579,"latest_rtt": 21194}],
+[71679, 0, "transport", "datagram_received", { "byte_length": 287}],
+[71679, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 287, "packet_number": 10, "dcid": "0a09080706050403" }, "frames": [{ 
     "frame_type": "stream", "id": 8, "offset": 0, "length": 257, "fin": true , "begins_with": "0001020304050607"}]}],
-[71664, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1424, "packet_number": 14, "dcid": "0908070605040302" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 8958}, { 
-    "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[1, 10]]}, { 
-    "frame_type": "path_ack", "path_id": 1, "ack_delay": 541, "acked_ranges": [[0, 2]]}, { 
+[71679, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1424, "packet_number": 14, "dcid": "0908070605040302" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 8959}, { 
+    "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[6, 10]]}, { 
+    "frame_type": "path_ack", "path_id": 1, "ack_delay": 542, "acked_ranges": [[1, 2]]}, { 
     "frame_type": "stream", "id": 8, "offset": 0, "length": 1395, "fin": false , "has_length": false, "begins_with": "0001020304050607"}]}],
-[71664, 0, "recovery", "metrics_updated", {"bytes_in_flight": 1665,"smoothed_rtt": 21579}],
-[71664, 0, "transport", "datagram_sent", { "byte_length": 1440}],
-[71664, 1, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1236, "packet_number": 2, "dcid": "1108070605040302" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 8958}, { 
-    "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[1, 10]]}, { 
-    "frame_type": "path_ack", "path_id": 1, "ack_delay": 541, "acked_ranges": [[0, 2]]}, { 
+[71679, 0, "recovery", "metrics_updated", {"bytes_in_flight": 1683,"smoothed_rtt": 21579}],
+[71679, 0, "transport", "datagram_sent", { "byte_length": 1440}],
+[71679, 1, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1236, "packet_number": 2, "dcid": "1108070605040302" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 8959}, { 
+    "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[6, 10]]}, { 
+    "frame_type": "path_ack", "path_id": 1, "ack_delay": 542, "acked_ranges": [[1, 2]]}, { 
     "frame_type": "stream", "id": 8, "offset": 1395, "length": 1205, "fin": false , "has_length": false, "begins_with": "737475767778797a"}]}],
-[71664, 1, "recovery", "metrics_updated", {"bytes_in_flight": 2692,"smoothed_rtt": 22093}],
-[71664, 1, "transport", "datagram_sent", { "byte_length": 1252, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1251}}],
-[71664, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1424, "packet_number": 15, "dcid": "0908070605040302" }, "frames": [{ 
+[71679, 1, "recovery", "metrics_updated", {"bytes_in_flight": 2692,"smoothed_rtt": 22093}],
+[71679, 1, "transport", "datagram_sent", { "byte_length": 1252, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1251}}],
+[71679, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1424, "packet_number": 15, "dcid": "0908070605040302" }, "frames": [{ 
     "frame_type": "stream", "id": 8, "offset": 2600, "length": 1410, "fin": false , "has_length": false, "begins_with": "28292a2b2c2d2e2f"}]}],
-[71664, 0, "recovery", "metrics_updated", {"bytes_in_flight": 3105,"smoothed_rtt": 21579}],
-[71664, 0, "transport", "datagram_sent", { "byte_length": 1440, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1234}}],
-[71664, 1, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1236, "packet_number": 3, "dcid": "1108070605040302" }, "frames": [{ 
+[71679, 0, "recovery", "metrics_updated", {"bytes_in_flight": 3123,"smoothed_rtt": 21579}],
+[71679, 0, "transport", "datagram_sent", { "byte_length": 1440, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1234}}],
+[71679, 1, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1236, "packet_number": 3, "dcid": "1108070605040302" }, "frames": [{ 
     "frame_type": "stream", "id": 8, "offset": 4010, "length": 1222, "fin": false , "has_length": false, "begins_with": "aaabacadaeafb0b1"}]}],
-[71664, 1, "recovery", "metrics_updated", {"bytes_in_flight": 3944,"smoothed_rtt": 22093}],
-[71664, 1, "transport", "datagram_sent", { "byte_length": 1252, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1251}}],
-[71664, 1, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1236, "packet_number": 4, "dcid": "1108070605040302" }, "frames": [{ 
+[71679, 1, "recovery", "metrics_updated", {"bytes_in_flight": 3944,"smoothed_rtt": 22093}],
+[71679, 1, "transport", "datagram_sent", { "byte_length": 1252, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1251}}],
+[71679, 1, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1236, "packet_number": 4, "dcid": "1108070605040302" }, "frames": [{ 
     "frame_type": "stream", "id": 8, "offset": 5232, "length": 1222, "fin": false , "has_length": false, "begins_with": "7071727374757677"}]}],
-[71664, 1, "recovery", "metrics_updated", {"bytes_in_flight": 5196,"smoothed_rtt": 22093}],
-[71664, 1, "transport", "datagram_sent", { "byte_length": 1252}],
-[72204, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1424, "packet_number": 16, "dcid": "0908070605040302" }, "frames": [{ 
+[71679, 1, "recovery", "metrics_updated", {"bytes_in_flight": 5196,"smoothed_rtt": 22093}],
+[71679, 1, "transport", "datagram_sent", { "byte_length": 1252}],
+[72219, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1424, "packet_number": 16, "dcid": "0908070605040302" }, "frames": [{ 
     "frame_type": "stream", "id": 8, "offset": 6454, "length": 1409, "fin": false , "has_length": false, "begins_with": "363738393a3b3c3d"}]}],
-[72204, 0, "recovery", "metrics_updated", {"bytes_in_flight": 4545,"smoothed_rtt": 21579}],
-[72204, 0, "transport", "datagram_sent", { "byte_length": 1440, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1234}}],
-[73008, 1, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1236, "packet_number": 5, "dcid": "1108070605040302" }, "frames": [{ 
+[72219, 0, "recovery", "metrics_updated", {"bytes_in_flight": 4563,"smoothed_rtt": 21579}],
+[72219, 0, "transport", "datagram_sent", { "byte_length": 1440, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1234}}],
+[73023, 1, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 1236, "packet_number": 5, "dcid": "1108070605040302" }, "frames": [{ 
     "frame_type": "stream", "id": 8, "offset": 7863, "length": 1222, "fin": false , "has_length": false, "begins_with": "b7b8b9babbbcbdbe"}]}],
-[73008, 1, "recovery", "metrics_updated", {"bytes_in_flight": 6448,"smoothed_rtt": 22093}],
-[73008, 1, "transport", "datagram_sent", { "byte_length": 1252, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1251}}],
-[73822, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 932, "packet_number": 17, "dcid": "0908070605040302" }, "frames": [{ 
+[73023, 1, "recovery", "metrics_updated", {"bytes_in_flight": 6448,"smoothed_rtt": 22093}],
+[73023, 1, "transport", "datagram_sent", { "byte_length": 1252, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1251}}],
+[73837, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 932, "packet_number": 17, "dcid": "0908070605040302" }, "frames": [{ 
     "frame_type": "stream", "id": 8, "offset": 9085, "length": 915, "fin": true , "begins_with": "7d7e7f8081828384"}]}],
-[73822, 0, "recovery", "metrics_updated", {"bytes_in_flight": 5493,"smoothed_rtt": 21579}],
-[73822, 0, "transport", "datagram_sent", { "byte_length": 948, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1234}}],
-[76738, 0, "transport", "datagram_received", { "byte_length": 55}],
-[76738, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 11, "dcid": "0a09080706050403" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 9712}, { 
+[73837, 0, "recovery", "metrics_updated", {"bytes_in_flight": 5511,"smoothed_rtt": 21579}],
+[73837, 0, "transport", "datagram_sent", { "byte_length": 948, "addr_to" : {"ip_v4": "10.0.0.2", "port_v4":1234}}],
+[76753, 0, "transport", "datagram_received", { "byte_length": 55}],
+[76753, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 11, "dcid": "0a09080706050403" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 9713}, { 
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 657, "acked_ranges": [[1, 12]]}, { 
-    "frame_type": "path_ack", "path_id": 1, "ack_delay": 1524, "acked_ranges": [[0, 0]]}, { 
+    "frame_type": "path_ack", "path_id": 1, "ack_delay": 1526, "acked_ranges": [[0, 0]]}, { 
     "frame_type": "padding"}]}],
-[76738, 0, "recovery", "metrics_updated", {"pacing_rate": 7173100,"bytes_in_flight": 5323,"smoothed_rtt": 21404,"latest_rtt": 20182}],
+[76753, 0, "recovery", "metrics_updated", {"pacing_rate": 7173100,"bytes_in_flight": 5323,"smoothed_rtt": 21406,"latest_rtt": 20197}],
 [91954, 0, "transport", "datagram_received", { "byte_length": 55}],
 [91954, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 12, "dcid": "0a09080706050403" }, "frames": [{ 
     "frame_type": "time_stamp", "time_stamp": 11614}, { 
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 566, "acked_ranges": [[8, 13]]}, { 
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 657, "acked_ranges": [[1, 1]]}, { 
     "frame_type": "padding"}]}],
-[91954, 0, "recovery", "metrics_updated", {"pacing_rate": 7231638,"bytes_in_flight": 5268,"smoothed_rtt": 21239,"latest_rtt": 20090}],
+[91954, 0, "recovery", "metrics_updated", {"pacing_rate": 7227101,"bytes_in_flight": 5268,"smoothed_rtt": 21241,"latest_rtt": 20090}],
 [91954, 1, "recovery", "metrics_updated", {"pacing_rate": 6784452,"bytes_in_flight": 5008,"smoothed_rtt": 22638,"latest_rtt": 26454,"app_limited": 1}],
-[93709, 0, "transport", "datagram_received", { "byte_length": 55}],
-[93709, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 13, "dcid": "0a09080706050403" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 11833}, { 
+[93724, 0, "transport", "datagram_received", { "byte_length": 55}],
+[93724, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 13, "dcid": "0a09080706050403" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 11835}, { 
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 106, "acked_ranges": [[8, 14]]}, { 
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 0, "acked_ranges": [[1, 3]]}, { 
     "frame_type": "padding"}]}],
-[93709, 0, "recovery", "metrics_updated", {"bytes_in_flight": 3828,"smoothed_rtt": 21233,"latest_rtt": 21197}],
-[93709, 1, "recovery", "metrics_updated", {"pacing_rate": 6804489,"bytes_in_flight": 2504,"smoothed_rtt": 22563,"latest_rtt": 22045}],
-[95160, 0, "transport", "datagram_received", { "byte_length": 55}],
-[95160, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 14, "dcid": "0a09080706050403" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 12014}, { 
+[93724, 0, "recovery", "metrics_updated", {"pacing_rate": 7231638,"bytes_in_flight": 3828,"smoothed_rtt": 21235,"latest_rtt": 21197}],
+[93724, 1, "recovery", "metrics_updated", {"pacing_rate": 6804489,"bytes_in_flight": 2504,"smoothed_rtt": 22563,"latest_rtt": 22045}],
+[95175, 0, "transport", "datagram_received", { "byte_length": 55}],
+[95175, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 14, "dcid": "0a09080706050403" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 12016}, { 
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[8, 16]]}, { 
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 56, "acked_ranges": [[1, 4]]}, { 
     "frame_type": "padding"}]}],
-[95160, 0, "recovery", "metrics_updated", {"cwnd": 21092,"pacing_rate": 9829351,"bytes_in_flight": 948,"smoothed_rtt": 21448,"latest_rtt": 22956}],
-[95160, 1, "recovery", "metrics_updated", {"pacing_rate": 6788450,"bytes_in_flight": 1252,"smoothed_rtt": 22623,"latest_rtt": 23048}],
-[100971, 0, "transport", "datagram_received", { "byte_length": 55}],
-[100971, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 15, "dcid": "0a09080706050403" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 12741}, { 
+[95175, 0, "recovery", "metrics_updated", {"cwnd": 21094,"pacing_rate": 9829351,"bytes_in_flight": 948,"smoothed_rtt": 21450,"latest_rtt": 22956}],
+[95175, 1, "recovery", "metrics_updated", {"pacing_rate": 6788450,"bytes_in_flight": 1252,"smoothed_rtt": 22623,"latest_rtt": 23048}],
+[100986, 0, "transport", "datagram_received", { "byte_length": 55}],
+[100986, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 15, "dcid": "0a09080706050403" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 12743}, { 
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 631, "acked_ranges": [[8, 17]]}, { 
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 657, "acked_ranges": [[1, 5]]}, { 
     "frame_type": "padding"}]}],
-[100971, 0, "recovery", "metrics_updated", {"cwnd": 21172,"bytes_in_flight": 0,"smoothed_rtt": 21529,"latest_rtt": 22101}],
-[100971, 1, "recovery", "metrics_updated", {"pacing_rate": 6784452,"bytes_in_flight": 0,"smoothed_rtt": 22633,"latest_rtt": 22707}],
-[100971, 0, "info", "message", { "message": "Abandon path, unique_id 1, reason 0"}],
-[100971, 1, "recovery", "packet_lost", {
+[100986, 0, "recovery", "metrics_updated", {"cwnd": 21174,"bytes_in_flight": 0,"smoothed_rtt": 21531,"latest_rtt": 22101}],
+[100986, 1, "recovery", "metrics_updated", {"pacing_rate": 6784452,"bytes_in_flight": 0,"smoothed_rtt": 22633,"latest_rtt": 22707}],
+[100986, 0, "info", "message", { "message": "Abandon path, unique_id 1, reason 0"}],
+[100986, 1, "recovery", "packet_lost", {
     "packet_type" : "1RTT",
     "packet_number" : 12345,
     "trigger": "test",
@@ -352,50 +356,50 @@
         "packet_type" : "1RTT",
         "packet_number" : 12345,
         "packet_size" : 1234}}],
-[100971, 0, "transport", "spin_bit_updated", { "state": false }],
-[100971, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 39, "packet_number": 18, "dcid": "0908070605040302" }, "frames": [{ 
+[100986, 0, "transport", "spin_bit_updated", { "state": false }],
+[100986, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 39, "packet_number": 18, "dcid": "0908070605040302" }, "frames": [{ 
     "frame_type": "path_abandon", "path_id": 1, "reason": 0}, { 
     "frame_type": "padding"}]}],
-[100971, 0, "recovery", "metrics_updated", {"bytes_in_flight": 55,"smoothed_rtt": 21529}],
-[100971, 0, "transport", "datagram_sent", { "byte_length": 55}],
-[121057, 0, "transport", "datagram_received", { "byte_length": 55}],
-[121057, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 16, "dcid": "0a09080706050403" }, "frames": [{ 
+[100986, 0, "recovery", "metrics_updated", {"bytes_in_flight": 55,"smoothed_rtt": 21531}],
+[100986, 0, "transport", "datagram_sent", { "byte_length": 55}],
+[121072, 0, "transport", "datagram_received", { "byte_length": 55}],
+[121072, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 16, "dcid": "0a09080706050403" }, "frames": [{ 
     "frame_type": "path_abandon", "path_id": 1, "reason": 0}, { 
     "frame_type": "padding"}]}],
-[121057, 0, "transport", "spin_bit_updated", { "state": true }],
-[121057, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 39, "packet_number": 19, "dcid": "0908070605040302" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 15132}, { 
-    "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[8, 16]]}, { 
+[121072, 0, "transport", "spin_bit_updated", { "state": true }],
+[121072, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 39, "packet_number": 19, "dcid": "0908070605040302" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 15134}, { 
+    "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[11, 16]]}, { 
     "frame_type": "padding"}]}],
-[121057, 0, "recovery", "metrics_updated", {"bytes_in_flight": 110,"smoothed_rtt": 21529}],
-[121057, 0, "transport", "datagram_sent", { "byte_length": 55}],
-[126317, 0, "transport", "datagram_received", { "byte_length": 55}],
-[126317, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 17, "dcid": "0a09080706050403" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 15909}, { 
+[121072, 0, "recovery", "metrics_updated", {"bytes_in_flight": 110,"smoothed_rtt": 21531}],
+[121072, 0, "transport", "datagram_sent", { "byte_length": 55}],
+[126332, 0, "transport", "datagram_received", { "byte_length": 55}],
+[126332, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 17, "dcid": "0a09080706050403" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 15911}, { 
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 657, "acked_ranges": [[8, 18]]}, { 
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 3825, "acked_ranges": [[1, 5]]}, { 
     "frame_type": "padding"}]}],
-[126317, 0, "recovery", "metrics_updated", {"pacing_rate": 9913941,"bytes_in_flight": 55,"smoothed_rtt": 21349,"latest_rtt": 20090}],
-[228768, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 39, "packet_number": 20, "dcid": "0908070605040302" }, "frames": [{ 
+[126332, 0, "recovery", "metrics_updated", {"pacing_rate": 9913941,"bytes_in_flight": 55,"smoothed_rtt": 21350,"latest_rtt": 20090}],
+[228783, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 39, "packet_number": 20, "dcid": "0908070605040302" }, "frames": [{ 
     "frame_type": "max_path_id", "max_path_id": 3}, { 
     "frame_type": "padding"}]}],
-[228768, 0, "transport", "datagram_sent", { "byte_length": 55}],
-[248854, 0, "transport", "datagram_received", { "byte_length": 55}],
-[248854, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 18, "dcid": "0a09080706050403" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 31226}, { 
+[228783, 0, "transport", "datagram_sent", { "byte_length": 55}],
+[248869, 0, "transport", "datagram_received", { "byte_length": 55}],
+[248869, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 18, "dcid": "0a09080706050403" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 31228}, { 
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[18, 20]]}, { 
     "frame_type": "ping"}, { 
     "frame_type": "padding"}]}],
-[248854, 0, "recovery", "metrics_updated", {"pacing_rate": 9982668,"bytes_in_flight": 0,"smoothed_rtt": 21191,"latest_rtt": 20086}],
-[248854, 0, "transport", "spin_bit_updated", { "state": false }],
-[248854, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 39, "packet_number": 21, "dcid": "0908070605040302" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 31106}, { 
-    "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[8, 18]]}, { 
+[248869, 0, "recovery", "metrics_updated", {"pacing_rate": 9991326,"bytes_in_flight": 0,"smoothed_rtt": 21192,"latest_rtt": 20086}],
+[248869, 0, "transport", "spin_bit_updated", { "state": false }],
+[248869, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 39, "packet_number": 21, "dcid": "0908070605040302" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 31108}, { 
+    "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[11, 18]]}, { 
     "frame_type": "padding"}]}],
-[248854, 0, "recovery", "metrics_updated", {"bytes_in_flight": 55,"smoothed_rtt": 21191}],
-[248854, 0, "transport", "datagram_sent", { "byte_length": 55}],
-[293000, 0, "transport", "datagram_received", { "byte_length": 270}],
-[293000, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 270, "packet_number": 19, "dcid": "0a09080706050403" }, "frames": [{ 
+[248869, 0, "recovery", "metrics_updated", {"bytes_in_flight": 55,"smoothed_rtt": 21192}],
+[248869, 0, "transport", "datagram_sent", { "byte_length": 55}],
+[274802, 0, "transport", "datagram_received", { "byte_length": 270}],
+[274802, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 270, "packet_number": 19, "dcid": "0a09080706050403" }, "frames": [{ 
     "frame_type": "max_path_id", "max_path_id": 3}, { 
     "frame_type": "path_new_connection_id", "path_id": 3, "sequence_number": 0, "retire_before": 0, "connection_id": "2108070605040302", "reset_token": "db1f5e825b6cbe1c235b24379e450596"}, { 
     "frame_type": "path_new_connection_id", "path_id": 3, "sequence_number": 1, "retire_before": 0, "connection_id": "2208070605040302", "reset_token": "d59f8150d1d2993961308ff7ac7b0d69"}, { 
@@ -405,9 +409,8 @@
     "frame_type": "path_new_connection_id", "path_id": 3, "sequence_number": 5, "retire_before": 0, "connection_id": "2608070605040302", "reset_token": "8305b341d3a2a1014f4461e91249557a"}, { 
     "frame_type": "path_new_connection_id", "path_id": 3, "sequence_number": 6, "retire_before": 0, "connection_id": "2708070605040302", "reset_token": "82866b14f1bddf751f4b21435c1d4798"}, { 
     "frame_type": "path_new_connection_id", "path_id": 3, "sequence_number": 7, "retire_before": 0, "connection_id": "2808070605040302", "reset_token": "3136eac1cba8d0f2cee4455bf90a6672"}]}],
-[293000, 0, "recovery", "metrics_updated", {"bytes_in_flight": 0,"smoothed_rtt": 21191}],
-[293000, 0, "transport", "spin_bit_updated", { "state": true }],
-[293000, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 251, "packet_number": 22, "dcid": "0908070605040302" }, "frames": [{ 
+[274802, 0, "transport", "spin_bit_updated", { "state": true }],
+[274802, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 251, "packet_number": 22, "dcid": "0908070605040302" }, "frames": [{ 
     "frame_type": "path_new_connection_id", "path_id": 3, "sequence_number": 0, "retire_before": 0, "connection_id": "2209080706050403", "reset_token": "628b228bf7398599810f8c512e939fdc"}, { 
     "frame_type": "path_new_connection_id", "path_id": 3, "sequence_number": 1, "retire_before": 0, "connection_id": "2309080706050403", "reset_token": "215068b9ea6f3b4f52a461a0b1412e13"}, { 
     "frame_type": "path_new_connection_id", "path_id": 3, "sequence_number": 2, "retire_before": 0, "connection_id": "2409080706050403", "reset_token": "cf7f377ce4f5a7b78cdf55ea6d84c390"}, { 
@@ -416,32 +419,32 @@
     "frame_type": "path_new_connection_id", "path_id": 3, "sequence_number": 5, "retire_before": 0, "connection_id": "2709080706050403", "reset_token": "2a886b6792afb1b3a3f321bc07cb9888"}, { 
     "frame_type": "path_new_connection_id", "path_id": 3, "sequence_number": 6, "retire_before": 0, "connection_id": "2809080706050403", "reset_token": "559e44b00cae21a6c0dfa947caef991f"}, { 
     "frame_type": "path_new_connection_id", "path_id": 3, "sequence_number": 7, "retire_before": 0, "connection_id": "2909080706050403", "reset_token": "a64ef1c6eb4e75bea3e9431905ac9676"}]}],
-[293000, 0, "recovery", "metrics_updated", {"bytes_in_flight": 267,"smoothed_rtt": 21191}],
-[293000, 0, "transport", "datagram_sent", { "byte_length": 267}],
-[298500, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 39, "packet_number": 23, "dcid": "0908070605040302" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 37312}, { 
-    "frame_type": "path_ack", "path_id": 0, "ack_delay": 687, "acked_ranges": [[8, 19]]}, { 
+[274802, 0, "recovery", "metrics_updated", {"bytes_in_flight": 322,"smoothed_rtt": 21192}],
+[274802, 0, "transport", "datagram_sent", { "byte_length": 267}],
+[280302, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 39, "packet_number": 23, "dcid": "0908070605040302" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 35037}, { 
+    "frame_type": "path_ack", "path_id": 0, "ack_delay": 687, "acked_ranges": [[11, 19]]}, { 
     "frame_type": "padding"}]}],
-[298500, 0, "recovery", "metrics_updated", {"bytes_in_flight": 322,"smoothed_rtt": 21191}],
-[298500, 0, "transport", "datagram_sent", { "byte_length": 55}],
-[313256, 0, "transport", "datagram_received", { "byte_length": 55}],
-[313256, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 20, "dcid": "0a09080706050403" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 39276}, { 
+[280302, 0, "recovery", "metrics_updated", {"bytes_in_flight": 377,"smoothed_rtt": 21192}],
+[280302, 0, "transport", "datagram_sent", { "byte_length": 55}],
+[295058, 0, "transport", "datagram_received", { "byte_length": 55}],
+[295058, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 55, "packet_number": 20, "dcid": "0a09080706050403" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 37002}, { 
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 0, "acked_ranges": [[20, 22]]}, { 
     "frame_type": "padding"}]}],
-[313256, 0, "recovery", "metrics_updated", {"pacing_rate": 10043591,"bytes_in_flight": 55,"smoothed_rtt": 21074,"latest_rtt": 20256}],
-[361005, 0, "transport", "datagram_received", { "byte_length": 43}],
-[361005, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 43, "packet_number": 21, "dcid": "0a09080706050403" }, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 45246}, { 
-    "frame_type": "path_ack", "path_id": 0, "ack_delay": 5303, "acked_ranges": [[20, 23]]}, { 
+[295058, 0, "recovery", "metrics_updated", {"pacing_rate": 10043591,"bytes_in_flight": 55,"smoothed_rtt": 21075,"latest_rtt": 20256}],
+[361020, 0, "transport", "datagram_received", { "byte_length": 43}],
+[361020, 0, "transport", "packet_received", { "packet_type": "1RTT", "header": { "packet_size": 43, "packet_number": 21, "dcid": "0a09080706050403" }, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 45248}, { 
+    "frame_type": "path_ack", "path_id": 0, "ack_delay": 7580, "acked_ranges": [[20, 23]]}, { 
     "frame_type": "connection_close", "error_space": "application", "error_code": 0}]}],
-[361005, 0, "recovery", "metrics_updated", {"bytes_in_flight": 0,"smoothed_rtt": 21074}],
-[361005, 0, "transport", "spin_bit_updated", { "state": false }],
-[361005, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 15, "packet_number": 24, "dcid": "0908070605040302" }, "frames": [{ 
+[361020, 0, "recovery", "metrics_updated", {"bytes_in_flight": 0,"smoothed_rtt": 21075}],
+[361020, 0, "transport", "spin_bit_updated", { "state": false }],
+[361020, 0, "transport", "packet_sent", { "packet_type": "1RTT", "header": { "packet_size": 15, "packet_number": 24, "dcid": "0908070605040302" }, "frames": [{ 
     "frame_type": "connection_close", "error_space": "transport", "error_code": 0}]}],
-[361005, 0, "transport", "datagram_sent", { "byte_length": 31}],
-[396716, 0, "transport", "datagram_received", { "byte_length": 256}],
-[396716, 0, "transport", "packet_dropped", {
+[361020, 0, "transport", "datagram_sent", { "byte_length": 31}],
+[378521, 0, "transport", "datagram_received", { "byte_length": 256}],
+[378521, 0, "transport", "packet_dropped", {
     "packet_type" : "1RTT",
     "packet_size" : 256,
     "trigger": "payload_decrypt_error"}]]}]}
