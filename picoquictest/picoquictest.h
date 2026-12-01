@@ -314,6 +314,7 @@ int memlog_test(void);
 int migration_test(void);
 int migration_tuple_local_cid_test(void);
 int retire_path0_local_cid_test(void);
+int retire_cid_before_ready_test(void);
 int probe_same_tuple_test(void);
 int migration_test_long(void); 
 int migration_test_loss(void);

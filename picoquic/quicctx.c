@@ -2606,8 +2606,10 @@ int picoquic_probe_new_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, struc
 
     if (ret == 0) {
         existing = path_x->first_tuple;
+        /* The local address is NULL if the caller gave none, and no path has an address of that family */
         while (existing != NULL && (picoquic_compare_addr(addr_peer, (struct sockaddr*)&existing->peer_addr) != 0 ||
-            picoquic_compare_addr(addr_local, (struct sockaddr*)&existing->local_addr) != 0)) {
+            ((addr_local == NULL) ? existing->local_addr.ss_family != 0 :
+                picoquic_compare_addr(addr_local, (struct sockaddr*)&existing->local_addr) != 0))) {
             existing = existing->next_tuple;
         }
     }

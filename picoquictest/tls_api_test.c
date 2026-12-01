@@ -7778,6 +7778,9 @@ int migration_tuple_local_cid_test(void)
             uint8_t* bytes_next = picoquic_format_path_response_frame(frame, frame + sizeof(frame), &more_data, &is_pure_ack,
                 tuple->challenge[0]);
 
+            /* A response only matches a challenge that was sent */
+            tuple->challenge_repeat_count = 1;
+
             if (bytes_next == frame ||
                 picoquic_decode_frames(cnx, cnx->path[0], frame, (size_t)(bytes_next - frame), NULL, picoquic_epoch_1rtt,
                     (struct sockaddr*)&new_addr, (struct sockaddr*)&test_ctx->server_addr, 0, 0, NULL, simulated_time) != 0 ||
@@ -7899,6 +7902,103 @@ int retire_path0_local_cid_test(void)
     return ret;
 }
 
+/* The server retires the local CID of path[0], in a packet from another address, before the client is ready.
+ * The client must cope with long header packets while path[0] has no local CID. */
+int retire_cid_before_ready_test(void)
+{
+    uint64_t simulated_time = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_local_cnxid_t* l_cid = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, NULL, 8, 0, 0, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = PICOQUIC_ERROR_MEMORY;
+    }
+    if (ret == 0) {
+        cnx = test_ctx->cnx_client;
+    }
+    /* Run until the client has several local CID, and is not ready yet */
+    for (int i = 0; ret == 0 && l_cid == NULL && i < 64; i++) {
+        int was_active = 0;
+
+        ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
+        if (ret == 0 && cnx->cnx_state == picoquic_state_client_ready_start) {
+            l_cid = test_find_other_local_cnxid(cnx);
+        }
+    }
+    if (ret == 0 && (l_cid == NULL || cnx->cnx_state != picoquic_state_client_ready_start)) {
+        DBG_PRINTF("No spare local CID before the client is ready, state %d.\n", cnx->cnx_state);
+        ret = -1;
+    }
+    if (ret == 0) {
+        struct sockaddr_in new_addr = test_ctx->server_addr;
+        picoquic_packet_header ph;
+        picoquic_tuple_t* tuple = NULL;
+        int path_id = -1;
+        uint8_t frame[16];
+        uint8_t* bytes_next = NULL;
+
+        new_addr.sin_port += 17;
+        memset(&ph, 0, sizeof(ph));
+        ph.dest_cnx_id = l_cid->cnx_id;
+        ret = picoquic_find_incoming_path(cnx, &ph, (struct sockaddr*)&new_addr, (struct sockaddr*)&test_ctx->client_addr,
+            0, simulated_time, &path_id, &tuple);
+        if (ret == 0) {
+            bytes_next = picoquic_frames_varint_encode(frame, frame + sizeof(frame), picoquic_frame_type_retire_connection_id);
+            bytes_next = picoquic_frames_varint_encode(bytes_next, frame + sizeof(frame), cnx->path[0]->first_tuple->p_local_cnxid->sequence);
+            if (bytes_next == NULL ||
+                picoquic_decode_frames(cnx, cnx->path[0], frame, (size_t)(bytes_next - frame), NULL, picoquic_epoch_1rtt,
+                    (struct sockaddr*)&new_addr, (struct sockaddr*)&test_ctx->client_addr, 0, 0, l_cid, simulated_time) != 0 ||
+                cnx->path[0]->first_tuple->p_local_cnxid != NULL) {
+                DBG_PRINTF("%s", "The RETIRE_CONNECTION_ID frame did not clear the CID of path[0].\n");
+                ret = -1;
+            }
+        }
+    }
+    /* Long header packets, of types initial and handshake, arrive and cannot be decrypted */
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        uint8_t packet[256];
+        uint8_t* bytes = packet;
+        picoquic_connection_id_t* r_cid = &cnx->path[0]->first_tuple->p_remote_cnxid->cnx_id;
+
+        memset(packet, 0x5a, sizeof(packet));
+        *bytes++ = (i == 0) ? 0xC0 : 0xE0;
+        picoformat_32(bytes, picoquic_supported_versions[cnx->version_index].version);
+        bytes += 4;
+        *bytes++ = l_cid->cnx_id.id_len;
+        bytes += picoquic_format_connection_id(bytes, 32, l_cid->cnx_id);
+        *bytes++ = r_cid->id_len;
+        bytes += picoquic_format_connection_id(bytes, 32, *r_cid);
+        if (i == 0) {
+            *bytes++ = 0;
+        }
+        /* The length field covers the rest of the packet */
+        picoformat_16(bytes, (uint16_t)(0x4000 | (sizeof(packet) - (bytes + 2 - packet))));
+        (void)picoquic_incoming_packet(test_ctx->qclient, packet, sizeof(packet), (struct sockaddr*)&test_ctx->server_addr,
+            (struct sockaddr*)&test_ctx->client_addr, 0, 0, simulated_time);
+    }
+    if (ret == 0) {
+        /* The client sends while path[0] has no local CID */
+        uint8_t send_buffer[PICOQUIC_MAX_PACKET_SIZE];
+        size_t send_length = 0;
+        struct sockaddr_storage addr_to;
+        struct sockaddr_storage addr_from;
+        int if_index = 0;
+
+        cnx->ack_ctx[picoquic_packet_context_handshake].act[0].ack_needed = 1;
+        ret = picoquic_prepare_packet(cnx, simulated_time, send_buffer, sizeof(send_buffer), &send_length, &addr_to, &addr_from, &if_index);
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+        test_ctx = NULL;
+    }
+
+    return ret;
+}
+
 static int test_count_tuples(picoquic_path_t* path_x)
 {
     int nb_tuples = 0;
@@ -7961,6 +8061,21 @@ int probe_same_tuple_test(void)
             path_x->first_tuple->challenge_verified)) {
             DBG_PRINTF("%s", "Probing the current addresses did not restart the challenge of the first tuple.\n");
             ret = -1;
+        }
+        if (ret == 0) {
+            /* No local address is known for an IPv6 peer: the first probe creates a tuple, the second finds it */
+            struct sockaddr_in6 addr_v6 = { 0 };
+
+            addr_v6.sin6_family = AF_INET6;
+            addr_v6.sin6_port = htons(4433);
+            addr_v6.sin6_addr.s6_addr[15] = 1;
+            for (int i = 0; ret == 0 && i < 2; i++) {
+                ret = picoquic_probe_new_path(cnx, (struct sockaddr*)&addr_v6, NULL, simulated_time);
+                if (ret == 0 && test_count_tuples(path_x) != 3) {
+                    DBG_PRINTF("IPv6 probe %d, expected 3 tuples, got %d.\n", i, test_count_tuples(path_x));
+                    ret = -1;
+                }
+            }
         }
     }
 

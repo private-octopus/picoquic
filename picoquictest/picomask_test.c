@@ -804,13 +804,14 @@ static uint8_t* picomask_test_format_datagram(uint8_t* bytes, uint8_t* bytes_max
     return bytes;
 }
 
-/* Returns 1 once the proxy has a second, not yet validated tuple for the client */
+/* Returns 1 once the proxy has a second, not yet validated tuple for the client, and sent its challenge */
 static int picomask_new_tuple_pending(picomask_test_ctx_t* pt_ctx)
 {
     picoquic_cnx_t* cnx_p = picoquic_get_first_cnx(pt_ctx->quic[1]);
     int ret = picomask_proxy_broken(pt_ctx);
 
     if (ret == 0 && cnx_p != NULL && cnx_p->path[0]->first_tuple->next_tuple != NULL &&
+        cnx_p->path[0]->first_tuple->next_tuple->challenge_repeat_count > 0 &&
         !cnx_p->path[0]->first_tuple->next_tuple->challenge_verified) {
         ret = 1;
     }

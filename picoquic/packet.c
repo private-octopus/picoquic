@@ -2063,7 +2063,9 @@ int  picoquic_incoming_not_decrypted(
     int buffered = 0;
 
     if (cnx->cnx_state < picoquic_state_ready) {
-        if (cnx->path[0]->first_tuple->p_local_cnxid->cnx_id.id_len > 0 &&
+        /* The local CID is NULL if the peer retired it, see picoquic_get_local_cnxid */
+        if (cnx->path[0]->first_tuple->p_local_cnxid != NULL &&
+            cnx->path[0]->first_tuple->p_local_cnxid->cnx_id.id_len > 0 &&
             picoquic_compare_connection_id(&cnx->path[0]->first_tuple->p_local_cnxid->cnx_id, &ph->dest_cnx_id) == 0)
         {
             /* verifying the destination cnx id is a strong hint that the peer is responding.

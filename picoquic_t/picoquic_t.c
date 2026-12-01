@@ -451,6 +451,7 @@ static const picoquic_test_def_t test_table[] = {
     { "migration" , migration_test },
     { "migration_tuple_local_cid", migration_tuple_local_cid_test },
     { "retire_path0_local_cid", retire_path0_local_cid_test },
+    { "retire_cid_before_ready", retire_cid_before_ready_test },
     { "probe_same_tuple", probe_same_tuple_test },
     { "migration_long", migration_test_long },
     { "migration_with_loss", migration_test_loss },

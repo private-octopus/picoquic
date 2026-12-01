@@ -2326,6 +2326,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(retire_cid_before_ready)
+        {
+            int ret = retire_cid_before_ready_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(probe_same_tuple)
         {
             int ret = probe_same_tuple_test();
