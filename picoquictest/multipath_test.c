@@ -1508,6 +1508,7 @@ typedef enum {
     multipath_test_late_cid_abandon,
     multipath_test_late_cid_server_abandon,
     multipath_test_late_cid_timeout,
+    multipath_test_late_cid_challenge_fail,
     multipath_test_bundle_cid,
     multipath_test_cid_before_challenge,
     multipath_test_cid_after_challenge,
@@ -1893,6 +1894,37 @@ static int multipath_test_late_cid_check(picoquic_test_tls_api_ctx_t* test_ctx, 
         picoquic_abandon_path(test_ctx->cnx_server, 0, 0, *simulated_time) != PICOQUIC_ERROR_PATH_LAST_REMAINING) {
         DBG_PRINTF("%s", "Server path 0 could be abandoned while path 1 waits.\n");
         ret = -1;
+    }
+    if (ret == 0 && test_id == multipath_test_late_cid_challenge_fail) {
+        /* The client CID never comes, and no more packets reach the server on path 1: the challenge
+         * of the client fails before the wait of the server ends, and the client abandons the path. */
+        int path_index_c = picoquic_find_path_by_unique_id(test_ctx->cnx_client, 1);
+        int nb_steps = 0;
+
+        multipath_test_kill_client_links(test_ctx, 1);
+        while (ret == 0 && nb_steps < 40 && path_index_c >= 0 &&
+            !test_ctx->cnx_client->path[path_index_c]->first_tuple->challenge_failed) {
+            ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 50000);
+            path_index_c = picoquic_find_path_by_unique_id(test_ctx->cnx_client, 1);
+            nb_steps++;
+        }
+        path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1);
+        if (ret == 0 && (path_index_c < 0 || !test_ctx->cnx_client->path[path_index_c]->first_tuple->challenge_failed ||
+            path_index < 0 || test_ctx->cnx_server->path[path_index]->path_abandon_sent)) {
+            DBG_PRINTF("%s", "The challenge of the client did not fail before the wait of the server ended.\n");
+            ret = -1;
+        }
+        if (ret == 0) {
+            /* The server gets the PATH_ABANDON of the client for its waiting path, and stays connected */
+            ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 100000);
+            path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1);
+            if (ret == 0 && (test_ctx->cnx_server->cnx_state != picoquic_state_ready ||
+                test_ctx->cnx_client->cnx_state != picoquic_state_ready ||
+                path_index < 0 || !test_ctx->cnx_server->path[path_index]->path_abandon_received)) {
+                DBG_PRINTF("%s", "The server did not get the abandon of the client for its waiting path.\n");
+                ret = -1;
+            }
+        }
     }
     if (ret == 0 && test_id == multipath_test_late_cid_timeout) {
         /* The client CID never comes, and no more packets reach the server on path 1: the server
@@ -2303,6 +2335,7 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
 
     if (ret == 0 && (test_id == multipath_test_late_cid || test_id == multipath_test_late_cid_abandon ||
         test_id == multipath_test_late_cid_server_abandon || test_id == multipath_test_late_cid_timeout ||
+        test_id == multipath_test_late_cid_challenge_fail ||
         test_id == multipath_test_bundle_cid || test_id == multipath_test_cid_before_challenge ||
         test_id == multipath_test_cid_after_challenge || test_id == multipath_test_abandon_unused)) {
         /* The server loses the client CIDs of path 1, as if PATH_NEW_CONNECTION_ID was lost */
@@ -2369,7 +2402,8 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
     }
 
     if (ret == 0 && (test_id == multipath_test_late_cid || test_id == multipath_test_late_cid_abandon ||
-        test_id == multipath_test_late_cid_server_abandon || test_id == multipath_test_late_cid_timeout)) {
+        test_id == multipath_test_late_cid_server_abandon || test_id == multipath_test_late_cid_timeout ||
+        test_id == multipath_test_late_cid_challenge_fail)) {
         ret = multipath_test_late_cid_check(test_ctx, &simulated_time, test_id);
     }
 
@@ -2398,6 +2432,7 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
     /* Check that the two paths are established */
     if (ret == 0 && test_id != multipath_test_fail && test_id != multipath_test_late_cid_abandon &&
         test_id != multipath_test_late_cid_server_abandon && test_id != multipath_test_late_cid_timeout &&
+        test_id != multipath_test_late_cid_challenge_fail &&
         test_id != multipath_test_abandon_unused) {
         ret = wait_multipath_ready(test_ctx, &simulated_time);
     }
@@ -2552,7 +2587,8 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
     /* In the "abandon" scenario, allow for a bit more than 1 second of delay for clearing of paths */
     if (ret == 0 && (test_id == multipath_test_abandon || test_id == multipath_test_nat_abandon ||
         test_id == multipath_test_late_cid_abandon || test_id == multipath_test_late_cid_server_abandon ||
-        test_id == multipath_test_late_cid_timeout || test_id == multipath_test_abandon_unused)) {
+        test_id == multipath_test_late_cid_timeout || test_id == multipath_test_late_cid_challenge_fail ||
+        test_id == multipath_test_abandon_unused)) {
         /* The client path of the timeout test has a longer timer, and takes longer to clear */
         uint64_t timeout = (test_id == multipath_test_late_cid_timeout) ? 1700000 : 1100000;
 
@@ -2687,6 +2723,7 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
     if (ret == 0 && (test_id == multipath_test_break1 || test_id == multipath_test_break2 || test_id == multipath_test_break3 ||
         test_id == multipath_test_abandon || test_id == multipath_test_nat_abandon || test_id == multipath_test_late_cid_abandon ||
         test_id == multipath_test_late_cid_server_abandon || test_id == multipath_test_late_cid_timeout ||
+        test_id == multipath_test_late_cid_challenge_fail ||
         test_id == multipath_test_abandon_unused)) {
         if (test_ctx->cnx_server->nb_paths != 1) {
             DBG_PRINTF("After break, %d paths on server connection.\n", test_ctx->cnx_server->nb_paths);
@@ -3034,6 +3071,14 @@ int multipath_abandon_unused_test(void)
     uint64_t max_completion_microsec = 1900000;
 
     return  multipath_test_one(max_completion_microsec, multipath_test_abandon_unused);
+}
+
+/* The client never sends a CID for path 1: its challenge fails, and it abandons the path before the server does. */
+int multipath_late_cid_challenge_fail_test(void)
+{
+    uint64_t max_completion_microsec = 3600000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_late_cid_challenge_fail);
 }
 
 /* The client never sends a CID for path 1: the server abandons the path after a wait. */

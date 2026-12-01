@@ -818,6 +818,7 @@ int multipath_late_cid_test(void);
 int multipath_late_cid_abandon_test(void);
 int multipath_late_cid_server_abandon_test(void);
 int multipath_late_cid_timeout_test(void);
+int multipath_late_cid_challenge_fail_test(void);
 int multipath_bundle_cid_test(void);
 int multipath_cid_before_challenge_test(void);
 int multipath_cid_after_challenge_test(void);
