@@ -3637,7 +3637,8 @@ int picoquic_check_frame_needs_repeat(picoquic_cnx_t* cnx, const uint8_t* bytes,
                     if ((bytes = picoquic_parse_ack_frequency_frame(bytes, p_bytes_max,
                         &seq, &packets, &microsec, &ignore_order, &reordering_threshold)) == NULL) {
                         ret = -1;
-                    } else if (seq == cnx->ack_frequency_sequence_local) {
+                    } else if (seq != cnx->ack_frequency_sequence_local) {
+                        /* Only repeat the last frame sent, older ones are obsolete */
                         *no_need_to_repeat = 1;
                     }
                     break;
@@ -5658,16 +5659,18 @@ uint8_t* picoquic_format_ack_frequency_frame(picoquic_cnx_t* cnx, uint8_t* bytes
     /* Compute the desired value of the ack frequency*/
     picoquic_compute_ack_gap_and_delay(cnx, cnx->path[0]->rtt_min, cnx->remote_parameters.min_ack_delay,
         cnx->path[0]->bandwidth_estimate, &ack_gap, &ack_delay_max);
-    
-    if (ack_gap <= cnx->ack_gap_local &&
+
+    /* Only lower the gap if it is at least halved, to avoid sending too many updates */
+    if (ack_gap < cnx->ack_gap_local && 2 * ack_gap > cnx->ack_gap_local) {
+        ack_gap = cnx->ack_gap_local;
+    }
+
+    if (ack_gap == cnx->ack_gap_local &&
         ack_delay_max >= (7*cnx->ack_frequency_delay_local)/8 &&
         ack_delay_max <= (9* cnx->ack_frequency_delay_local) / 8) {
         cnx->is_ack_frequency_updated = 0;
     }
     else {
-        if (ack_gap < cnx->ack_gap_local) {
-            ack_gap = cnx->ack_gap_local;
-        }
         if ((bytes = picoquic_frames_varint_encode(bytes, bytes_max, picoquic_frame_type_ack_frequency)) != NULL &&
             (bytes = picoquic_frames_varint_encode(bytes, bytes_max, seq)) != NULL &&
             (bytes = picoquic_frames_varint_encode(bytes, bytes_max, ack_gap)) != NULL &&
