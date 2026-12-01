@@ -948,7 +948,7 @@ static void picoquic_count_and_notify_loss(
                 old_p->send_path->delivered - old_p->delivered_prior : 0;
             ack_state.inflight_prior = old_p->inflight_prior;
             ack_state.is_app_limited = old_p->delivered_app_limited;
-            ack_state.is_cwnd_limited = old_p->sent_cwin_limited;
+            ack_state.is_cwnd_limited = (old_p->send_path->last_cwin_blocked_time >= old_p->send_time);
             cnx->congestion_alg->alg_notify(cnx, old_p->send_path,
                 (timer_based_retransmit == 0) ? picoquic_congestion_notification_repeat : picoquic_congestion_notification_timeout,
                 &ack_state, current_time);

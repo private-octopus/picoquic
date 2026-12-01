@@ -558,6 +558,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(ack_frequency_needs_repeat)
+        {
+            int ret = ack_frequency_needs_repeat_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(stream_invalid_id)
         {
             int ret = stream_invalid_id_test();
@@ -837,6 +844,13 @@ namespace UnitTest1
         TEST_METHOD(ackfrq_min_delay)
         {
             int ret = ackfrq_min_delay_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(ackfrq_gap)
+        {
+            int ret = ackfrq_gap_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -3331,6 +3345,14 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+
+        TEST_METHOD(cc_ns_bbr_inflight_hi)
+        {
+            int ret = cc_ns_bbr_inflight_hi_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(cc_ns_varylink)
         {
             int ret = cc_ns_varylink_test();
@@ -3914,6 +3936,30 @@ namespace UnitTest1
         }
         TEST_METHOD(bbr1_seed_bdp) {
             int ret = bbr1_seed_bdp_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(bdp_retry) {
+            int ret = bdp_retry_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(bdp_zero_rtt_loss) {
+            int ret = bdp_zero_rtt_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(bdp_client_frame_each) {
+            int ret = bdp_client_frame_each_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(bdp_client_frame_path) {
+            int ret = bdp_client_frame_path_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -4772,6 +4818,18 @@ namespace UnitTest1
 
         TEST_METHOD(multipath_max_path_id_repeat) {
             int ret = multipath_max_path_id_repeat_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_abandon_repeat) {
+            int ret = multipath_abandon_repeat_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_observed_address_repeat) {
+            int ret = multipath_observed_address_repeat_test();
 
             Assert::AreEqual(ret, 0);
         }

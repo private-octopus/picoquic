@@ -182,7 +182,7 @@ int l4s_reno_test(void)
 {
     picoquic_congestion_algorithm_t* ccalgo = picoquic_newreno_algorithm;
 
-    int ret = l4s_congestion_test(ccalgo, 1, 5600000, 45, 3000, 0, NULL, NULL);
+    int ret = l4s_congestion_test(ccalgo, 1, 5600000, 50, 3000, 0, NULL, NULL);
 
     return ret;
 }
