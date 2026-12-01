@@ -1487,10 +1487,7 @@ int frames_repeat_test(void)
                         case picoquic_frame_type_connection_close:
                         case picoquic_frame_type_application_close:
                         case picoquic_frame_type_new_token:
-                        case picoquic_frame_type_path_abandon:
                         case picoquic_frame_type_bdp:
-                        case picoquic_frame_type_observed_address_v4:
-                        case picoquic_frame_type_observed_address_v6:
                             break;
                         default:
                             if (frame_repeat_error_packet(qclient, (struct sockaddr*)&saddr, simulated_time, buffer, len - 1,
@@ -1527,10 +1524,7 @@ int frames_repeat_test(void)
                     case picoquic_frame_type_connection_close:
                     case picoquic_frame_type_application_close:
                     case picoquic_frame_type_new_token:
-                    case picoquic_frame_type_path_abandon:
                     case picoquic_frame_type_bdp:
-                    case picoquic_frame_type_observed_address_v4:
-                    case picoquic_frame_type_observed_address_v6:
                     case picoquic_frame_type_max_streams_bidir:
                     case picoquic_frame_type_max_streams_unidir:
                         break;
@@ -1589,7 +1583,6 @@ void frame_init_test_packet(picoquic_packet_t* p, picoquic_cnx_t* cnx, int epoch
     unsigned int is_multipath_probe : 1;
     unsigned int is_ack_trap : 1;
     unsigned int delivered_app_limited : 1;
-    unsigned int sent_cwin_limited : 1;
     unsigned int is_preemptive_repeat : 1;
     unsigned int was_preemptively_repeated : 1;
     unsigned int is_queued_to_path : 1;
@@ -1970,6 +1963,51 @@ int stop_sending_needs_repeat_test(void)
             picoquic_delete_cnx(cnx);
         }
         picoquic_free(qclient);
+    }
+    return ret;
+}
+
+/* Only the last ACK_FREQUENCY frame sent is repeated if lost; older ones are obsolete. */
+int ack_frequency_needs_repeat_test(void)
+{
+    int ret = 0;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+
+    if (picoquic_test_set_minimal_cnx(&quic, &cnx) != 0) {
+        ret = -1;
+    }
+    else {
+        cnx->ack_frequency_sequence_local = 5;
+    }
+
+    for (uint64_t seq = 4; ret == 0 && seq <= 5; seq++) {
+        uint8_t frame[32];
+        uint8_t* bytes = frame;
+        uint8_t* bytes_max = frame + sizeof(frame);
+        int no_need_to_repeat = 0;
+        int do_not_detect_spurious = 0;
+        int is_preemptive_needed = 0;
+
+        /* Type, sequence, ack eliciting threshold, max ack delay, reordering threshold */
+        if ((bytes = picoquic_frames_varint_encode(bytes, bytes_max, picoquic_frame_type_ack_frequency)) == NULL ||
+            (bytes = picoquic_frames_varint_encode(bytes, bytes_max, seq)) == NULL ||
+            (bytes = picoquic_frames_varint_encode(bytes, bytes_max, 4)) == NULL ||
+            (bytes = picoquic_frames_varint_encode(bytes, bytes_max, 25000)) == NULL ||
+            (bytes = picoquic_frames_varint_encode(bytes, bytes_max, 1)) == NULL) {
+            ret = -1;
+        }
+        else if (picoquic_check_frame_needs_repeat(cnx, frame, bytes - frame, picoquic_packet_1rtt_protected,
+            &no_need_to_repeat, &do_not_detect_spurious, &is_preemptive_needed) != 0 ||
+            no_need_to_repeat != (seq != cnx->ack_frequency_sequence_local)) {
+            DBG_PRINTF("ACK_FREQUENCY seq %" PRIu64 ", last sent %" PRIu64 ": no need to repeat is %d",
+                seq, cnx->ack_frequency_sequence_local, no_need_to_repeat);
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
     }
     return ret;
 }

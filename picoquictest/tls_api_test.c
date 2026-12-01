@@ -6972,6 +6972,9 @@ int fast_nat_rebinding_test(void)
         test_ctx->client_addr_natted = test_ctx->client_addr;
         test_ctx->client_addr_natted.sin_port += 17;
 
+        /* Server packets are lost between the loss of a NAT mapping and the next client packet; keep alive bounds that wait */
+        picoquic_enable_keep_alive(test_ctx->cnx_client, 1000000);
+
         while (ret == 0 && nb_trials < max_trials && nb_inactive < 256 && simulated_time < next_time && TEST_CLIENT_READY && TEST_SERVER_READY) {
             int was_active = 0;
 

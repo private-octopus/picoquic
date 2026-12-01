@@ -259,3 +259,81 @@ int ackfrq_min_delay_test(void)
 
     return ret;
 }
+
+/* The requested ACK gap increases with CWIN, but is only lowered if the new value is at most half the current one. */
+typedef struct st_ackfrq_gap_case_t {
+    const char* name;
+    uint64_t nb_packets; /* CWIN, in packets. The desired gap is one fourth of that, at least 2 */
+    uint64_t rtt; /* The desired ACK delay is one fourth of that */
+    int is_sent;
+    uint64_t expected_gap;
+} ackfrq_gap_case_t;
+
+static const ackfrq_gap_case_t ackfrq_gap_cases[] = {
+    { "initial", 40, 40000, 1, 10 },
+    { "unchanged", 40, 40000, 0, 10 },
+    { "small decrease", 24, 40000, 0, 10 },
+    { "halved", 20, 40000, 1, 5 },
+    { "increase", 24, 40000, 1, 6 },
+    { "shorter delay, small decrease", 16, 20000, 1, 6 },
+    { "shorter delay, halved", 12, 8000, 1, 3 },
+    { "shorter delay, increase", 16, 4000, 1, 4 },
+    { "minimum gap", 1, 4000, 1, 2 },
+    { "stay at minimum", 1, 4000, 0, 2 }
+};
+
+int ackfrq_gap_test(void)
+{
+    int ret = 0;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+
+    if (picoquic_test_set_minimal_cnx(&quic, &cnx) != 0) {
+        ret = -1;
+    }
+    else {
+        cnx->is_ack_frequency_negotiated = 1;
+        cnx->path[0]->is_ssthresh_initialized = 1;
+    }
+
+    for (size_t i = 0; ret == 0 && i < sizeof(ackfrq_gap_cases) / sizeof(ackfrq_gap_case_t); i++) {
+        const ackfrq_gap_case_t* test_case = &ackfrq_gap_cases[i];
+        uint8_t frame[32];
+        uint8_t* bytes;
+        int more_data = 0;
+        uint64_t expected_seq = cnx->ack_frequency_sequence_local + (test_case->is_sent ? 1 : 0);
+        uint64_t type = 0;
+        uint64_t seq = 0;
+        uint64_t gap = 0;
+
+        cnx->path[0]->cwin = test_case->nb_packets * cnx->path[0]->send_mtu;
+        cnx->path[0]->rtt_min = test_case->rtt;
+        cnx->path[0]->smoothed_rtt = test_case->rtt;
+        cnx->is_ack_frequency_updated = 1;
+
+        bytes = picoquic_format_ack_frequency_frame(cnx, frame, frame + sizeof(frame), &more_data);
+
+        if (bytes == NULL || (bytes > frame) != test_case->is_sent || more_data || cnx->is_ack_frequency_updated ||
+            cnx->ack_gap_local != test_case->expected_gap || cnx->ack_frequency_sequence_local != expected_seq) {
+            ret = -1;
+        }
+        else if (test_case->is_sent) {
+            const uint8_t* parsed = frame;
+            if ((parsed = picoquic_frames_varint_decode(parsed, bytes, &type)) == NULL ||
+                (parsed = picoquic_frames_varint_decode(parsed, bytes, &seq)) == NULL ||
+                (parsed = picoquic_frames_varint_decode(parsed, bytes, &gap)) == NULL ||
+                type != picoquic_frame_type_ack_frequency || seq != expected_seq || gap != test_case->expected_gap) {
+                ret = -1;
+            }
+        }
+        if (ret != 0) {
+            DBG_PRINTF("Case %s: expected gap %" PRIu64 ", sent: %d, got gap %" PRIu64 ", sent: %d",
+                test_case->name, test_case->expected_gap, test_case->is_sent, cnx->ack_gap_local, bytes != NULL && bytes > frame);
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}

@@ -279,6 +279,7 @@ static const picoquic_test_def_t test_table[] = {
     { "cc_ns_wifi_bad_cubic", cc_ns_wifi_bad_cubic_test },
     { "cc_ns_wifi_bad_bbr", cc_ns_wifi_bad_bbr_test },
     { "cc_ns_varylink", cc_ns_varylink_test },
+    { "cc_ns_bbr_inflight_hi", cc_ns_bbr_inflight_hi_test },
     { "cc_ns_satellite", cc_ns_satellite_test },
     { "cc_ns_media", cc_ns_media_test },
     { "cc_ns_media_repeat", cc_ns_media_repeat_test },
