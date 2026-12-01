@@ -120,6 +120,7 @@ static const picoquic_test_def_t test_table[] = {
     { "h3zero_varint_stream", h3zero_varint_stream_test },
     { "h3zero_incoming_unidir", h3zero_incoming_unidir_test },
     { "h3zero_stream_released", h3zero_stream_released_test },
+    { "h3zero_stream_released_once", h3zero_stream_released_once_test },
     { "h3zero_unidir_error", h3zero_unidir_error_test },
     { "h3zero_setting_error", h3zero_setting_error_test },
     { "h3zero_remote_control_stream_singleton", h3zero_remote_control_stream_singleton_test },
