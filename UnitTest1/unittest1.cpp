@@ -4660,6 +4660,66 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(multipath_late_cid) {
+            int ret = multipath_late_cid_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_late_cid_abandon) {
+            int ret = multipath_late_cid_abandon_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_late_cid_server_abandon) {
+            int ret = multipath_late_cid_server_abandon_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_late_cid_timeout) {
+            int ret = multipath_late_cid_timeout_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_late_cid_challenge_fail) {
+            int ret = multipath_late_cid_challenge_fail_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_bundle_cid) {
+            int ret = multipath_bundle_cid_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_cid_before_challenge) {
+            int ret = multipath_cid_before_challenge_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_cid_after_challenge) {
+            int ret = multipath_cid_after_challenge_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_challenge_flood) {
+            int ret = multipath_challenge_flood_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_abandon_unused) {
+            int ret = multipath_abandon_unused_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(multipath_abandon_last) {
             int ret = multipath_abandon_last_test();
 

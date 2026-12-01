@@ -642,6 +642,16 @@ const uint8_t* picoquic_parse_new_connection_id_frame(const uint8_t* bytes, cons
     return bytes;
 }
 
+/* A path ID is abandoned when its CID list is deleted or demoted, or when its path is demoted. */
+static int picoquic_is_path_id_abandoned(picoquic_cnx_t* cnx, uint64_t unique_path_id)
+{
+    picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(cnx, unique_path_id, 0);
+    int path_index = picoquic_find_path_by_unique_id(cnx, unique_path_id);
+
+    return ((local_cnxid_list == NULL) ? unique_path_id < cnx->next_path_id_in_lists : local_cnxid_list->is_demoted) ||
+        (path_index >= 0 && cnx->path[path_index]->path_is_demoted);
+}
+
 const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max, uint64_t current_time, int is_mp)
 {
     /* store the connection ID in order to support future migration, or path creation. */
@@ -667,10 +677,10 @@ const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, cons
             picoquic_frame_type_new_connection_id);
         bytes = NULL;
     }
-    else if (cid_length > PICOQUIC_CONNECTION_ID_MAX_SIZE) {
+    else if (cid_length == 0 || cid_length > PICOQUIC_CONNECTION_ID_MAX_SIZE) {
         /* TODO: should be PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION if retire_before > sequence */
         picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_FRAME_FORMAT_ERROR,
-            picoquic_frame_type_new_connection_id);
+            (is_mp) ? picoquic_frame_type_path_new_connection_id : picoquic_frame_type_new_connection_id);
         bytes = NULL;
     }
     else if (unique_path_id > cnx->max_path_id_local &&
@@ -680,8 +690,7 @@ const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, cons
             (is_mp) ? picoquic_frame_type_path_new_connection_id : picoquic_frame_type_new_connection_id);
         bytes = NULL;
     }
-    else if (cnx->is_multipath_enabled && unique_path_id < cnx->next_path_id_in_lists &&
-        picoquic_find_or_create_local_cnxid_list(cnx, unique_path_id, 0) == NULL) {
+    else if (cnx->is_multipath_enabled && picoquic_is_path_id_abandoned(cnx, unique_path_id)) {
         /* Path ID already abandoned or skipped: ignore the frame, so no stash is created for it. */
     }
     else {
@@ -701,6 +710,16 @@ const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, cons
                     /* retire the now deprecated CIDs */
                     remote_cnxid_stash->retire_cnxid_before = retire_before;
                     transport_error = picoquic_remove_not_before_cid(cnx, unique_path_id, retire_before, current_time);
+                }
+            }
+            if (transport_error == 0) {
+                int path_index = picoquic_find_path_by_unique_id(cnx, unique_path_id);
+
+                if (path_index >= 0 && !cnx->path[path_index]->path_is_demoted &&
+                    cnx->path[path_index]->first_tuple->p_remote_cnxid == NULL) {
+                    /* The path was created before a peer CID was available */
+                    (void)picoquic_assign_peer_cnxid_to_tuple(cnx, cnx->path[path_index],
+                        cnx->path[path_index]->first_tuple);
                 }
             }
             if (transport_error != 0) {
@@ -778,7 +797,8 @@ int picoquic_check_new_cid_needs_repeat(picoquic_cnx_t* cnx, const uint8_t* byte
     else {
         picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(cnx, unique_path_id, 0);
 
-        if (local_cnxid_list != NULL) {
+        /* The CID of an abandoned path ID is retired: do not repeat its frame */
+        if (local_cnxid_list != NULL && !(cnx->is_multipath_enabled && picoquic_is_path_id_abandoned(cnx, unique_path_id))) {
             picoquic_local_cnxid_t* local_cnxid = local_cnxid_list->local_cnxid_first;
             /* Locate the CID being acknowledged. if not present, do not repeat */
 
@@ -5089,13 +5109,16 @@ const uint8_t* picoquic_decode_path_response_frame(picoquic_cnx_t* cnx, const ui
             picoquic_tuple_t* previous_tuple = NULL;
 
             while (tuple != NULL) {
-                for (int ichal = 0; ichal < PICOQUIC_CHALLENGE_REPEAT_MAX; ichal++) {
-                    if (response == tuple->challenge[ichal]) {
-                        found_challenge = 1;
-                        if (ichal == 0) {
-                            challenge_time = tuple->challenge_time_first;
+                /* Only match challenges already sent or counted as lost, on a tuple that has a peer CID */
+                if (tuple->p_remote_cnxid != NULL) {
+                    for (int ichal = 0; ichal < tuple->challenge_repeat_count; ichal++) {
+                        if (response == tuple->challenge[ichal]) {
+                            found_challenge = 1;
+                            if (ichal == 0) {
+                                challenge_time = tuple->challenge_time_first;
+                            }
+                            break;
                         }
-                        break;
                     }
                 }
                 if (found_challenge) {
@@ -5850,7 +5873,8 @@ const uint8_t* picoquic_decode_path_abandon_frame(const uint8_t* bytes, const ui
         int path_index = picoquic_find_path_by_unique_id(cnx, unique_path_id);
         if (path_index >= 0) {
             if (!cnx->path[path_index]->path_is_demoted) {
-                if (picoquic_nb_paths_not_demoted(cnx) <= 1) {
+                if (cnx->path[path_index]->first_tuple->p_remote_cnxid != NULL &&
+                    picoquic_nb_paths_not_demoted(cnx) <= 1) {
                     /* The peer is asking us to abandon our only remaining
                      * path. There would be nothing left to carry on the
                      * connection, so close it instead of demoting the path

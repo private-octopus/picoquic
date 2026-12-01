@@ -143,6 +143,34 @@ size_t picoquic_clamp_to_amplification_budget(picoquic_cnx_t* cnx, picoquic_tupl
     return send_buffer_max;
 }
 
+/* The peer needs a CID of the path to answer a challenge on it.
+ * Format a new CID frame for the first CID of the path, unless the peer acknowledged one. */
+static uint8_t* picoquic_format_challenge_cid_frame(picoquic_cnx_t* cnx, uint64_t unique_path_id,
+    uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack)
+{
+    picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(cnx, unique_path_id, 0);
+    picoquic_local_cnxid_t* l_cid = (local_cnxid_list == NULL) ? NULL : local_cnxid_list->local_cnxid_first;
+    picoquic_local_cnxid_t* first_cid = NULL;
+    int is_acked = 0;
+
+    while (l_cid != NULL && !is_acked) {
+        /* A CID below the retire threshold cannot go in a frame: RFC 9000 section 19.15 */
+        if (!l_cid->is_retired && l_cid->sequence >= local_cnxid_list->local_cnxid_retire_before) {
+            is_acked = l_cid->is_acked;
+            if (first_cid == NULL) {
+                first_cid = l_cid;
+            }
+        }
+        l_cid = l_cid->next;
+    }
+
+    if (!is_acked && first_cid != NULL) {
+        bytes = picoquic_format_new_connection_id_frame(cnx, local_cnxid_list, bytes, bytes_max, more_data, is_pure_ack, first_cid);
+    }
+
+    return bytes;
+}
+
 uint8_t* picoquic_prepare_tuple_challenge_frames(picoquic_cnx_t* cnx, picoquic_path_t* path_x,
     picoquic_tuple_t* tuple,
     uint8_t* bytes_next, uint8_t* bytes_max,
@@ -168,10 +196,20 @@ uint8_t* picoquic_prepare_tuple_challenge_frames(picoquic_cnx_t* cnx, picoquic_p
 
             if (tuple->challenge_repeat_count < PICOQUIC_CHALLENGE_REPEAT_MAX) {
                 /* When blocked, repeat the path challenge or wait */
+                if (cnx->client_mode && cnx->is_multipath_enabled && path_x->unique_path_id != 0) {
+                    /* On a new path, the CID goes in the same packet, before the challenge */
+                    bytes_next = picoquic_format_challenge_cid_frame(cnx, path_x->unique_path_id, bytes_next, bytes_max,
+                        more_data, is_pure_ack);
+                    bytes_challenge = bytes_next;
+                }
 
                 bytes_next = picoquic_format_path_challenge_frame(bytes_next, bytes_max, more_data, is_pure_ack,
                     tuple->challenge[tuple->challenge_repeat_count]);
                 if (bytes_next > bytes_challenge) {
+                    if (tuple->challenge_repeat_count == 0) {
+                        /* RFC 9002 section 6.2.2: the initial RTT counts from when challenge 0 is sent */
+                        tuple->challenge_time_first = current_time;
+                    }
                     tuple->challenge_time = current_time;
                     tuple->challenge_repeat_count++;
                     *is_challenge_padding_needed |= is_padding_allowed;
@@ -379,7 +417,10 @@ picoquic_tuple_t* picoquic_check_path_control_needed(picoquic_cnx_t* cnx, picoqu
     picoquic_tuple_t* tuple = path_x->first_tuple;
 
     while (tuple != NULL) {
-        if (tuple->challenge_failed) {
+        if (tuple->p_remote_cnxid == NULL) {
+            /* Nothing can be sent before the peer provides a CID for this path */
+        }
+        else if (tuple->challenge_failed) {
             if (tuple != path_x->first_tuple && current_time > tuple->demotion_time) {
                 cnx->tuple_demotion_needed = 1;
             }
@@ -588,6 +629,26 @@ void picoquic_sort_available_paths(picoquic_cnx_t* cnx, uint64_t current_time, u
     *next_tuple = (*next_path)->first_tuple;
 }
 
+/* A path that waits for a peer CID is abandoned when its wait ends (RFC 10069 sections 3.1 and 3.4).
+ * All paths are checked, whatever the path that is selected for sending. */
+static void picoquic_abandon_expired_waiting_paths(picoquic_cnx_t* cnx, uint64_t current_time, uint64_t* next_wake_time)
+{
+    for (int path_index = 1; path_index < cnx->nb_paths; path_index++) {
+        picoquic_path_t* path_x = cnx->path[path_index];
+
+        if (!path_x->path_is_demoted && path_x->first_tuple->p_remote_cnxid == NULL &&
+            path_x->first_tuple->demotion_time != 0) {
+            if (current_time >= path_x->first_tuple->demotion_time) {
+                (void)picoquic_abandon_path(cnx, path_x->unique_path_id, PICOQUIC_TRANSPORT_NO_CID_AVAILABLE, current_time);
+            }
+            else if (path_x->first_tuple->demotion_time < *next_wake_time) {
+                *next_wake_time = path_x->first_tuple->demotion_time;
+                SET_LAST_WAKE(cnx->quic, PICOQUIC_SENDER);
+            }
+        }
+    }
+}
+
 /*
 * For each path:
 *    - For each tuple:
@@ -610,6 +671,10 @@ void picoquic_select_next_path_tuple(picoquic_cnx_t* cnx, uint64_t current_time,
 
     *next_path = NULL;
     *next_tuple = NULL;
+
+    if (cnx->is_multipath_enabled) {
+        picoquic_abandon_expired_waiting_paths(cnx, current_time, next_wake_time);
+    }
 
     /* First check whether path contol messages are needed */
     for (int path_index = 0; path_index < cnx->nb_paths; path_index++)
@@ -776,9 +841,12 @@ int picoquic_find_incoming_path(picoquic_cnx_t* cnx,
         /* Either this path has not yet been created, or it was already destroyed.
         * The packet decryption was successful, which means that the CID is valid,
         * but on the server side we might have a "probe".
-         * A CID retired by the peer is never used to create a path.
+         * A CID retired by the peer is never used to create a path, nor a path ID abandoned before use.
          */
+        picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(cnx, ph->l_cid->path_id, 0);
+
         if (!ph->l_cid->is_retired &&
+            (local_cnxid_list == NULL || !local_cnxid_list->is_demoted) &&
             cnx->nb_paths < PICOQUIC_NB_PATH_TARGET &&
             (cnx->quic->is_port_blocking_disabled || !picoquic_check_addr_blocked(addr_from)) &&
             picoquic_create_path(cnx, current_time, addr_to, addr_from, if_index_to, ph->l_cid->path_id) > 0) {
@@ -796,7 +864,23 @@ int picoquic_find_incoming_path(picoquic_cnx_t* cnx,
              * destination CID with the matching path ID.
              */
             path_x->first_tuple->p_local_cnxid = picoquic_find_local_cnxid(cnx, path_x->unique_path_id, &ph->dest_cnx_id);
-            picoquic_assign_peer_cnxid_to_tuple(cnx, path_x, path_x->first_tuple);
+            /* Without a peer CID yet, the path waits for one (RFC 10069 section 3.1).
+             * The wait is longer than a path validation with the initial timer, so a repeated CID frame can arrive. */
+            if (picoquic_assign_peer_cnxid_to_tuple(cnx, path_x, path_x->first_tuple) != 0) {
+                uint64_t wait_timer = 0;
+
+                /* The CID can come on any path in use, the new one included.
+                 * The cap stops a peer that delays its ACKs to make the wait longer. */
+                for (int i = 0; i < cnx->nb_paths; i++) {
+                    if (!cnx->path[i]->path_is_demoted && wait_timer < cnx->path[i]->retransmit_timer) {
+                        wait_timer = cnx->path[i]->retransmit_timer;
+                    }
+                }
+                if (wait_timer > PICOQUIC_LARGE_RETRANSMIT_TIMER) {
+                    wait_timer = PICOQUIC_LARGE_RETRANSMIT_TIMER;
+                }
+                path_x->first_tuple->demotion_time = current_time + (wait_timer << PICOQUIC_CHALLENGE_REPEAT_MAX);
+            }
             tuple = path_x->first_tuple;
         }
         else {

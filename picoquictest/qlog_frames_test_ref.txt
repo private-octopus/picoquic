@@ -232,5 +232,7 @@
     "frame_type": "unknown", "unknown_frame_type": 1073741823}, { 
     "frame_type": "stream", "id": 2, "offset": 0, "length": 9, "fin": false , "has_length": false, "begins_with": "048fffffff010203"}},
 { "test": "time_stamp_overflow", "frame": { 
-    "frame_type": "time_stamp", "time_stamp": 4611686018427387903}}
+    "frame_type": "time_stamp", "time_stamp": 4611686018427387903}},
+{ "test": "path_new_cid_zero_length", "frame": { 
+    "frame_type": "path_new_connection_id", "path_id": 1, "sequence_number": 7, "retire_before": 0, "connection_id": "", "reset_token": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0"}}
 ]

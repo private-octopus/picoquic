@@ -1504,6 +1504,16 @@ typedef enum {
     multipath_test_drop_first_c2s,
     multipath_test_drop_first_s2c,
     multipath_test_nat_abandon,
+    multipath_test_late_cid,
+    multipath_test_late_cid_abandon,
+    multipath_test_late_cid_server_abandon,
+    multipath_test_late_cid_timeout,
+    multipath_test_late_cid_challenge_fail,
+    multipath_test_bundle_cid,
+    multipath_test_cid_before_challenge,
+    multipath_test_cid_after_challenge,
+    multipath_test_challenge_flood,
+    multipath_test_abandon_unused,
 } multipath_test_enum_t;
 
 #ifdef _WINDOWS
@@ -1847,6 +1857,333 @@ int multipath_test_do_keep_alive(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t
     return ret;
 }
 
+/* Server path 1 waits for a peer CID: it sends nothing, an unsent challenge cannot validate it,
+ * and it does not count as a usable path. Then the client sends its CIDs again, or one side abandons path 1. */
+static int multipath_test_late_cid_check(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t* simulated_time,
+    multipath_test_enum_t test_id)
+{
+    int ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 100000);
+    int path_index = (ret == 0 && test_ctx->cnx_server != NULL) ?
+        picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1) : -1;
+
+    if (ret == 0 && (path_index < 0 ||
+        test_ctx->cnx_server->path[path_index]->first_tuple->p_remote_cnxid != NULL ||
+        test_ctx->cnx_server->path[path_index]->received == 0 ||
+        test_ctx->cnx_server->path[path_index]->bytes_sent != 0)) {
+        DBG_PRINTF("%s", "Server path 1 is not waiting for a peer CID.\n");
+        ret = -1;
+    }
+    if (ret == 0) {
+        picoquic_path_t* path_x = test_ctx->cnx_server->path[path_index];
+        uint8_t frame[16];
+        int more_data = 0;
+        int is_pure_ack = 1;
+        uint8_t* bytes_next = picoquic_format_path_response_frame(frame, frame + sizeof(frame), &more_data, &is_pure_ack,
+            path_x->first_tuple->challenge[0]);
+
+        if (bytes_next == frame ||
+            picoquic_decode_frames(test_ctx->cnx_server, path_x, frame, (size_t)(bytes_next - frame), NULL, picoquic_epoch_1rtt,
+                (struct sockaddr*)&path_x->first_tuple->peer_addr, (struct sockaddr*)&path_x->first_tuple->local_addr,
+                0, 0, NULL, *simulated_time) != 0 ||
+            path_x->first_tuple->challenge_verified) {
+            DBG_PRINTF("%s", "The unsent challenge check failed on server path 1.\n");
+            ret = -1;
+        }
+    }
+    if (ret == 0 &&
+        picoquic_abandon_path(test_ctx->cnx_server, 0, 0, *simulated_time) != PICOQUIC_ERROR_PATH_LAST_REMAINING) {
+        DBG_PRINTF("%s", "Server path 0 could be abandoned while path 1 waits.\n");
+        ret = -1;
+    }
+    if (ret == 0 && test_id == multipath_test_late_cid_challenge_fail) {
+        /* The client CID never comes, and no more packets reach the server on path 1: the challenge
+         * of the client fails before the wait of the server ends, and the client abandons the path. */
+        int path_index_c = picoquic_find_path_by_unique_id(test_ctx->cnx_client, 1);
+        int nb_steps = 0;
+
+        multipath_test_kill_client_links(test_ctx, 1);
+        while (ret == 0 && nb_steps < 40 && path_index_c >= 0 &&
+            !test_ctx->cnx_client->path[path_index_c]->first_tuple->challenge_failed) {
+            ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 50000);
+            path_index_c = picoquic_find_path_by_unique_id(test_ctx->cnx_client, 1);
+            nb_steps++;
+        }
+        path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1);
+        if (ret == 0 && (path_index_c < 0 || !test_ctx->cnx_client->path[path_index_c]->first_tuple->challenge_failed ||
+            path_index < 0 || test_ctx->cnx_server->path[path_index]->path_abandon_sent)) {
+            DBG_PRINTF("%s", "The challenge of the client did not fail before the wait of the server ended.\n");
+            ret = -1;
+        }
+        if (ret == 0) {
+            /* The server gets the PATH_ABANDON of the client for its waiting path, and stays connected */
+            ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 100000);
+            path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1);
+            if (ret == 0 && (test_ctx->cnx_server->cnx_state != picoquic_state_ready ||
+                test_ctx->cnx_client->cnx_state != picoquic_state_ready ||
+                path_index < 0 || !test_ctx->cnx_server->path[path_index]->path_abandon_received)) {
+                DBG_PRINTF("%s", "The server did not get the abandon of the client for its waiting path.\n");
+                ret = -1;
+            }
+        }
+    }
+    if (ret == 0 && test_id == multipath_test_late_cid_timeout) {
+        /* The client CID never comes, and no more packets reach the server on path 1: the server
+         * abandons the path after the wait. The client timer is longer here, or its challenge fails first. */
+        int path_index_c = picoquic_find_path_by_unique_id(test_ctx->cnx_client, 1);
+
+        multipath_test_kill_client_links(test_ctx, 1);
+        if (path_index_c >= 0) {
+            test_ctx->cnx_client->path[path_index_c]->retransmit_timer = 2 * PICOQUIC_INITIAL_RETRANSMIT_TIMER;
+        }
+        ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 2150000);
+        if (ret == 0) {
+            path_index_c = picoquic_find_path_by_unique_id(test_ctx->cnx_client, 1);
+            path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1);
+            if (test_ctx->cnx_server->cnx_state != picoquic_state_ready ||
+                (path_index >= 0 && !test_ctx->cnx_server->path[path_index]->path_abandon_sent) ||
+                path_index_c < 0 || !test_ctx->cnx_client->path[path_index_c]->path_abandon_received ||
+                test_ctx->cnx_client->path[path_index_c]->first_tuple->challenge_failed) {
+                DBG_PRINTF("%s", "Server path 1 was not abandoned after the wait for a peer CID.\n");
+                ret = -1;
+            }
+        }
+        if (ret == 0) {
+            /* A CID of the client for the abandoned path comes late: the server must not keep it */
+            picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(test_ctx->cnx_client, 1, 0);
+            uint8_t frame[256];
+            int more_data = 0;
+            int is_pure_ack = 1;
+            uint8_t* bytes_next = (local_cnxid_list == NULL) ? frame : picoquic_format_new_connection_id_frame(test_ctx->cnx_client,
+                local_cnxid_list, frame, frame + sizeof(frame), &more_data, &is_pure_ack, local_cnxid_list->local_cnxid_first);
+
+            if (bytes_next == frame ||
+                picoquic_decode_frames(test_ctx->cnx_server, test_ctx->cnx_server->path[0], frame, (size_t)(bytes_next - frame), NULL,
+                    picoquic_epoch_1rtt, NULL, NULL, 0, 0, NULL, *simulated_time) != 0 ||
+                picoquic_find_or_create_remote_cnxid_stash(test_ctx->cnx_server, 1, 0) != NULL) {
+                DBG_PRINTF("%s", "The server kept a CID for the path that it abandoned.\n");
+                ret = -1;
+            }
+            else {
+                /* The client does not repeat that frame after the abandon, even if the CID was never acknowledged */
+                int no_need_to_repeat = 0;
+                int do_not_detect_spurious = 0;
+                int is_preemptive_needed = 0;
+
+                local_cnxid_list->local_cnxid_first->is_acked = 0;
+                if (picoquic_check_frame_needs_repeat(test_ctx->cnx_client, frame, (size_t)(bytes_next - frame), picoquic_packet_1rtt_protected,
+                    &no_need_to_repeat, &do_not_detect_spurious, &is_preemptive_needed) != 0 || !no_need_to_repeat) {
+                    DBG_PRINTF("%s", "The client would repeat a CID frame for the path that was abandoned.\n");
+                    ret = -1;
+                }
+            }
+        }
+    }
+    else if (ret == 0 && (test_id == multipath_test_late_cid_abandon || test_id == multipath_test_late_cid_server_abandon)) {
+        /* Abandoning the waiting path must drop that path, not the connection */
+        picoquic_cnx_t* cnx_x = (test_id == multipath_test_late_cid_abandon) ? test_ctx->cnx_client : test_ctx->cnx_server;
+
+        ret = picoquic_abandon_path(cnx_x, 1, 0, *simulated_time);
+        if (ret == 0) {
+            ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 100000);
+        }
+        if (ret == 0) {
+            /* RFC 10069 section 3.4: the peer MUST answer with its own PATH_ABANDON */
+            int path_index_x = picoquic_find_path_by_unique_id(cnx_x, 1);
+
+            if (path_index_x < 0 || !cnx_x->path[path_index_x]->path_abandon_received) {
+                DBG_PRINTF("%s", "No PATH_ABANDON reply for path 1.\n");
+                ret = -1;
+            }
+        }
+    }
+    else if (ret == 0) {
+        picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(test_ctx->cnx_client, 1, 0);
+        picoquic_local_cnxid_t* l_cid = (local_cnxid_list == NULL) ? NULL : local_cnxid_list->local_cnxid_first;
+
+        while (ret == 0 && l_cid != NULL) {
+            uint8_t frame[256];
+            int more_data = 0;
+            int is_pure_ack = 1;
+            uint8_t* bytes_next = picoquic_format_new_connection_id_frame(test_ctx->cnx_client, local_cnxid_list,
+                frame, frame + sizeof(frame), &more_data, &is_pure_ack, l_cid);
+
+            ret = (bytes_next == frame) ? -1 : picoquic_queue_misc_frame(test_ctx->cnx_client, frame,
+                (size_t)(bytes_next - frame), is_pure_ack, picoquic_packet_context_application);
+            l_cid = l_cid->next;
+        }
+    }
+    return ret;
+}
+
+/* The first packet of path 1 reaches the server before it has a client CID for that path. The packet holds
+ * a new CID frame and a path challenge, in one order or the other: the server must then send the response. */
+static int multipath_test_cid_and_challenge(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t simulated_time, int is_cid_first)
+{
+    int ret = 0;
+    picoquic_cnx_t* cnx = test_ctx->cnx_server;
+    picoquic_local_cnxid_list_t* list_c = picoquic_find_or_create_local_cnxid_list(test_ctx->cnx_client, 1, 0);
+    picoquic_local_cnxid_list_t* list_s = picoquic_find_or_create_local_cnxid_list(cnx, 1, 0);
+    picoquic_packet_header ph;
+    picoquic_tuple_t* tuple = NULL;
+    int path_id = -1;
+    uint8_t frames[256];
+    uint8_t* bytes = frames;
+    uint8_t* bytes_max = frames + sizeof(frames);
+    int more_data = 0;
+    int is_pure_ack = 1;
+
+    if (list_c == NULL || list_c->local_cnxid_first == NULL || list_s == NULL || list_s->local_cnxid_first == NULL) {
+        DBG_PRINTF("%s", "No local CID for path 1.\n");
+        ret = -1;
+    }
+    else {
+        /* A very long retransmit timer on path 0 must not extend the wait beyond its cap */
+        uint64_t retransmit_timer_0 = cnx->path[0]->retransmit_timer;
+
+        cnx->path[0]->retransmit_timer = 100 * PICOQUIC_LARGE_RETRANSMIT_TIMER;
+        memset(&ph, 0, sizeof(ph));
+        ph.l_cid = list_s->local_cnxid_first;
+        ph.dest_cnx_id = ph.l_cid->cnx_id;
+        ret = picoquic_find_incoming_path(cnx, &ph, (struct sockaddr*)&test_ctx->client_addr_2, (struct sockaddr*)&test_ctx->server_addr,
+            0, simulated_time, &path_id, &tuple);
+        cnx->path[0]->retransmit_timer = retransmit_timer_0;
+    }
+    if (ret == 0 && (path_id < 0 || tuple == NULL || tuple->p_remote_cnxid != NULL ||
+        tuple->demotion_time != simulated_time + (PICOQUIC_LARGE_RETRANSMIT_TIMER << PICOQUIC_CHALLENGE_REPEAT_MAX))) {
+        DBG_PRINTF("%s", "Server path 1 is not waiting for a peer CID, or its wait has no cap.\n");
+        ret = -1;
+    }
+    if (ret == 0) {
+        /* The packet of a path challenge is padded: that sets what the server may send back */
+        tuple->bytes_received += PICOQUIC_ENFORCED_INITIAL_MTU;
+        if (is_cid_first) {
+            bytes = picoquic_format_new_connection_id_frame(test_ctx->cnx_client, list_c, bytes, bytes_max, &more_data, &is_pure_ack,
+                list_c->local_cnxid_first);
+        }
+        bytes = picoquic_format_path_challenge_frame(bytes, bytes_max, &more_data, &is_pure_ack, 0x0102030405060708ull);
+        if (!is_cid_first) {
+            bytes = picoquic_format_new_connection_id_frame(test_ctx->cnx_client, list_c, bytes, bytes_max, &more_data, &is_pure_ack,
+                list_c->local_cnxid_first);
+        }
+        if (more_data || picoquic_decode_frames(cnx, cnx->path[path_id], frames, (size_t)(bytes - frames), NULL, picoquic_epoch_1rtt,
+            (struct sockaddr*)&test_ctx->client_addr_2, (struct sockaddr*)&test_ctx->server_addr, 0, 0, ph.l_cid, simulated_time) != 0 ||
+            tuple->p_remote_cnxid == NULL || !tuple->response_required) {
+            DBG_PRINTF("%s", "Server path 1 has no peer CID or no pending response.\n");
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        /* The next packet of the server goes to the new address and carries the response */
+        uint8_t send_buffer[PICOQUIC_MAX_PACKET_SIZE];
+        size_t send_length = 0;
+        struct sockaddr_storage addr_to;
+        struct sockaddr_storage addr_from;
+        int if_index = 0;
+
+        if (picoquic_prepare_packet(cnx, simulated_time, send_buffer, sizeof(send_buffer), &send_length,
+            &addr_to, &addr_from, &if_index) != 0 || send_length == 0 || tuple->response_required ||
+            picoquic_compare_addr((struct sockaddr*)&addr_to, (struct sockaddr*)&test_ctx->client_addr_2) != 0) {
+            DBG_PRINTF("%s", "The server did not send the path response.\n");
+            ret = -1;
+        }
+    }
+    return ret;
+}
+
+/* A client sends path challenges on many path IDs, from many addresses, and never sends a CID for them.
+ * The server keeps at most PICOQUIC_NB_PATH_TARGET paths and one tuple per waiting path, also when the
+ * client goes on after the wait of the server ends. When the client stops, only path 0 remains. */
+static int multipath_test_flood_challenges(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t* simulated_time)
+{
+    int ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 100000);
+    picoquic_cnx_t* cnx = test_ctx->cnx_server;
+    int nb_path_ids = 0;
+    int nb_paths_max = 0;
+    uint64_t path_id_max = 0;
+
+    /* 60 rounds in 6 seconds: the wait of the server ends, and paths for the next path IDs replace the first ones */
+    for (int round = 0; ret == 0 && round < 60; round++) {
+        nb_path_ids = 0;
+        for (picoquic_local_cnxid_list_t* list = cnx->first_local_cnxid_list; ret == 0 && list != NULL; list = list->next_list) {
+            picoquic_remote_cnxid_stash_t* stash = picoquic_find_or_create_remote_cnxid_stash(cnx, list->unique_path_id, 0);
+
+            if (list->unique_path_id == 0 || list->local_cnxid_first == NULL) {
+                continue;
+            }
+            if (stash != NULL && picoquic_find_path_by_unique_id(cnx, list->unique_path_id) < 0) {
+                /* The server has no client CID for that path ID */
+                picoquic_delete_remote_cnxid_stash(cnx, stash);
+            }
+            nb_path_ids++;
+            for (int i = 0; ret == 0 && i < 4; i++) {
+                struct sockaddr_in addr_from = test_ctx->client_addr_2;
+                picoquic_packet_header ph;
+                picoquic_tuple_t* tuple = NULL;
+                int path_id = -1;
+                uint8_t frame[16];
+                int more_data = 0;
+                int is_pure_ack = 1;
+                uint8_t* bytes = picoquic_format_path_challenge_frame(frame, frame + sizeof(frame), &more_data, &is_pure_ack,
+                    0x0102030405060708ull + (uint64_t)round);
+
+                addr_from.sin_port += (uint16_t)(1 + 4 * list->unique_path_id + i);
+                memset(&ph, 0, sizeof(ph));
+                ph.l_cid = list->local_cnxid_first;
+                ph.dest_cnx_id = ph.l_cid->cnx_id;
+                /* The server refuses the path when it holds too many: that is not an error of the test */
+                if (picoquic_find_incoming_path(cnx, &ph, (struct sockaddr*)&addr_from, (struct sockaddr*)&test_ctx->server_addr,
+                    0, *simulated_time, &path_id, &tuple) == 0 && path_id >= 0 &&
+                    picoquic_decode_frames(cnx, cnx->path[path_id], frame, (size_t)(bytes - frame), NULL, picoquic_epoch_1rtt,
+                        (struct sockaddr*)&addr_from, (struct sockaddr*)&test_ctx->server_addr, 0, 0, ph.l_cid, *simulated_time) != 0) {
+                    DBG_PRINTF("Cannot decode the challenge on path ID %" PRIu64 ".\n", list->unique_path_id);
+                    ret = -1;
+                }
+            }
+        }
+        if (ret == 0) {
+            if (cnx->nb_paths > nb_paths_max) {
+                nb_paths_max = cnx->nb_paths;
+            }
+            for (int i = 1; ret == 0 && i < cnx->nb_paths; i++) {
+                if (cnx->path[i]->first_tuple->p_remote_cnxid != NULL || cnx->path[i]->first_tuple->next_tuple != NULL) {
+                    DBG_PRINTF("Server path %d has a peer CID or several tuples.\n", i);
+                    ret = -1;
+                }
+                if (cnx->path[i]->unique_path_id > path_id_max) {
+                    path_id_max = cnx->path[i]->unique_path_id;
+                }
+            }
+            if (cnx->nb_paths > PICOQUIC_NB_PATH_TARGET) {
+                DBG_PRINTF("The server holds %d paths.\n", cnx->nb_paths);
+                ret = -1;
+            }
+        }
+        if (ret == 0) {
+            picoquic_reinsert_by_wake_time(test_ctx->qserver, cnx, *simulated_time);
+            ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 100000);
+        }
+    }
+    if (ret == 0 && (nb_path_ids < PICOQUIC_NB_PATH_TARGET || nb_paths_max != PICOQUIC_NB_PATH_TARGET)) {
+        DBG_PRINTF("The test used %d path IDs and the server held at most %d paths: the limit was not reached.\n",
+            nb_path_ids, nb_paths_max);
+        ret = -1;
+    }
+    if (ret == 0 && path_id_max < PICOQUIC_NB_PATH_TARGET) {
+        DBG_PRINTF("The highest path ID with a path is %" PRIu64 ": the wait of the server did not end.\n", path_id_max);
+        ret = -1;
+    }
+    if (ret == 0) {
+        /* The client stops: the server abandons the waiting paths, then deletes them */
+        ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 3000000);
+        if (ret == 0 && (cnx->nb_paths != 1 || cnx->cnx_state != picoquic_state_ready ||
+            test_ctx->cnx_client->cnx_state != picoquic_state_ready)) {
+            DBG_PRINTF("After the challenges stop, the server has %d paths.\n", cnx->nb_paths);
+            ret = -1;
+        }
+    }
+    return ret;
+}
+
 int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t test_id)
 {
     uint64_t simulated_time = 0;
@@ -1919,11 +2256,15 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         if (test_id == multipath_test_just_one) {
             server_parameters.initial_max_path_id = 1;
         }
+        else if (test_id == multipath_test_challenge_flood) {
+            /* More path IDs than the number of paths that a connection can hold */
+            server_parameters.initial_max_path_id = 2 * PICOQUIC_NB_PATH_TARGET;
+        }
 
         picoquic_set_default_tp(test_ctx->qserver, &server_parameters);
         test_ctx->cnx_client->local_parameters.enable_time_stamp = 3;
 
-        test_ctx->cnx_client->local_parameters.initial_max_path_id = 3;
+        test_ctx->cnx_client->local_parameters.initial_max_path_id = (test_id == multipath_test_challenge_flood) ? 2 * PICOQUIC_NB_PATH_TARGET : 3;
     }
 
     /* establish the connection */
@@ -1992,14 +2333,120 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         }
     }
 
+    if (ret == 0 && (test_id == multipath_test_late_cid || test_id == multipath_test_late_cid_abandon ||
+        test_id == multipath_test_late_cid_server_abandon || test_id == multipath_test_late_cid_timeout ||
+        test_id == multipath_test_late_cid_challenge_fail ||
+        test_id == multipath_test_bundle_cid || test_id == multipath_test_cid_before_challenge ||
+        test_id == multipath_test_cid_after_challenge || test_id == multipath_test_abandon_unused)) {
+        /* The server loses the client CIDs of path 1, as if PATH_NEW_CONNECTION_ID was lost */
+        picoquic_remote_cnxid_stash_t* stash = picoquic_find_or_create_remote_cnxid_stash(test_ctx->cnx_server, 1, 0);
+        picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(test_ctx->cnx_client, 1, 0);
+
+        if (stash == NULL || local_cnxid_list == NULL) {
+            DBG_PRINTF("%s", "No CID stash for path 1 on the server, or no CID on the client.\n");
+            ret = -1;
+        }
+        else {
+            picoquic_delete_remote_cnxid_stash(test_ctx->cnx_server, stash);
+            /* Only two tests have a client that knows of the loss, and sends a CID with its challenge */
+            for (picoquic_local_cnxid_t* l_cid = local_cnxid_list->local_cnxid_first; l_cid != NULL; l_cid = l_cid->next) {
+                l_cid->is_acked = (test_id != multipath_test_bundle_cid && test_id != multipath_test_abandon_unused);
+            }
+        }
+    }
+
+    if (ret == 0 && (test_id == multipath_test_cid_before_challenge || test_id == multipath_test_cid_after_challenge)) {
+        ret = multipath_test_cid_and_challenge(test_ctx, simulated_time, test_id == multipath_test_cid_before_challenge);
+    }
+
+    if (ret == 0 && test_id == multipath_test_challenge_flood) {
+        ret = multipath_test_flood_challenges(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0 && test_id == multipath_test_abandon_unused) {
+        /* The server abandons path ID 1 before use, while the first packet of the client for that path is on its way */
+        ret = picoquic_abandon_path(test_ctx->cnx_server, 1, 0, simulated_time);
+        if (ret == 0) {
+            /* A CID of the client for that path ID comes late: the server must not keep it */
+            picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(test_ctx->cnx_client, 1, 0);
+            uint8_t frame[256];
+            int more_data = 0;
+            int is_pure_ack = 1;
+            uint8_t* bytes_next = (local_cnxid_list == NULL) ? frame : picoquic_format_new_connection_id_frame(test_ctx->cnx_client,
+                local_cnxid_list, frame, frame + sizeof(frame), &more_data, &is_pure_ack, local_cnxid_list->local_cnxid_first);
+
+            if (bytes_next == frame ||
+                picoquic_decode_frames(test_ctx->cnx_server, test_ctx->cnx_server->path[0], frame, (size_t)(bytes_next - frame), NULL,
+                    picoquic_epoch_1rtt, NULL, NULL, 0, 0, NULL, simulated_time) != 0 ||
+                picoquic_find_or_create_remote_cnxid_stash(test_ctx->cnx_server, 1, 0) != NULL) {
+                DBG_PRINTF("%s", "The server kept a CID for a path ID that it abandoned.\n");
+                ret = -1;
+            }
+        }
+    }
+
     if (ret == 0) {
         ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*) & test_ctx->server_addr,
             (struct sockaddr*) & test_ctx->client_addr_2, simulated_time);
     }
 
+    if (ret == 0 && test_id == multipath_test_challenge_flood) {
+        /* The flood test removed the client CIDs at the server: the client sends one with its challenge.
+         * The transfer ended during the flood and the client sleeps: wake it up. */
+        for (picoquic_local_cnxid_list_t* list = test_ctx->cnx_client->first_local_cnxid_list; list != NULL; list = list->next_list) {
+            for (picoquic_local_cnxid_t* l_cid = list->local_cnxid_first; list->unique_path_id != 0 && l_cid != NULL; l_cid = l_cid->next) {
+                l_cid->is_acked = 0;
+            }
+        }
+        picoquic_reinsert_by_wake_time(test_ctx->qclient, test_ctx->cnx_client, simulated_time);
+    }
+
+    if (ret == 0 && (test_id == multipath_test_late_cid || test_id == multipath_test_late_cid_abandon ||
+        test_id == multipath_test_late_cid_server_abandon || test_id == multipath_test_late_cid_timeout ||
+        test_id == multipath_test_late_cid_challenge_fail)) {
+        ret = multipath_test_late_cid_check(test_ctx, &simulated_time, test_id);
+    }
+
+    if (ret == 0 && test_id == multipath_test_abandon_unused) {
+        /* The packet of the client holds its CID and a challenge: the server must not create the abandoned path */
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 100000);
+        if (ret == 0 && picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1) >= 0) {
+            DBG_PRINTF("%s", "The server created a path for a path ID that it abandoned.\n");
+            ret = -1;
+        }
+    }
+
+    if (ret == 0 && test_id == multipath_test_bundle_cid) {
+        /* The client sent a CID with its challenge: 100 ms later, server path 1 has a peer CID */
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 100000);
+        if (ret == 0) {
+            int path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1);
+
+            if (path_index < 0 || test_ctx->cnx_server->path[path_index]->first_tuple->p_remote_cnxid == NULL) {
+                DBG_PRINTF("%s", "Server path 1 has no peer CID after the challenge.\n");
+                ret = -1;
+            }
+        }
+    }
+
     /* Check that the two paths are established */
-    if (ret == 0 && test_id != multipath_test_fail) {
+    if (ret == 0 && test_id != multipath_test_fail && test_id != multipath_test_late_cid_abandon &&
+        test_id != multipath_test_late_cid_server_abandon && test_id != multipath_test_late_cid_timeout &&
+        test_id != multipath_test_late_cid_challenge_fail &&
+        test_id != multipath_test_abandon_unused) {
         ret = wait_multipath_ready(test_ctx, &simulated_time);
+    }
+    if (ret == 0 && test_id == multipath_test_late_cid) {
+        /* The wait for a peer CID must not count in the RTT of path 1 */
+        int path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1);
+
+        if (path_index < 0 ||
+            test_ctx->cnx_server->path[path_index]->rtt_min == 0 ||
+            test_ctx->cnx_server->path[path_index]->rtt_min > 2 * test_ctx->cnx_server->path[0]->rtt_min) {
+            DBG_PRINTF("Server RTT min, path 1: %" PRIu64 ", path 0: %" PRIu64 "\n",
+                (path_index < 0) ? 0 : test_ctx->cnx_server->path[path_index]->rtt_min, test_ctx->cnx_server->path[0]->rtt_min);
+            ret = -1;
+        }
     }
      if (ret == 0){
         if (test_id == multipath_test_stream_af) {
@@ -2138,8 +2585,12 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         }
     }
     /* In the "abandon" scenario, allow for a bit more than 1 second of delay for clearing of paths */
-    if (ret == 0 && (test_id == multipath_test_abandon || test_id == multipath_test_nat_abandon)) {
-        uint64_t timeout = 1100000;
+    if (ret == 0 && (test_id == multipath_test_abandon || test_id == multipath_test_nat_abandon ||
+        test_id == multipath_test_late_cid_abandon || test_id == multipath_test_late_cid_server_abandon ||
+        test_id == multipath_test_late_cid_timeout || test_id == multipath_test_late_cid_challenge_fail ||
+        test_id == multipath_test_abandon_unused)) {
+        /* The client path of the timeout test has a longer timer, and takes longer to clear */
+        uint64_t timeout = (test_id == multipath_test_late_cid_timeout) ? 1700000 : 1100000;
 
         ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, timeout);
 
@@ -2270,7 +2721,10 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
     }
 
     if (ret == 0 && (test_id == multipath_test_break1 || test_id == multipath_test_break2 || test_id == multipath_test_break3 ||
-        test_id == multipath_test_abandon || test_id == multipath_test_nat_abandon)) {
+        test_id == multipath_test_abandon || test_id == multipath_test_nat_abandon || test_id == multipath_test_late_cid_abandon ||
+        test_id == multipath_test_late_cid_server_abandon || test_id == multipath_test_late_cid_timeout ||
+        test_id == multipath_test_late_cid_challenge_fail ||
+        test_id == multipath_test_abandon_unused)) {
         if (test_ctx->cnx_server->nb_paths != 1) {
             DBG_PRINTF("After break, %d paths on server connection.\n", test_ctx->cnx_server->nb_paths);
             ret = -1;
@@ -2553,6 +3007,86 @@ int multipath_nat_abandon_test(void)
     uint64_t max_completion_microsec = 3800000;
 
     return  multipath_test_one(max_completion_microsec, multipath_test_nat_abandon);
+}
+
+/* The client opens path 1 before the server has a CID for it. */
+int multipath_late_cid_test(void)
+{
+    uint64_t max_completion_microsec = 1060000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_late_cid);
+}
+
+/* The client abandons path 1 while the server still waits for its CID. */
+int multipath_late_cid_abandon_test(void)
+{
+    uint64_t max_completion_microsec = 1900000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_late_cid_abandon);
+}
+
+/* The server abandons its path 1 while it still waits for the client CID. */
+int multipath_late_cid_server_abandon_test(void)
+{
+    uint64_t max_completion_microsec = 1900000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_late_cid_server_abandon);
+}
+
+/* The client sends a CID of path 1 in the packet of its path challenge. */
+int multipath_bundle_cid_test(void)
+{
+    uint64_t max_completion_microsec = 1060000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_bundle_cid);
+}
+
+/* The first packet of path 1 holds a new CID frame, then a path challenge. */
+int multipath_cid_before_challenge_test(void)
+{
+    uint64_t max_completion_microsec = 1100000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_cid_before_challenge);
+}
+
+/* The first packet of path 1 holds a path challenge, then a new CID frame. */
+int multipath_cid_after_challenge_test(void)
+{
+    uint64_t max_completion_microsec = 1100000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_cid_after_challenge);
+}
+
+/* A client that sends many path challenges and no CID does not make the server hold more paths than its limit. */
+int multipath_challenge_flood_test(void)
+{
+    uint64_t max_completion_microsec = 9600000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_challenge_flood);
+}
+
+/* The server abandons a path ID before use, then the first packet of the client for that path arrives. */
+int multipath_abandon_unused_test(void)
+{
+    uint64_t max_completion_microsec = 1900000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_abandon_unused);
+}
+
+/* The client never sends a CID for path 1: its challenge fails, and it abandons the path before the server does. */
+int multipath_late_cid_challenge_fail_test(void)
+{
+    uint64_t max_completion_microsec = 3600000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_late_cid_challenge_fail);
+}
+
+/* The client never sends a CID for path 1: the server abandons the path after a wait. */
+int multipath_late_cid_timeout_test(void)
+{
+    uint64_t max_completion_microsec = 4200000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_late_cid_timeout);
 }
 
 /* 
