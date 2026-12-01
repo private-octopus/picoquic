@@ -4684,6 +4684,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(multipath_late_cid_challenge_fail) {
+            int ret = multipath_late_cid_challenge_fail_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(multipath_bundle_cid) {
             int ret = multipath_bundle_cid_test();
 

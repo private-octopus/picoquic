@@ -844,6 +844,7 @@ static const picoquic_test_def_t test_table[] = {
     { "multipath_late_cid_abandon", multipath_late_cid_abandon_test },
     { "multipath_late_cid_server_abandon", multipath_late_cid_server_abandon_test },
     { "multipath_late_cid_timeout", multipath_late_cid_timeout_test },
+    { "multipath_late_cid_challenge_fail", multipath_late_cid_challenge_fail_test },
     { "multipath_bundle_cid", multipath_bundle_cid_test },
     { "multipath_cid_before_challenge", multipath_cid_before_challenge_test },
     { "multipath_cid_after_challenge", multipath_cid_after_challenge_test },
