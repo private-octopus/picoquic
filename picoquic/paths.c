@@ -864,8 +864,8 @@ int picoquic_find_incoming_path(picoquic_cnx_t* cnx,
              * destination CID with the matching path ID.
              */
             path_x->first_tuple->p_local_cnxid = picoquic_find_local_cnxid(cnx, path_x->unique_path_id, &ph->dest_cnx_id);
-            /* Without a peer CID yet, the path waits for one (RFC 10069 section 3.1),
-             * for at most three PTO, the wait of a path validation (RFC 9000 section 8.2.4) */
+            /* Without a peer CID yet, the path waits for one (RFC 10069 section 3.1).
+             * The wait is longer than a path validation with the initial timer, so a repeated CID frame can arrive. */
             if (picoquic_assign_peer_cnxid_to_tuple(cnx, path_x, path_x->first_tuple) != 0) {
                 uint64_t wait_timer = 0;
 
@@ -879,7 +879,7 @@ int picoquic_find_incoming_path(picoquic_cnx_t* cnx,
                 if (wait_timer > PICOQUIC_LARGE_RETRANSMIT_TIMER) {
                     wait_timer = PICOQUIC_LARGE_RETRANSMIT_TIMER;
                 }
-                path_x->first_tuple->demotion_time = current_time + 3 * wait_timer;
+                path_x->first_tuple->demotion_time = current_time + (wait_timer << PICOQUIC_CHALLENGE_REPEAT_MAX);
             }
             tuple = path_x->first_tuple;
         }
