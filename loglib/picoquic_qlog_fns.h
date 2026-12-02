@@ -65,6 +65,9 @@ extern "C" {
         int packet_count;
         int frame_count;
         picoquic_packet_type_enum packet_type;
+        uint8_t ack_delay_exponent_local;  /*!< From the local transport parameters, default 3. */
+        uint8_t ack_delay_exponent_remote; /*!< From the remote transport parameters, default 3. */
+        uint8_t ack_delay_exponent;        /*!< Exponent of the ACK frames in the current packet. */
 
         qlog_fns_path_context_t* first_path_ctx;
 
@@ -117,7 +120,10 @@ extern "C" {
     void qlog_fns_text_uint(FILE* f, const char* text, uint64_t value);
     void qlog_fns_text_int(FILE* f, const char* text, int64_t value);
     /* Write one frame record of a binary log as a qlog frame object. */
-    void qlog_binlog_frame(FILE* f, const uint8_t* record, const uint8_t* record_end, int* frame_count);
+    void qlog_binlog_frame(FILE* f, const uint8_t* record, const uint8_t* record_end, int* frame_count,
+        uint8_t ack_delay_exponent);
+    /* Write a text and a time in microseconds, as milliseconds with three decimals. */
+    void qlog_fns_timestamp(FILE* f, const char* text, int64_t t_stamp);
     /* Write each transport parameter as a field of the current event. The
      * caller checks that tp holds tp_length bytes. */
     void qlog_fns_transport_extensions(FILE* f, uint8_t* tp, size_t tp_length);

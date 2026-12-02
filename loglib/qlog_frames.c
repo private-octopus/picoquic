@@ -153,7 +153,8 @@ const uint8_t* qlog_frame_stream(FILE* f, const uint8_t* first_byte, const uint8
     return bytes;
 }
 
-const uint8_t* qlog_frame_ack(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int has_path_id, int has_ecn)
+const uint8_t* qlog_frame_ack(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int has_path_id, int has_ecn,
+    uint8_t ack_delay_exponent)
 {
     uint64_t path_id = 0;
     uint64_t num_block;
@@ -164,7 +165,7 @@ const uint8_t* qlog_frame_ack(FILE* f, const uint8_t* bytes, const uint8_t* byte
     if (picoquic_parse_ack_header(bytes, bytes_max - bytes, &num_block,
         (has_path_id) ? &path_id : NULL,
         &largest, &ack_delay, &consumed,
-        0) != 0) {
+        ack_delay_exponent) != 0) {
         bytes = NULL;
     }
     else {
@@ -173,7 +174,7 @@ const uint8_t* qlog_frame_ack(FILE* f, const uint8_t* bytes, const uint8_t* byte
         if (has_path_id) {
             qlog_fns_text_uint(f, ", \"path_id\": ", path_id);
         }
-        qlog_fns_text_uint(f, ", \"ack_delay\": ", ack_delay);
+        qlog_fns_timestamp(f, ", \"ack_delay\": ", (int64_t)ack_delay);
         fprintf(f, ", \"acked_ranges\": [");
         for (uint64_t i = 0; i <= num_block; i++) {
             uint64_t skip = 0;
@@ -476,7 +477,7 @@ const uint8_t* qlog_frame_ack_frequency(FILE* f, const uint8_t* bytes, const uin
     fprintf(f, ", ");
     qlog_json_uint(f, "packet_tolerance", packet_tolerance);
     fprintf(f, ", ");
-    qlog_json_uint(f, "max_ack_delay", max_ack_delay);
+    qlog_fns_timestamp(f, "\"max_ack_delay\": ", (int64_t)max_ack_delay);
     fprintf(f, ", ");
     qlog_json_uint(f, "reordering_threshold", reordering_threshold);
     return bytes;
@@ -570,7 +571,7 @@ const uint8_t* qlog_frame_observed_address(FILE* f, const uint8_t* bytes, const 
  * the frame type, and bytes to the first byte after the frame type. Return the
  * pointer where the caller continues to parse, or NULL to stop. */
 static const uint8_t* qlog_frame_body(FILE* f, const uint8_t* first_byte, const uint8_t* bytes,
-    const uint8_t* bytes_max, uint64_t frame_id)
+    const uint8_t* bytes_max, uint64_t frame_id, uint8_t ack_delay_exponent)
 {
     if (PICOQUIC_IN_RANGE(frame_id, picoquic_frame_type_stream_range_min, picoquic_frame_type_stream_range_max)) {
         bytes = qlog_frame_stream(f, first_byte, bytes_max);
@@ -585,16 +586,16 @@ static const uint8_t* qlog_frame_body(FILE* f, const uint8_t* first_byte, const 
         case picoquic_frame_type_ping:
             break;
         case picoquic_frame_type_ack:
-            bytes = qlog_frame_ack(f, first_byte, bytes_max, 0, 0);
+            bytes = qlog_frame_ack(f, first_byte, bytes_max, 0, 0, ack_delay_exponent);
             break;
         case picoquic_frame_type_ack_ecn:
-            bytes = qlog_frame_ack(f, first_byte, bytes_max, 0, 1);
+            bytes = qlog_frame_ack(f, first_byte, bytes_max, 0, 1, ack_delay_exponent);
             break;
         case picoquic_frame_type_path_ack:
-            bytes = qlog_frame_ack(f, first_byte, bytes_max, 1, 0);
+            bytes = qlog_frame_ack(f, first_byte, bytes_max, 1, 0, ack_delay_exponent);
             break;
         case picoquic_frame_type_path_ack_ecn:
-            bytes = qlog_frame_ack(f, first_byte, bytes_max, 1, 1);
+            bytes = qlog_frame_ack(f, first_byte, bytes_max, 1, 1, ack_delay_exponent);
             break;
         case picoquic_frame_type_reset_stream:
             bytes = qlog_frame_reset(f, bytes, bytes_max, 0);
@@ -708,7 +709,7 @@ static const uint8_t* qlog_frame_body(FILE* f, const uint8_t* first_byte, const 
     return bytes;
 }
 
-void qlog_frames(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int skip_padding)
+void qlog_frames(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int skip_padding, uint8_t ack_delay_exponent)
 {
     int ret = 0;
     char const* comma_if_needed = "";
@@ -730,7 +731,7 @@ void qlog_frames(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int sk
         fprintf(f, "%s{ \n    \"frame_type\": \"%s\"", comma_if_needed, picoquic_frame_name(frame_id));
         comma_if_needed = ", ";
 
-        bytes = qlog_frame_body(f, first_byte, bytes, bytes_max, frame_id);
+        bytes = qlog_frame_body(f, first_byte, bytes, bytes_max, frame_id, ack_delay_exponent);
         fprintf(f, "}");
     };
 }
@@ -780,7 +781,8 @@ static void qlog_binlog_frame_datagram(FILE* f, const uint8_t* bytes, const uint
  * STREAM records, and DATAGRAM records with a length field, have their own
  * parsers. CRYPTO records use the common code, which writes the offset and the
  * length before it checks the data. */
-void qlog_binlog_frame(FILE* f, const uint8_t* record, const uint8_t* record_end, int* frame_count)
+void qlog_binlog_frame(FILE* f, const uint8_t* record, const uint8_t* record_end, int* frame_count,
+    uint8_t ack_delay_exponent)
 {
     uint64_t frame_id;
     const uint8_t* bytes = picoquic_frames_varint_decode(record, record_end, &frame_id);
@@ -794,7 +796,7 @@ void qlog_binlog_frame(FILE* f, const uint8_t* record, const uint8_t* record_end
             qlog_binlog_frame_datagram(f, bytes, record_end);
         }
         else {
-            (void)qlog_frame_body(f, record, bytes, record_end, frame_id);
+            (void)qlog_frame_body(f, record, bytes, record_end, frame_id, ack_delay_exponent);
         }
         fprintf(f, "}");
         (*frame_count)++;

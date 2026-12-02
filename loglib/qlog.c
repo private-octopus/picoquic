@@ -220,7 +220,7 @@ int qlog_packet_frame(bytestream * s, void * ptr)
         qlog_fns_retry_token(f, s->data + s->ptr, s->data + s->size);
     }
     else {
-        qlog_binlog_frame(f, s->data + s->ptr, s->data + s->size, &ctx->frame_count);
+        qlog_binlog_frame(f, s->data + s->ptr, s->data + s->size, &ctx->frame_count, ctx->ack_delay_exponent);
     }
     return 0;
 }
@@ -392,6 +392,8 @@ int qlog_convert(const picoquic_connection_id_t* cid, FILE* f_binlog, const char
         qlog.fns.start_time = 0;
         qlog.fns.packet_count = 0;
         qlog.fns.state = 0;
+        qlog.fns.ack_delay_exponent_local = 3;
+        qlog.fns.ack_delay_exponent_remote = 3;
         qlog.fns.trace_flow_id = (flags & 1) ? 1 : 0;
 
         binlog_convert_cb_t ctx;

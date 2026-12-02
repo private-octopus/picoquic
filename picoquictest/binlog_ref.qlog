@@ -42,9 +42,9 @@
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 19, "dcid": "01020304" }, "raw": {"length": 19}, "frames": [{ 
     "frame_type": "new_token", "token": {"raw": {"data": "0102030405060708090a0b0c0d0e0f1011"}}}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 20, "dcid": "01020304" }, "raw": {"length": 17}, "frames": [{ 
-    "frame_type": "ack", "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]]}]}},
+    "frame_type": "ack", "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]]}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 21, "dcid": "01020304" }, "raw": {"length": 20}, "frames": [{ 
-    "frame_type": "ack", "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]], "ect0": 3, "ect1": 0, "ce": 1}]}},
+    "frame_type": "ack", "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]], "ect0": 3, "ect1": 0, "ce": 1}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 22, "dcid": "01020304" }, "raw": {"length": 18}, "frames": [{ 
     "frame_type": "stream", "stream_id": 1, "offset": 0, "fin": false, "has_length": false, "raw": {"length": 16, "data": "a0a1a2a3a4a5a6a7"}}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 23, "dcid": "01020304" }, "raw": {"length": 21}, "frames": [{ 
@@ -60,9 +60,9 @@
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 28, "dcid": "01020304" }, "raw": {"length": 1}, "frames": [{ 
     "frame_type": "handshake_done"}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 29, "dcid": "01020304" }, "raw": {"length": 7}, "frames": [{ 
-    "frame_type": "ack_frequency", "sequence_number": 17, "packet_tolerance": 10, "max_ack_delay": 1056, "reordering_threshold": 0}]}},
+    "frame_type": "ack_frequency", "sequence_number": 17, "packet_tolerance": 10, "max_ack_delay": 1.056, "reordering_threshold": 0}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 30, "dcid": "01020304" }, "raw": {"length": 8}, "frames": [{ 
-    "frame_type": "ack_frequency", "sequence_number": 17, "packet_tolerance": 10, "max_ack_delay": 1056, "reordering_threshold": 5}]}},
+    "frame_type": "ack_frequency", "sequence_number": 17, "packet_tolerance": 10, "max_ack_delay": 1.056, "reordering_threshold": 5}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 31, "dcid": "01020304" }, "raw": {"length": 1}, "frames": [{ 
     "frame_type": "immediate_ack"}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 32, "dcid": "01020304" }, "raw": {"length": 4}, "frames": [{ 
@@ -92,9 +92,9 @@
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 44, "dcid": "01020304" }, "raw": {"length": 23}, "frames": [{ 
     "frame_type": "observed_address_v6", "sequence": 2, "address": "102:304:506:708:90a:b0c:d0e:f00", "port": 17767}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 45, "dcid": "01020304" }, "raw": {"length": 18}, "frames": [{ 
-    "frame_type": "path_ack", "path_id": 0, "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]]}]}},
+    "frame_type": "path_ack", "path_id": 0, "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]]}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 46, "dcid": "01020304" }, "raw": {"length": 21}, "frames": [{ 
-    "frame_type": "path_ack", "path_id": 0, "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]], "ect0": 3, "ect1": 0, "ce": 1}]}},
+    "frame_type": "path_ack", "path_id": 0, "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]], "ect0": 3, "ect1": 0, "ce": 1}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 47, "dcid": "01020304" }, "raw": {"length": 6}, "frames": [{ 
     "frame_type": "reset_stream_at", "stream_id": 17, "error": "unknown", "error_code": 1, "final_size": 128, "reliable_size": 13}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 1, "dcid": "01020304" }, "raw": {"length": 3}, "frames": []}},
@@ -165,12 +165,12 @@
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 15, "dcid": "01020304" }, "raw": {"length": 26}, "frames": []}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 16, "dcid": "01020304" }, "raw": {"length": 12}, "frames": []}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 17, "dcid": "01020304" }, "raw": {"length": 24}, "frames": [{ 
-    "frame_type": "ack", "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [-1, -1]]}]}},
+    "frame_type": "ack", "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [-1, -1]]}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 18, "dcid": "01020304" }, "raw": {"length": 9}, "frames": [{ 
-    "frame_type": "ack", "ack_delay": 0, "acked_ranges": [[-1, -1]]}, { 
+    "frame_type": "ack", "ack_delay": 0.000, "acked_ranges": [[-1, -1]]}, { 
     "frame_type": "padding"}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 19, "dcid": "01020304" }, "raw": {"length": 24}, "frames": [{ 
-    "frame_type": "ack", "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [-1, -1]]}]}},
+    "frame_type": "ack", "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [-1, -1]]}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 20, "dcid": "01020304" }, "raw": {"length": 27}, "frames": []}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 21, "dcid": "01020304" }, "raw": {"length": 22}, "frames": [{ 
     "frame_type": "crypto", "offset": 0, "raw": {"length": 268435455}}]}},

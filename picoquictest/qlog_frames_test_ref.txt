@@ -40,9 +40,9 @@
 { "test": "new_token", "frame": { 
     "frame_type": "new_token", "token": {"raw": {"data": "0102030405060708090a0b0c0d0e0f1011"}}}},
 { "test": "ack", "frame": { 
-    "frame_type": "ack", "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]]}},
+    "frame_type": "ack", "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]]}},
 { "test": "ack_ecn", "frame": { 
-    "frame_type": "ack", "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]], "ect0": 3, "ect1": 0, "ce": 1}},
+    "frame_type": "ack", "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]], "ect0": 3, "ect1": 0, "ce": 1}},
 { "test": "stream_min", "frame": { 
     "frame_type": "stream", "stream_id": 1, "offset": 0, "fin": false, "has_length": false, "raw": {"length": 16, "data": "a0a1a2a3a4a5a6a7"}}},
 { "test": "stream_max", "frame": { 
@@ -58,9 +58,9 @@
 { "test": "handshake_done", "frame": { 
     "frame_type": "handshake_done"}},
 { "test": "ack_frequency", "frame": { 
-    "frame_type": "ack_frequency", "sequence_number": 17, "packet_tolerance": 10, "max_ack_delay": 1056, "reordering_threshold": 0}},
+    "frame_type": "ack_frequency", "sequence_number": 17, "packet_tolerance": 10, "max_ack_delay": 1.056, "reordering_threshold": 0}},
 { "test": "ack_frequency_t5", "frame": { 
-    "frame_type": "ack_frequency", "sequence_number": 17, "packet_tolerance": 10, "max_ack_delay": 1056, "reordering_threshold": 5}},
+    "frame_type": "ack_frequency", "sequence_number": 17, "packet_tolerance": 10, "max_ack_delay": 1.056, "reordering_threshold": 5}},
 { "test": "immediate_ack", "frame": { 
     "frame_type": "immediate_ack"}},
 { "test": "time_stamp", "frame": { 
@@ -90,9 +90,9 @@
 { "test": "observed_address_v6", "frame": { 
     "frame_type": "observed_address_v6", "sequence": 2, "address": "102:304:506:708:90a:b0c:d0e:f00", "port": 17767}},
 { "test": "path_ack", "frame": { 
-    "frame_type": "path_ack", "path_id": 0, "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]]}},
+    "frame_type": "path_ack", "path_id": 0, "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]]}},
 { "test": "path_ack_ecn", "frame": { 
-    "frame_type": "path_ack", "path_id": 0, "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]], "ect0": 3, "ect1": 0, "ce": 1}},
+    "frame_type": "path_ack", "path_id": 0, "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351]], "ect0": 3, "ect1": 0, "ce": 1}},
 { "test": "reset_stream_at", "frame": { 
     "frame_type": "reset_stream_at", "stream_id": 17, "error": "unknown", "error_code": 1, "final_size": 128, "reliable_size": 13}},
 { "test": "reset_stream_truncated", "frame": { 
@@ -196,16 +196,16 @@
 { "test": "bad_new_token_32", "frame": { 
     "frame_type": "new_token", "token": {"raw": {"data": "... coding error!"}}}},
 { "test": "bad_ack_range", "frame": { 
-    "frame_type": "ack", "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [-1, -1]]}, { 
+    "frame_type": "ack", "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [-1, -1]]}, { 
     "frame_type": "stop_sending"}},
 { "test": "bad_ack_first_range", "frame": { 
-    "frame_type": "ack", "ack_delay": 0, "acked_ranges": [[-1, -1]]}, { 
+    "frame_type": "ack", "ack_delay": 0.000, "acked_ranges": [[-1, -1]]}, { 
     "frame_type": "padding"}},
 { "test": "bad_ack_gaps", "frame": { 
-    "frame_type": "ack", "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [-1, -1]]}, { 
+    "frame_type": "ack", "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [-1, -1]]}, { 
     "frame_type": "stop_sending"}},
 { "test": "bad_ack_blocks", "frame": { 
-    "frame_type": "ack", "ack_delay": 1024, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351], [4328719334, 4328719334], [-1, -1]]}},
+    "frame_type": "ack", "ack_delay": 8.192, "acked_ranges": [[4328719360, 4328719365], [4328719358, 4328719358], [4328719339, 4328719351], [4328719334, 4328719334], [-1, -1]]}},
 { "test": "bad_crypto_hs", "frame": { 
     "frame_type": "crypto", "offset": 0, "raw": {"length": 268435455}}},
 { "test": "bad_datagram", "frame": { 

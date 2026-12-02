@@ -39,7 +39,7 @@
 /* Helper: write a binary string parameter */
 const uint8_t* qlog_frame_hex_string(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, uint64_t l);
 /* Log the frames of a packet */
-void qlog_frames(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int skip_padding);
+void qlog_frames(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int skip_padding, uint8_t ack_delay_exponent);
 
 void qlog_fns_trim_path_contexts(qlog_fns_context_t* ctx, picoquic_cnx_t* cnx, qlog_fns_path_context_t* protected)
 {
@@ -492,6 +492,8 @@ void qlog_fns_packet_start(qlog_fns_context_t* ctx,
 {
     FILE* f = ctx->f_txtlog;
 
+    /* ACK frames are encoded with the exponent of their sender */
+    ctx->ack_delay_exponent = (receiving) ? ctx->ack_delay_exponent_remote : ctx->ack_delay_exponent_local;
     if (ph->ptype == picoquic_packet_1rtt_protected && receiving == 0) {
         if (ctx->spin_bit_sent && (ctx->spin_bit_sent_last != ph->spin)) {
             qlog_fns_event_start(ctx, path_x, unique_path_id, current_time, "quic", "spin_bit_updated");
@@ -638,7 +640,7 @@ void qlog_fns_packet(picoquic_cnx_t* UNUSED(cnx), void* log_ctx, picoquic_path_t
         if (bytes + ph->payload_length < bytes_max) {
             bytes_max = bytes + ph->payload_length;
         }
-        qlog_frames(ctx->f_txtlog, bytes, bytes_max, ctx->packet_type == picoquic_packet_initial);
+        qlog_frames(ctx->f_txtlog, bytes, bytes_max, ctx->packet_type == picoquic_packet_initial, ctx->ack_delay_exponent);
     }
     else if (ctx->packet_type == picoquic_packet_version_negotiation) {
         qlog_fns_proposed_versions(ctx->f_txtlog, bytes + ph->offset, bytes + byte_length);
@@ -1029,6 +1031,33 @@ void qlog_fns_transport_extensions(FILE* f, uint8_t* tp, size_t tp_length)
     }
 }
 
+/* Find the ack_delay_exponent in the transport parameters, to decode the ACK delays */
+static void qlog_fns_set_ack_delay_exponent(qlog_fns_context_t* ctx, int is_local, const uint8_t* params, size_t param_length)
+{
+    const uint8_t* bytes = params;
+    const uint8_t* bytes_max = params + param_length;
+    uint64_t extension_type = 0;
+    uint64_t extension_length = 0;
+    uint64_t exponent = 0;
+
+    while (bytes != NULL && bytes < bytes_max &&
+        (bytes = picoquic_frames_varint_decode(bytes, bytes_max, &extension_type)) != NULL &&
+        (bytes = picoquic_frames_varint_decode(bytes, bytes_max, &extension_length)) != NULL &&
+        extension_length <= (uint64_t)(bytes_max - bytes)) {
+        if (extension_type == picoquic_tp_ack_delay_exponent &&
+            picoquic_frames_varint_decode(bytes, bytes + extension_length, &exponent) != NULL &&
+            exponent <= 20) {
+            if (is_local) {
+                ctx->ack_delay_exponent_local = (uint8_t)exponent;
+            }
+            else {
+                ctx->ack_delay_exponent_remote = (uint8_t)exponent;
+            }
+        }
+        bytes += extension_length;
+    }
+}
+
 /* Write the transport parameters event. */
 void qlog_fns_param_update(qlog_fns_context_t* ctx, uint64_t current_time, int is_local,
     uint8_t* params, size_t param_length)
@@ -1039,6 +1068,7 @@ void qlog_fns_param_update(qlog_fns_context_t* ctx, uint64_t current_time, int i
 
     if (param_length > 0) {
         qlog_fns_transport_extensions(f, params, param_length);
+        qlog_fns_set_ack_delay_exponent(ctx, is_local, params, param_length);
     }
 
     qlog_fns_event_end(f);
@@ -1281,6 +1311,8 @@ void qlog_fns_new_connection(picoquic_cnx_t* cnx, void* log_param, void** log_ct
     }
     /* Initialize */
     memset(ctx, 0, sizeof(qlog_fns_context_t));
+    ctx->ack_delay_exponent_local = 3;
+    ctx->ack_delay_exponent_remote = 3;
     ctx->start_time = cnx->start_time;
     ctx->trace_flow_id = cnx->local_parameters.initial_max_path_id > 0;
     /* Try to create the log. */

@@ -31,9 +31,10 @@
 #define QLOG_FRAMES_TEST_REF "picoquictest" PICOQUIC_FILE_SEPARATOR "qlog_frames_test_ref.txt"
 #define QLOG_FRAMES_TEST "qlog_frames_test.json"
 #define QLOG_BINLOG_FRAME_TEST "qlog_binlog_frame_test.txt"
+#define QLOG_ACK_DELAY_EXPONENT_TEST "qlog_ack_delay_exponent_test.qlog"
 
 // Forward declaration for the QLOG frame logging dispatcher
-extern void qlog_frames(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int skip_padding);
+extern void qlog_frames(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int skip_padding, uint8_t ack_delay_exponent);
 
 /* Test cases for qlog_binlog_frame. Each case is a list of records of a
  * binary log, with the expected output and frame count. The log stores
@@ -99,7 +100,7 @@ static int qlog_binlog_frame_check(const qlog_binlog_frame_case_t* test)
     else {
         for (size_t i = 0; i < test->nb_records; i++) {
             const uint8_t* bytes = test->records[i].bytes;
-            qlog_binlog_frame(F, bytes, bytes + test->records[i].length, &frame_count);
+            qlog_binlog_frame(F, bytes, bytes + test->records[i].length, &frame_count, 3);
         }
         F = picoquic_file_close(F);
         if ((F = picoquic_file_open(QLOG_BINLOG_FRAME_TEST, "rb")) == NULL) {
@@ -128,6 +129,86 @@ static int qlog_binlog_frame_test(void)
     return ret;
 }
 
+/* Log one packet with one ACK frame and one ACK_FREQUENCY frame. The ACK
+ * delay is 125 in the frame, decoded with the exponent of the sender. */
+static void qlog_ack_delay_exponent_packet(qlog_fns_context_t* ctx, int receiving)
+{
+    static const uint8_t ack[] = { picoquic_frame_type_ack, 0x05, 0x40, 0x7d, 0x00, 0x00 };
+    static const uint8_t ack_frequency[] = { 0x40, 0xaf, 0x00, 0x02, 0x55, 0x7c, 0x00 };
+    picoquic_packet_header ph;
+
+    memset(&ph, 0, sizeof(ph));
+    ph.ptype = picoquic_packet_1rtt_protected;
+    qlog_fns_packet_start(ctx, NULL, 0, receiving, 0, &ph, 100);
+    ctx->frame_count = 0;
+    qlog_binlog_frame(ctx->f_txtlog, ack, ack + sizeof(ack), &ctx->frame_count, ctx->ack_delay_exponent);
+    qlog_binlog_frame(ctx->f_txtlog, ack_frequency, ack_frequency + sizeof(ack_frequency), &ctx->frame_count,
+        ctx->ack_delay_exponent);
+    qlog_fns_packet_end(ctx);
+}
+
+/* Check that ACK delays are decoded with the ack_delay_exponent of the
+ * sender: 0 for the local parameters, 5 for the remote parameters. The
+ * remote value 21 is over the limit and a truncated parameter does not
+ * decode, so neither changes the remote exponent. */
+int qlog_ack_delay_exponent_test(void)
+{
+    int ret = 0;
+    uint8_t tp_local[] = { picoquic_tp_ack_delay_exponent, 0x01, 0x00 };
+    uint8_t tp_remote[] = { picoquic_tp_max_ack_delay, 0x01, 0x19, picoquic_tp_ack_delay_exponent, 0x01, 0x05 };
+    uint8_t tp_too_large[] = { picoquic_tp_ack_delay_exponent, 0x01, 0x15 };
+    uint8_t tp_truncated[] = { picoquic_tp_ack_delay_exponent, 0x05, 0x01 };
+    char actual[2048];
+    size_t actual_length = 0;
+    qlog_fns_context_t ctx;
+    FILE* F = picoquic_file_open(QLOG_ACK_DELAY_EXPONENT_TEST, "wb");
+
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.ack_delay_exponent_local = 3;
+    ctx.ack_delay_exponent_remote = 3;
+    ctx.f_txtlog = F;
+
+    if (F == NULL) {
+        ret = -1;
+    }
+    else {
+        qlog_fns_param_update(&ctx, 0, 1, tp_local, sizeof(tp_local));
+        qlog_fns_param_update(&ctx, 0, 0, tp_remote, sizeof(tp_remote));
+        qlog_fns_param_update(&ctx, 0, 0, tp_too_large, sizeof(tp_too_large));
+        qlog_fns_param_update(&ctx, 0, 0, tp_truncated, sizeof(tp_truncated));
+        qlog_ack_delay_exponent_packet(&ctx, 0);
+        qlog_ack_delay_exponent_packet(&ctx, 1);
+        F = picoquic_file_close(F);
+
+        if (ctx.ack_delay_exponent_local != 0 || ctx.ack_delay_exponent_remote != 5) {
+            DBG_PRINTF("ack_delay_exponent local %d, remote %d", ctx.ack_delay_exponent_local, ctx.ack_delay_exponent_remote);
+            ret = -1;
+        }
+        else if ((F = picoquic_file_open(QLOG_ACK_DELAY_EXPONENT_TEST, "rb")) == NULL) {
+            ret = -1;
+        }
+        else {
+            char const* sent;
+            char const* received;
+
+            actual_length = fread(actual, 1, sizeof(actual) - 1, F);
+            F = picoquic_file_close(F);
+            actual[actual_length] = 0;
+            /* 125 << 0 = 125 us when sent, 125 << 5 = 4000 us when received; max_ack_delay has no exponent */
+            sent = strstr(actual, "quic:packet_sent\"");
+            received = strstr(actual, "quic:packet_received\"");
+            if (sent == NULL || received == NULL || received < sent ||
+                strstr(sent, "\"ack_delay\": 0.125,") == NULL ||
+                strstr(received, "\"ack_delay\": 4.000,") == NULL ||
+                strstr(received, "\"max_ack_delay\": 5.500,") == NULL) {
+                DBG_PRINTF("qlog_ack_delay_exponent: <%s>", actual);
+                ret = -1;
+            }
+        }
+    }
+    return ret;
+}
+
 int qlog_frames_test(void)
 {
     int ret = 0;
@@ -147,7 +228,7 @@ int qlog_frames_test(void)
         need_comma = ",\n";
 
         // Write one line per frame
-        qlog_frames(F, bytes, bytes_max, 0);
+        qlog_frames(F, bytes, bytes_max, 0, 3);
         fprintf(F, "}");
     }
     /* Also log a one-byte-short version of each good frame, to exercise the
@@ -162,7 +243,7 @@ int qlog_frames_test(void)
             fprintf(F, "%s{ \"test\": \"%s_truncated\", \"frame\": ", need_comma, test->name);
             need_comma = ",\n";
 
-            qlog_frames(F, bytes, bytes_max, 0);
+            qlog_frames(F, bytes, bytes_max, 0, 3);
             fprintf(F, "}");
         }
     }
@@ -176,7 +257,7 @@ int qlog_frames_test(void)
         fprintf(F, "%s{ \"test\": \"%s\", \"frame\": ", need_comma, test->name);
         need_comma = ",\n";
 
-        qlog_frames(F, bytes, bytes_max, 0);
+        qlog_frames(F, bytes, bytes_max, 0, 3);
         fprintf(F, "}");
     }
     fprintf(F, "\n]\n");
