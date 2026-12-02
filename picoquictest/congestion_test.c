@@ -1553,6 +1553,45 @@ int c4_seed_resuming_test(void)
     return ret;
 }
 
+/* A seed while nominal_max_rtt equals smoothed_rtt, as right after c4_enter_initial, must still
+ * set delay_threshold: the first delay-based congestion signal divides by it. */
+int c4_seed_delay_threshold_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+
+        picoquic_set_congestion_algorithm(cnx, c4_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+
+        ack_state.nb_bytes_acknowledged = 200000;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_seed_cwin,
+            &ack_state, simulated_time);
+
+        /* An RTT above nominal_max_rtt while resuming signals delay congestion. */
+        memset(&ack_state, 0, sizeof(ack_state));
+        ack_state.rtt_measurement = 2 * path_x->smoothed_rtt;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement,
+            &ack_state, simulated_time);
+
+        if (path_x->cwin == 0) {
+            DBG_PRINTF("%s", "c4 cwin is 0 after a delay signal while resuming");
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 /* Exercise two prague paths that no other test reaches: the per-path packet context used in
  * multipath mode (picoquic_prague_get_pkt_ctx's alternate branch), and an explicit reset
  * notification (e.g. sent on PMTU blackhole recovery). */

@@ -556,8 +556,11 @@ void c4_seed_cwin(picoquic_path_t * path_x, c4_state_t* c4_state, uint64_t bytes
         c4_state->seed_rate = PICOQUIC_RATE_FROM_BYTES(bytes_in_flight, path_x->smoothed_rtt);
         if (c4_state->nominal_max_rtt < path_x->smoothed_rtt) {
             c4_state->nominal_max_rtt = path_x->smoothed_rtt;
-            c4_state->delay_threshold = c4_delay_threshold(c4_state);
         }
+        if (c4_state->nominal_max_rtt < C4_MAX_RTT_MIN) {
+            c4_state->nominal_max_rtt = C4_MAX_RTT_MIN;
+        }
+        c4_state->delay_threshold = c4_delay_threshold(c4_state);
         c4_enter_resuming(path_x, c4_state);
     }
 }

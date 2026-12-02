@@ -3999,6 +3999,11 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+        TEST_METHOD(c4_seed_delay_threshold) {
+            int ret = c4_seed_delay_threshold_test();
+
+            Assert::AreEqual(ret, 0);
+        }
         TEST_METHOD(prague_notify) {
             int ret = prague_notify_test();
 

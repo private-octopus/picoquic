@@ -717,6 +717,7 @@ static const picoquic_test_def_t test_table[] = {
     { "fastcc_notify", fastcc_notify_test },
     { "c4_notify", c4_notify_test },
     { "c4_seed_resuming", c4_seed_resuming_test },
+    { "c4_seed_delay_threshold", c4_seed_delay_threshold_test },
     { "prague_notify", prague_notify_test },
     { "prague_ecn_recovery", prague_ecn_recovery_test },
     { "cubic_abe", cubic_abe_test },
