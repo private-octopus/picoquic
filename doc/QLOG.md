@@ -90,3 +90,14 @@ and thus be unreadable by QLOG parsers. In most cases it would suffice to manual
 add the closing brackets to the file, but we cannot exclude weird cases
 in which the file buffer is only partially written. In that case, the best solution
 is to use a JSON recovery tool, many of which are available.
+
+## Version compatibility with QVIS
+
+Picoquic produces qlog files that follow the format specified in the
+recent [QLOG schema draft](https://datatracker.ietf.org/doc/draft-ietf-quic-qlog-main-schema/)
+and [QUIC events draft](https://datatracker.ietf.org/doc/draft-ietf-quic-qlog-quic-events/).
+The popular tool [QVIS](https://qvis.quictools.info/) has not yet been updated to
+support the recent drafts, and still expects the draft-00 format defined several years
+ago. If you want to use QVIS, you will need to convert the qlog files from "new"
+to "old" format using the tool "qlog2old.py" available on GitHub in the
+project [qlogtools](https://github.com/private-octopus/qlogtools). 
