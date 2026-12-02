@@ -675,12 +675,14 @@ static int migration_rebinding_outage_test_one(uint64_t outage_delay, uint64_t o
 int migration_rebinding_outage_test(void)
 {
     const uint64_t delays[] = { 2000, 20000, 60000 };
-    const uint64_t durations[] = { 30000, 300000 };
+    /* 1.5 s outlasts all challenge repeats: the failed tuple must be challenged again when the client resumes */
+    const uint64_t durations[] = { 30000, 300000, 1500000 };
+    const size_t nb_durations = sizeof(durations) / sizeof(durations[0]);
     int ret = 0;
 
     for (size_t i = 0; ret == 0 && i < sizeof(delays) / sizeof(delays[0]); i++) {
-        for (size_t j = 0; ret == 0 && j < sizeof(durations) / sizeof(durations[0]); j++) {
-            ret = migration_rebinding_outage_test_one(delays[i], durations[j], (uint8_t)(i * 2 + j));
+        for (size_t j = 0; ret == 0 && j < nb_durations; j++) {
+            ret = migration_rebinding_outage_test_one(delays[i], durations[j], (uint8_t)(i * nb_durations + j));
             if (ret != 0) {
                 DBG_PRINTF("Outage of %" PRIu64 " us after %" PRIu64 " us fails", durations[j], delays[i]);
             }

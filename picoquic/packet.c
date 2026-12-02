@@ -2008,6 +2008,9 @@ int picoquic_incoming_1rtt(
                      * that tuple should become the new default. */
                     picoquic_promote_tuple_after_nat(path_x, tuple, current_time);
                 }
+                if (!cnx->client_mode && path_x->last_non_path_probing_pn == ph->pn64 && ret == 0) {
+                    picoquic_rearm_failed_tuple(cnx, path_x, tuple, current_time);
+                }
             }
             if (ret == 0) {
                 /* Compute receive bandwidth */

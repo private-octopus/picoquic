@@ -1066,6 +1066,17 @@ void picoquic_promote_tuple_to_default(
     }
 }
 
+/* A non probing packet arrived on the failed, never verified default tuple: the peer is there, restart the challenges. */
+void picoquic_rearm_failed_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time)
+{
+    if (tuple == path_x->first_tuple && tuple->challenge_failed && !tuple->challenge_verified &&
+        !path_x->path_is_demoted && !path_x->path_abandon_sent) {
+        picoquic_set_tuple_challenge(tuple, current_time, cnx->quic->use_constant_challenges);
+        tuple->challenge_required = 1;
+        tuple->challenge_failed = 0;
+    }
+}
+
 void picoquic_promote_tuple_after_nat(picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time)
 {
     /* find the previous tuple */
