@@ -157,6 +157,7 @@ int binlog_test(void);
 int binlog_compare_mismatch_test(void);
 int unified_log_multi_backend_test(void);
 int qlog_frames_test(void);
+int qlog_ack_delay_exponent_test(void);
 int app_message_overflow_test(void);
 int socket_test(void);
 int test_stateless_blowback(void);

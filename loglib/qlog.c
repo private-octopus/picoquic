@@ -220,7 +220,7 @@ int qlog_packet_frame(bytestream * s, void * ptr)
         qlog_fns_retry_token(f, s->data + s->ptr, s->data + s->size);
     }
     else {
-        qlog_binlog_frame(f, s->data + s->ptr, s->data + s->size, &ctx->frame_count);
+        qlog_binlog_frame(f, s->data + s->ptr, s->data + s->size, &ctx->frame_count, ctx->ack_delay_exponent);
     }
     return 0;
 }
@@ -334,10 +334,6 @@ int qlog_connection_start(uint64_t time, const picoquic_connection_id_t * UNUSED
     ctx->event_count = 0;
     ctx->version_number = 0;
 
-
-    memset(&ctx->addr_peer, 0, sizeof(struct sockaddr_storage));
-    memset(&ctx->addr_local, 0, sizeof(struct sockaddr_storage));
-
     qlog_fns_delete_path_contexts(ctx);
 
     ctx->key_phase_sent_last = 0;
@@ -348,7 +344,7 @@ int qlog_connection_start(uint64_t time, const picoquic_connection_id_t * UNUSED
     ctx->spin_bit_sent = 0;
 
     qlog_fns_trace_header(ctx->f_txtlog, ctx->cid_name, (client_mode) ? "client" : "server",
-        ctx->start_time, ctx->trace_flow_id);
+        ctx->start_time);
     ctx->state = 1;
     return 0;
 }
@@ -396,6 +392,8 @@ int qlog_convert(const picoquic_connection_id_t* cid, FILE* f_binlog, const char
         qlog.fns.start_time = 0;
         qlog.fns.packet_count = 0;
         qlog.fns.state = 0;
+        qlog.fns.ack_delay_exponent_local = 3;
+        qlog.fns.ack_delay_exponent_remote = 3;
         qlog.fns.trace_flow_id = (flags & 1) ? 1 : 0;
 
         binlog_convert_cb_t ctx;

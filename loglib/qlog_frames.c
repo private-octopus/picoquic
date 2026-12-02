@@ -111,25 +111,21 @@ static void qlog_frame_stream_fields(FILE* f, uint64_t stream_id, uint64_t offse
     int fin, int has_length, const uint8_t* sample, size_t sample_length)
 {
     fprintf(f, ", ");
-    qlog_json_uint(f, "id", stream_id);
+    qlog_json_uint(f, "stream_id", stream_id);
     fprintf(f, ", ");
     qlog_json_uint(f, "offset", offset);
     fprintf(f, ", ");
-    qlog_json_uint(f, "length", length);
-    fprintf(f, ", ");
     qlog_json_boolean(f, "fin", fin);
-#if 1
-    /* Bug compatibility with old version */
-    fprintf(f, " ");
-#endif
-
     if (!has_length) {
         fprintf(f, ", \"has_length\": false");
     }
+    fprintf(f, ", \"raw\": {");
+    qlog_json_uint(f, "length", length);
     if (sample_length > 0) {
-        fprintf(f, ", \"begins_with\": ");
+        fprintf(f, ", \"data\": ");
         qlog_frame_hex_string(f, sample, sample + sample_length, sample_length);
     }
+    fprintf(f, "}");
 }
 
 const uint8_t* qlog_frame_stream(FILE* f, const uint8_t* first_byte, const uint8_t* bytes_max)
@@ -157,7 +153,8 @@ const uint8_t* qlog_frame_stream(FILE* f, const uint8_t* first_byte, const uint8
     return bytes;
 }
 
-const uint8_t* qlog_frame_ack(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int has_path_id, int has_ecn)
+const uint8_t* qlog_frame_ack(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int has_path_id, int has_ecn,
+    uint8_t ack_delay_exponent)
 {
     uint64_t path_id = 0;
     uint64_t num_block;
@@ -168,7 +165,7 @@ const uint8_t* qlog_frame_ack(FILE* f, const uint8_t* bytes, const uint8_t* byte
     if (picoquic_parse_ack_header(bytes, bytes_max - bytes, &num_block,
         (has_path_id) ? &path_id : NULL,
         &largest, &ack_delay, &consumed,
-        0) != 0) {
+        ack_delay_exponent) != 0) {
         bytes = NULL;
     }
     else {
@@ -177,7 +174,7 @@ const uint8_t* qlog_frame_ack(FILE* f, const uint8_t* bytes, const uint8_t* byte
         if (has_path_id) {
             qlog_fns_text_uint(f, ", \"path_id\": ", path_id);
         }
-        qlog_fns_text_uint(f, ", \"ack_delay\": ", ack_delay);
+        qlog_fns_timestamp(f, ", \"ack_delay\": ", (int64_t)ack_delay);
         fprintf(f, ", \"acked_ranges\": [");
         for (uint64_t i = 0; i <= num_block; i++) {
             uint64_t skip = 0;
@@ -228,6 +225,29 @@ const uint8_t* qlog_frame_ack(FILE* f, const uint8_t* bytes, const uint8_t* byte
     return bytes;
 }
 
+/* Write the error of a frame: the mapped name, the TLS alert for a crypto error,
+ * and the code if the name is unknown. */
+static void qlog_frame_error(FILE* f, uint64_t error_code, int app_error)
+{
+    char const* name = "unknown";
+
+    if (!app_error && error_code >= PICOQUIC_TRANSPORT_CRYPTO_ERROR(0) &&
+        error_code <= PICOQUIC_TRANSPORT_CRYPTO_ERROR(0xff)) {
+        fprintf(f, "\"error\": \"crypto_error_0x%03" PRIx64 "\"", error_code);
+    }
+    else {
+        if (!app_error) {
+            int is_internal = (error_code >= PICOQUIC_ERROR_CLASS && error_code < PICOQUIC_ERROR_CLASS + 0x100);
+            name = picoquic_error_name((is_internal) ? PICOQUIC_TRANSPORT_INTERNAL_ERROR : error_code);
+        }
+        qlog_json_str(f, "error", name);
+        if (strcmp(name, "unknown") == 0) {
+            fprintf(f, ", ");
+            qlog_json_uint(f, "error_code", error_code);
+        }
+    }
+}
+
 const uint8_t* qlog_frame_reset(FILE * f, const uint8_t * bytes, const uint8_t * bytes_max, int is_at)
 {
     uint64_t stream_id;
@@ -243,7 +263,7 @@ const uint8_t* qlog_frame_reset(FILE * f, const uint8_t * bytes, const uint8_t *
         fprintf(f, ", ");
         qlog_json_uint(f, "stream_id", stream_id);
         fprintf(f, ", ");
-        qlog_json_uint(f, "error_code", error_code);
+        qlog_frame_error(f, error_code, 1);
         fprintf(f, ", ");
         qlog_json_uint(f, "final_size", final_size);
         if (is_at) {
@@ -265,7 +285,7 @@ const uint8_t* qlog_frame_connection_close(FILE* f, const uint8_t* bytes, const 
         (bytes = picoquic_frames_varint_decode(bytes, bytes_max, &reason_length)) != NULL) {
         fprintf(f, ", \"error_space\": \"%s\", ",
             (app_error) ? "application" : "transport");
-        qlog_json_uint(f, "error_code", error_code);
+        qlog_frame_error(f, error_code, app_error);
         if (!app_error && trigger_frame_type != 0) {
             /* Document the offending frame type */
             char const* trigger_frame_type_name = picoquic_frame_name(trigger_frame_type); 
@@ -289,6 +309,36 @@ const uint8_t* qlog_frame_connection_close(FILE* f, const uint8_t* bytes, const 
                 bytes = NULL;
             }
         }
+    }
+    return bytes;
+}
+
+const uint8_t* qlog_frame_stop_sending(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max)
+{
+    uint64_t stream_id;
+    uint64_t error_code;
+
+    if ((bytes = picoquic_frames_varint_decode(bytes, bytes_max, &stream_id)) != NULL &&
+        (bytes = picoquic_frames_varint_decode(bytes, bytes_max, &error_code)) != NULL) {
+        fprintf(f, ", ");
+        qlog_json_uint(f, "stream_id", stream_id);
+        fprintf(f, ", ");
+        qlog_frame_error(f, error_code, 1);
+    }
+    return bytes;
+}
+
+const uint8_t* qlog_frame_path_abandon(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max)
+{
+    uint64_t path_id;
+    uint64_t error_code;
+
+    if ((bytes = picoquic_frames_varint_decode(bytes, bytes_max, &path_id)) != NULL &&
+        (bytes = picoquic_frames_varint_decode(bytes, bytes_max, &error_code)) != NULL) {
+        fprintf(f, ", ");
+        qlog_json_uint(f, "path_id", path_id);
+        fprintf(f, ", ");
+        qlog_frame_error(f, error_code, 0);
     }
     return bytes;
 }
@@ -332,12 +382,12 @@ const uint8_t* picoquic_frame_new_connection_id(FILE* f, const uint8_t* bytes, c
     fprintf(f, ", ");
     qlog_json_uint(f, "sequence_number", sequence_number);
     fprintf(f, ", ");
-    qlog_json_uint(f, "retire_before", retire_prior_to);
+    qlog_json_uint(f, "retire_prior_to", retire_prior_to);
     fprintf(f, ", ");
     fprintf(f, "\"connection_id\": ");
     bytes = qlog_frame_hex_string(f, bytes, bytes_max, cid_length);
     if (bytes != NULL) {
-        fprintf(f, ", \"reset_token\": ");
+        fprintf(f, ", \"stateless_reset_token\": ");
         bytes = qlog_frame_hex_string(f, bytes, bytes_max, 16);
     }
     return bytes;
@@ -352,8 +402,9 @@ const uint8_t* qlog_frame_crypto_hs(FILE* f, const uint8_t* bytes, const uint8_t
         (bytes = picoquic_frames_varint_decode(bytes, bytes_max, &length)) != NULL) {
         fprintf(f, ", ");
         qlog_json_uint(f, "offset", offset);
-        fprintf(f, ", ");
+        fprintf(f, ", \"raw\": {");
         qlog_json_uint(f, "length", length);
+        fprintf(f, "}");
         if (length <= (uint64_t)(bytes_max - bytes)) {
             bytes += length;
         }
@@ -369,19 +420,20 @@ const uint8_t* qlog_frame_new_token(FILE* f, const uint8_t* bytes, const uint8_t
     uint64_t token_length;
 
     if ((bytes = picoquic_frames_varint_decode(bytes, bytes_max, &token_length)) != NULL) {
-        fprintf(f, ", \"new_token\": ");
+        fprintf(f, ", \"token\": {\"raw\": {\"data\": ");
         bytes = qlog_frame_hex_string(f, bytes, bytes_max, token_length);
+        fprintf(f, "}}");
     }
     return bytes;
 }
 
-const uint8_t* qlog_frame_path_challenge_response(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int is_challenge)
+const uint8_t* qlog_frame_path_challenge_response(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max)
 {
     if (bytes + 8 > bytes_max) {
         bytes = NULL;
     }
     else {
-        fprintf(f, ", \"%s\": ", (is_challenge)?"path_challenge":"path_response");
+        fprintf(f, ", \"data\": ");
         bytes = qlog_frame_hex_string(f, bytes, bytes_max, 8);
     }
     return bytes;
@@ -397,8 +449,9 @@ const uint8_t* qlog_frame_datagram(FILE* f, const uint8_t* bytes, const uint8_t*
             length > (uint64_t)(bytes_max - bytes)) {
             return NULL;
         }
-        fprintf(f, ", ");
+        fprintf(f, ", \"raw\": {");
         qlog_json_uint(f, "length", length);
+        fprintf(f, "}");
         bytes += length;
     }
     else {
@@ -424,7 +477,7 @@ const uint8_t* qlog_frame_ack_frequency(FILE* f, const uint8_t* bytes, const uin
     fprintf(f, ", ");
     qlog_json_uint(f, "packet_tolerance", packet_tolerance);
     fprintf(f, ", ");
-    qlog_json_uint(f, "max_ack_delay", max_ack_delay);
+    qlog_fns_timestamp(f, "\"max_ack_delay\": ", (int64_t)max_ack_delay);
     fprintf(f, ", ");
     qlog_json_uint(f, "reordering_threshold", reordering_threshold);
     return bytes;
@@ -518,7 +571,7 @@ const uint8_t* qlog_frame_observed_address(FILE* f, const uint8_t* bytes, const 
  * the frame type, and bytes to the first byte after the frame type. Return the
  * pointer where the caller continues to parse, or NULL to stop. */
 static const uint8_t* qlog_frame_body(FILE* f, const uint8_t* first_byte, const uint8_t* bytes,
-    const uint8_t* bytes_max, uint64_t frame_id)
+    const uint8_t* bytes_max, uint64_t frame_id, uint8_t ack_delay_exponent)
 {
     if (PICOQUIC_IN_RANGE(frame_id, picoquic_frame_type_stream_range_min, picoquic_frame_type_stream_range_max)) {
         bytes = qlog_frame_stream(f, first_byte, bytes_max);
@@ -533,16 +586,16 @@ static const uint8_t* qlog_frame_body(FILE* f, const uint8_t* first_byte, const 
         case picoquic_frame_type_ping:
             break;
         case picoquic_frame_type_ack:
-            bytes = qlog_frame_ack(f, first_byte, bytes_max, 0, 0);
+            bytes = qlog_frame_ack(f, first_byte, bytes_max, 0, 0, ack_delay_exponent);
             break;
         case picoquic_frame_type_ack_ecn:
-            bytes = qlog_frame_ack(f, first_byte, bytes_max, 0, 1);
+            bytes = qlog_frame_ack(f, first_byte, bytes_max, 0, 1, ack_delay_exponent);
             break;
         case picoquic_frame_type_path_ack:
-            bytes = qlog_frame_ack(f, first_byte, bytes_max, 1, 0);
+            bytes = qlog_frame_ack(f, first_byte, bytes_max, 1, 0, ack_delay_exponent);
             break;
         case picoquic_frame_type_path_ack_ecn:
-            bytes = qlog_frame_ack(f, first_byte, bytes_max, 1, 1);
+            bytes = qlog_frame_ack(f, first_byte, bytes_max, 1, 1, ack_delay_exponent);
             break;
         case picoquic_frame_type_reset_stream:
             bytes = qlog_frame_reset(f, bytes, bytes_max, 0);
@@ -587,13 +640,13 @@ static const uint8_t* qlog_frame_body(FILE* f, const uint8_t* first_byte, const 
             bytes = picoquic_frame_new_connection_id(f, bytes, bytes_max, 1);
             break;
         case picoquic_frame_type_stop_sending:
-            bytes = qlog_frame_two_params(f, bytes, bytes_max, "stream_id", "error_code");
+            bytes = qlog_frame_stop_sending(f, bytes, bytes_max);
             break;
         case picoquic_frame_type_path_challenge:
-            bytes = qlog_frame_path_challenge_response(f, bytes, bytes_max, 1);
+            bytes = qlog_frame_path_challenge_response(f, bytes, bytes_max);
             break;
         case picoquic_frame_type_path_response:
-            bytes = qlog_frame_path_challenge_response(f, bytes, bytes_max, 0);
+            bytes = qlog_frame_path_challenge_response(f, bytes, bytes_max);
             break;
         case picoquic_frame_type_crypto_hs:
             bytes = qlog_frame_crypto_hs(f, bytes, bytes_max);
@@ -624,7 +677,7 @@ static const uint8_t* qlog_frame_body(FILE* f, const uint8_t* first_byte, const 
             bytes = qlog_frame_one_param(f, bytes, bytes_max, "time_stamp");
             break;
         case picoquic_frame_type_path_abandon:
-            bytes = qlog_frame_two_params(f, bytes, bytes_max, "path_id", "reason");
+            bytes = qlog_frame_path_abandon(f, bytes, bytes_max);
             break;
         case picoquic_frame_type_path_backup:
             bytes = qlog_frame_two_params(f, bytes, bytes_max, "path_id", "sequence");
@@ -650,13 +703,13 @@ static const uint8_t* qlog_frame_body(FILE* f, const uint8_t* first_byte, const 
             break;
         default:
             fprintf(f, ", ");
-            qlog_json_uint(f, "unknown_frame_type", frame_id);
+            qlog_json_uint(f, "frame_type_bytes", frame_id);
         }
     }
     return bytes;
 }
 
-void qlog_frames(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int skip_padding)
+void qlog_frames(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int skip_padding, uint8_t ack_delay_exponent)
 {
     int ret = 0;
     char const* comma_if_needed = "";
@@ -678,7 +731,7 @@ void qlog_frames(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max, int sk
         fprintf(f, "%s{ \n    \"frame_type\": \"%s\"", comma_if_needed, picoquic_frame_name(frame_id));
         comma_if_needed = ", ";
 
-        bytes = qlog_frame_body(f, first_byte, bytes, bytes_max, frame_id);
+        bytes = qlog_frame_body(f, first_byte, bytes, bytes_max, frame_id, ack_delay_exponent);
         fprintf(f, "}");
     };
 }
@@ -713,8 +766,9 @@ static void qlog_binlog_frame_datagram(FILE* f, const uint8_t* bytes, const uint
     uint64_t length;
 
     if (picoquic_frames_varint_decode(bytes, bytes_max, &length) != NULL) {
-        fprintf(f, ", ");
+        fprintf(f, ", \"raw\": {");
         qlog_json_uint(f, "length", length);
+        fprintf(f, "}");
     }
 }
 
@@ -727,7 +781,8 @@ static void qlog_binlog_frame_datagram(FILE* f, const uint8_t* bytes, const uint
  * STREAM records, and DATAGRAM records with a length field, have their own
  * parsers. CRYPTO records use the common code, which writes the offset and the
  * length before it checks the data. */
-void qlog_binlog_frame(FILE* f, const uint8_t* record, const uint8_t* record_end, int* frame_count)
+void qlog_binlog_frame(FILE* f, const uint8_t* record, const uint8_t* record_end, int* frame_count,
+    uint8_t ack_delay_exponent)
 {
     uint64_t frame_id;
     const uint8_t* bytes = picoquic_frames_varint_decode(record, record_end, &frame_id);
@@ -741,7 +796,7 @@ void qlog_binlog_frame(FILE* f, const uint8_t* record, const uint8_t* record_end
             qlog_binlog_frame_datagram(f, bytes, record_end);
         }
         else {
-            (void)qlog_frame_body(f, record, bytes, record_end, frame_id);
+            (void)qlog_frame_body(f, record, bytes, record_end, frame_id, ack_delay_exponent);
         }
         fprintf(f, "}");
         (*frame_count)++;

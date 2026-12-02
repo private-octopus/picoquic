@@ -42,6 +42,9 @@ extern "C" {
         uint64_t pacing_packet_time;
         uint64_t cc_state;
         uint64_t cc_param;
+        struct sockaddr_storage addr_peer;
+        struct sockaddr_storage addr_local;
+        uint32_t tuple_hash;
 
         unsigned int last_bw_estimate_path_limited : 1;
     } qlog_fns_path_context_t;
@@ -53,8 +56,6 @@ extern "C" {
 
         uint32_t version_number;
         const char* cid_name; /*!< Name of the connection, default = initial connection id */
-        struct sockaddr_storage addr_peer;
-        struct sockaddr_storage addr_local;
         uint8_t ecn_sent;
         uint8_t ecn_received;
 
@@ -64,6 +65,9 @@ extern "C" {
         int packet_count;
         int frame_count;
         picoquic_packet_type_enum packet_type;
+        uint8_t ack_delay_exponent_local;  /*!< From the local transport parameters, default 3. */
+        uint8_t ack_delay_exponent_remote; /*!< From the remote transport parameters, default 3. */
+        uint8_t ack_delay_exponent;        /*!< Exponent of the ACK frames in the current packet. */
 
         qlog_fns_path_context_t* first_path_ctx;
 
@@ -116,10 +120,20 @@ extern "C" {
     void qlog_fns_text_uint(FILE* f, const char* text, uint64_t value);
     void qlog_fns_text_int(FILE* f, const char* text, int64_t value);
     /* Write one frame record of a binary log as a qlog frame object. */
-    void qlog_binlog_frame(FILE* f, const uint8_t* record, const uint8_t* record_end, int* frame_count);
+    void qlog_binlog_frame(FILE* f, const uint8_t* record, const uint8_t* record_end, int* frame_count,
+        uint8_t ack_delay_exponent);
+    /* Write a text and a time in microseconds, as milliseconds with three decimals. */
+    void qlog_fns_timestamp(FILE* f, const char* text, int64_t t_stamp);
     /* Write each transport parameter as a field of the current event. The
      * caller checks that tp holds tp_length bytes. */
     void qlog_fns_transport_extensions(FILE* f, uint8_t* tp, size_t tp_length);
+#if 0
+    /* Write the data of a packet event after its header, and close the event. */
+    void qlog_fns_packet_lost_data(qlog_fns_context_t* ctx, picoquic_path_t* path_x, uint64_t path_ide, uint64_t current_time,
+        uint64_t ptype, uint64_t sequence_number, const uint8_t* trigger, size_t trigger_length,
+        const uint8_t* dcid, size_t dcid_length,
+        int has_packet_size, uint64_t packet_size);
+#endif
     /* Write a packet_lost, packet_dropped or packet_buffered event. */
     void qlog_fns_packet_lost_event(qlog_fns_context_t* ctx, picoquic_path_t* path_x, uint64_t unique_path_id,
         uint64_t current_time, uint64_t ptype, uint64_t sequence_number,
@@ -130,8 +144,7 @@ extern "C" {
     void qlog_fns_packet_buffered_event(qlog_fns_context_t* ctx, picoquic_path_t* path_x, uint64_t unique_path_id,
         uint64_t current_time, uint64_t ptype, const uint8_t* trigger, size_t trigger_length);
     /* Write the header of the qlog file, and the end of the qlog file. */
-    void qlog_fns_trace_header(FILE* f, char const* cid_name, const char* mode, uint64_t start_time,
-        int trace_flow_id);
+    void qlog_fns_trace_header(FILE* f, char const* cid_name, const char* mode, uint64_t start_time);
     void qlog_fns_trace_end(FILE* f);
 
 #ifdef __cplusplus
