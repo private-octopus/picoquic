@@ -642,6 +642,16 @@ const uint8_t* picoquic_parse_new_connection_id_frame(const uint8_t* bytes, cons
     return bytes;
 }
 
+/* A path ID is abandoned when its CID list is deleted or demoted, or when its path is demoted. */
+static int picoquic_is_path_id_abandoned(picoquic_cnx_t* cnx, uint64_t unique_path_id)
+{
+    picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(cnx, unique_path_id, 0);
+    int path_index = picoquic_find_path_by_unique_id(cnx, unique_path_id);
+
+    return ((local_cnxid_list == NULL) ? unique_path_id < cnx->next_path_id_in_lists : local_cnxid_list->is_demoted) ||
+        (path_index >= 0 && cnx->path[path_index]->path_is_demoted);
+}
+
 const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max, uint64_t current_time, int is_mp)
 {
     /* store the connection ID in order to support future migration, or path creation. */
@@ -667,10 +677,10 @@ const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, cons
             picoquic_frame_type_new_connection_id);
         bytes = NULL;
     }
-    else if (cid_length > PICOQUIC_CONNECTION_ID_MAX_SIZE) {
+    else if (cid_length == 0 || cid_length > PICOQUIC_CONNECTION_ID_MAX_SIZE) {
         /* TODO: should be PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION if retire_before > sequence */
         picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_FRAME_FORMAT_ERROR,
-            picoquic_frame_type_new_connection_id);
+            (is_mp) ? picoquic_frame_type_path_new_connection_id : picoquic_frame_type_new_connection_id);
         bytes = NULL;
     }
     else if (unique_path_id > cnx->max_path_id_local &&
@@ -680,8 +690,7 @@ const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, cons
             (is_mp) ? picoquic_frame_type_path_new_connection_id : picoquic_frame_type_new_connection_id);
         bytes = NULL;
     }
-    else if (cnx->is_multipath_enabled && unique_path_id < cnx->next_path_id_in_lists &&
-        picoquic_find_or_create_local_cnxid_list(cnx, unique_path_id, 0) == NULL) {
+    else if (cnx->is_multipath_enabled && picoquic_is_path_id_abandoned(cnx, unique_path_id)) {
         /* Path ID already abandoned or skipped: ignore the frame, so no stash is created for it. */
     }
     else {
@@ -701,6 +710,16 @@ const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, cons
                     /* retire the now deprecated CIDs */
                     remote_cnxid_stash->retire_cnxid_before = retire_before;
                     transport_error = picoquic_remove_not_before_cid(cnx, unique_path_id, retire_before, current_time);
+                }
+            }
+            if (transport_error == 0) {
+                int path_index = picoquic_find_path_by_unique_id(cnx, unique_path_id);
+
+                if (path_index >= 0 && !cnx->path[path_index]->path_is_demoted &&
+                    cnx->path[path_index]->first_tuple->p_remote_cnxid == NULL) {
+                    /* The path was created before a peer CID was available */
+                    (void)picoquic_assign_peer_cnxid_to_tuple(cnx, cnx->path[path_index],
+                        cnx->path[path_index]->first_tuple);
                 }
             }
             if (transport_error != 0) {
@@ -778,7 +797,8 @@ int picoquic_check_new_cid_needs_repeat(picoquic_cnx_t* cnx, const uint8_t* byte
     else {
         picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(cnx, unique_path_id, 0);
 
-        if (local_cnxid_list != NULL) {
+        /* The CID of an abandoned path ID is retired: do not repeat its frame */
+        if (local_cnxid_list != NULL && !(cnx->is_multipath_enabled && picoquic_is_path_id_abandoned(cnx, unique_path_id))) {
             picoquic_local_cnxid_t* local_cnxid = local_cnxid_list->local_cnxid_first;
             /* Locate the CID being acknowledged. if not present, do not repeat */
 
@@ -1057,7 +1077,12 @@ const uint8_t* picoquic_decode_new_token_frame(picoquic_cnx_t* cnx, const uint8_
             picoquic_frame_type_new_token, "Only server can send tokens");
         bytes = NULL;
     }
-    else  if (addr_to != NULL && cnx->sni != NULL){
+    else if (length > PICOQUIC_NEW_TOKEN_MAX_LENGTH) {
+        picoquic_connection_error_ex(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR,
+            picoquic_frame_type_new_token, "Token too long");
+        bytes = NULL;
+    }
+    else if (addr_to != NULL && cnx->sni != NULL){
         uint8_t * ip_addr;
         uint8_t ip_addr_length;
         picoquic_get_ip_addr(addr_to, &ip_addr, &ip_addr_length);
@@ -3131,7 +3156,6 @@ void picoquic_record_ack_packet_data(picoquic_ack_frame_data_t* ack_data, picoqu
             ack_data->lost_prior = acked_packet->lost_prior;
             ack_data->inflight_prior = acked_packet->inflight_prior;
             ack_data->rs_is_path_limited = is_path_limited;
-            ack_data->rs_is_cwnd_limited = acked_packet->sent_cwin_limited;
             ack_data->is_set = 1;
         }
         else if (is_path_limited) {
@@ -3237,7 +3261,8 @@ void picoquic_process_ack_frame_data(picoquic_cnx_t* cnx, int epoch, int pc, uin
             ack_state.nb_bytes_delivered_since_packet_sent = acked_path->delivered - ack_data->delivered_prior;
             ack_state.inflight_prior = ack_data->inflight_prior;
             ack_state.is_app_limited = ack_data->rs_is_path_limited;
-            ack_state.is_cwnd_limited = ack_data->rs_is_cwnd_limited;
+            /* CWIN limited at any time since the acked packet was sent, i.e., in the last round trip. */
+            ack_state.is_cwnd_limited = (acked_path->last_cwin_blocked_time >= ack_data->largest_sent_time);
             acked_path->is_lost_feedback_notified = 0;
             cnx->congestion_alg->alg_notify(cnx, acked_path,
                 picoquic_congestion_notification_acknowledgement,
@@ -3632,7 +3657,8 @@ int picoquic_check_frame_needs_repeat(picoquic_cnx_t* cnx, const uint8_t* bytes,
                     if ((bytes = picoquic_parse_ack_frequency_frame(bytes, p_bytes_max,
                         &seq, &packets, &microsec, &ignore_order, &reordering_threshold)) == NULL) {
                         ret = -1;
-                    } else if (seq == cnx->ack_frequency_sequence_local) {
+                    } else if (seq != cnx->ack_frequency_sequence_local) {
+                        /* Only repeat the last frame sent, older ones are obsolete */
                         *no_need_to_repeat = 1;
                     }
                     break;
@@ -3646,8 +3672,8 @@ int picoquic_check_frame_needs_repeat(picoquic_cnx_t* cnx, const uint8_t* bytes,
                     *no_need_to_repeat = 1;
                     break;
                 case picoquic_frame_type_path_abandon:
-                    /* TODO: check whether there is still a need to abandon the path */
-                    *no_need_to_repeat = 0;
+                    (void)picoquic_path_abandon_frame_needs_repeat(cnx, bytes,
+                        p_bytes_max, no_need_to_repeat);
                     break;
                 case picoquic_frame_type_path_backup:
                 case picoquic_frame_type_path_available:
@@ -3674,8 +3700,9 @@ int picoquic_check_frame_needs_repeat(picoquic_cnx_t* cnx, const uint8_t* bytes,
                     break;
                 case picoquic_frame_type_observed_address_v4:
                 case picoquic_frame_type_observed_address_v6:
-                    /* These frames have a special case processing, tied to path challenge */
-                    ret = 0;
+                    /* Repeated by picoquic_prepare_observed_address_frame on the path the address belongs to */
+                   *no_need_to_repeat = 1;
+                   *do_not_detect_spurious = 0;
                     break;
                 default:
                     *no_need_to_repeat = 0;
@@ -3856,6 +3883,10 @@ void picoquic_process_ack_of_frames(picoquic_cnx_t* cnx, picoquic_packet_t* p,
                         break;
                     case picoquic_frame_type_path_cid_blocked:
                         ret = picoquic_process_ack_of_path_cid_blocked_frame(cnx, &p->bytes[byte_index], p->length - byte_index, &frame_length);
+                        byte_index += frame_length;
+                        break;
+                    case picoquic_frame_type_path_abandon:
+                        ret = picoquic_process_ack_of_path_abandon_frame(cnx, &p->bytes[byte_index], p->length - byte_index, &frame_length);
                         byte_index += frame_length;
                         break;
                     case picoquic_frame_type_observed_address_v4:
@@ -5078,13 +5109,16 @@ const uint8_t* picoquic_decode_path_response_frame(picoquic_cnx_t* cnx, const ui
             picoquic_tuple_t* previous_tuple = NULL;
 
             while (tuple != NULL) {
-                for (int ichal = 0; ichal < PICOQUIC_CHALLENGE_REPEAT_MAX; ichal++) {
-                    if (response == tuple->challenge[ichal]) {
-                        found_challenge = 1;
-                        if (ichal == 0) {
-                            challenge_time = tuple->challenge_time_first;
+                /* Only match challenges already sent or counted as lost, on a tuple that has a peer CID */
+                if (tuple->p_remote_cnxid != NULL) {
+                    for (int ichal = 0; ichal < tuple->challenge_repeat_count; ichal++) {
+                        if (response == tuple->challenge[ichal]) {
+                            found_challenge = 1;
+                            if (ichal == 0) {
+                                challenge_time = tuple->challenge_time_first;
+                            }
+                            break;
                         }
-                        break;
                     }
                 }
                 if (found_challenge) {
@@ -5096,10 +5130,15 @@ const uint8_t* picoquic_decode_path_response_frame(picoquic_cnx_t* cnx, const ui
 
             if (found_challenge && !tuple->challenge_verified) {
                 tuple->challenge_verified = 1;
+                tuple->is_address_validated = 1;
+                tuple->is_nat_rebinding = 0;
                 /* The verified tuple becomes tuple 0 of the path */
                 if (previous_tuple != NULL /* && cnx->client_mode */) {
                     picoquic_promote_tuple_to_default(path_x, tuple, previous_tuple, current_time);
                 }
+                /* The validated tuple is now the default: a later return must not restore an older snapshot */
+                path_x->pre_reset.is_valid = 0;
+                path_x->is_cc_reset_unverified = 0;
                 /* After a reset, the challenge round trip is the first RTT sample of the path */
                 if (challenge_time > 0) {
                     picoquic_update_path_rtt(cnx, path_x, -1, challenge_time, current_time, 0, 0);
@@ -5647,16 +5686,18 @@ uint8_t* picoquic_format_ack_frequency_frame(picoquic_cnx_t* cnx, uint8_t* bytes
     /* Compute the desired value of the ack frequency*/
     picoquic_compute_ack_gap_and_delay(cnx, cnx->path[0]->rtt_min, cnx->remote_parameters.min_ack_delay,
         cnx->path[0]->bandwidth_estimate, &ack_gap, &ack_delay_max);
-    
-    if (ack_gap <= cnx->ack_gap_local &&
+
+    /* Only lower the gap if it is at least halved, to avoid sending too many updates */
+    if (ack_gap < cnx->ack_gap_local && 2 * ack_gap > cnx->ack_gap_local) {
+        ack_gap = cnx->ack_gap_local;
+    }
+
+    if (ack_gap == cnx->ack_gap_local &&
         ack_delay_max >= (7*cnx->ack_frequency_delay_local)/8 &&
         ack_delay_max <= (9* cnx->ack_frequency_delay_local) / 8) {
         cnx->is_ack_frequency_updated = 0;
     }
     else {
-        if (ack_gap < cnx->ack_gap_local) {
-            ack_gap = cnx->ack_gap_local;
-        }
         if ((bytes = picoquic_frames_varint_encode(bytes, bytes_max, picoquic_frame_type_ack_frequency)) != NULL &&
             (bytes = picoquic_frames_varint_encode(bytes, bytes_max, seq)) != NULL &&
             (bytes = picoquic_frames_varint_encode(bytes, bytes_max, ack_gap)) != NULL &&
@@ -5832,7 +5873,8 @@ const uint8_t* picoquic_decode_path_abandon_frame(const uint8_t* bytes, const ui
         int path_index = picoquic_find_path_by_unique_id(cnx, unique_path_id);
         if (path_index >= 0) {
             if (!cnx->path[path_index]->path_is_demoted) {
-                if (picoquic_nb_paths_not_demoted(cnx) <= 1) {
+                if (cnx->path[path_index]->first_tuple->p_remote_cnxid != NULL &&
+                    picoquic_nb_paths_not_demoted(cnx) <= 1) {
                     /* The peer is asking us to abandon our only remaining
                      * path. There would be nothing left to carry on the
                      * connection, so close it instead of demoting the path
@@ -5903,6 +5945,53 @@ int picoquic_queue_path_abandon_frame(picoquic_cnx_t* cnx,
         picoquic_queue_misc_frame(cnx, buffer, end_bytes - buffer, 0,
             picoquic_packet_context_application) != 0) {
         /* Could not format or could not queue. Internal error. */
+        ret = -1;
+    }
+    return ret;
+}
+
+/* Repeat a lost PATH_ABANDON until acked, even if the peer abandoned the path too */
+int picoquic_path_abandon_frame_needs_repeat(picoquic_cnx_t* cnx, const uint8_t* bytes,
+    const uint8_t* bytes_max, int* no_need_to_repeat)
+{
+    uint64_t unique_path_id = 0;
+    uint64_t reason = 0;
+
+    *no_need_to_repeat = 0;
+    if (picoquic_decode_dual_varint_frame(bytes, bytes_max, &unique_path_id, &reason) == NULL) {
+        /* Malformed frame, do not retransmit */
+        *no_need_to_repeat = 1;
+    }
+    else {
+        int path_index = picoquic_find_path_by_unique_id(cnx, unique_path_id);
+
+        if (path_index >= 0 && cnx->path[path_index]->path_abandon_acked) {
+            *no_need_to_repeat = 1;
+        }
+    }
+    return 0;
+}
+
+int picoquic_process_ack_of_path_abandon_frame(picoquic_cnx_t* cnx, const uint8_t* bytes,
+    size_t bytes_max, size_t* consumed)
+{
+    int ret = 0;
+    uint64_t unique_path_id = 0;
+    uint64_t reason = 0;
+    const uint8_t* bytes_next = picoquic_frames_varint_skip(bytes, bytes + bytes_max);
+
+    if (bytes_next != NULL &&
+        (bytes_next = picoquic_decode_dual_varint_frame(bytes_next, bytes + bytes_max, &unique_path_id, &reason)) != NULL) {
+        int path_index = picoquic_find_path_by_unique_id(cnx, unique_path_id);
+
+        if (path_index >= 0) {
+            cnx->path[path_index]->path_abandon_acked = 1;
+        }
+        *consumed = bytes_next - bytes;
+    }
+    else {
+        /* Internal error -- cannot parse the stored packet */
+        *consumed = bytes_max;
         ret = -1;
     }
     return ret;
@@ -6087,7 +6176,7 @@ int picoquic_max_path_id_frame_needs_repeat(picoquic_cnx_t* cnx, const uint8_t* 
     else {
         /* check whether this is the last frame sent, and whether we already
          * have received an ack */
-        if (max_path_id <= cnx->max_path_id_local || max_path_id <= cnx->max_path_id_acknowledged){
+        if (max_path_id < cnx->max_path_id_local || max_path_id <= cnx->max_path_id_acknowledged){
             *no_need_to_repeat = 1;
         }
     }
@@ -6573,17 +6662,19 @@ const uint8_t* picoquic_decode_bdp_frame(picoquic_cnx_t* cnx, const uint8_t* byt
         &saved_ip_length, &saved_ip))  != NULL) {
         if (cnx->send_receive_bdp_frame) {
             if (cnx->client_mode) {
-                path_x->cwin_remote = recon_bytes_in_flight;
-                path_x->rtt_min_remote = recon_min_rtt;
-                path_x->ip_client_remote_length = (uint8_t)saved_ip_length;
-                memcpy(path_x->ip_client_remote, saved_ip, path_x->ip_client_remote_length);
-                /* Seed ticket from remote BDP values by preserving the flag is_ticket_seed to allow 
+                /* The ticket is seeded from path 0, even if a repeated frame arrived on another path */
+                picoquic_path_t* path_0 = cnx->path[0];
+                path_0->cwin_remote = recon_bytes_in_flight;
+                path_0->rtt_min_remote = recon_min_rtt;
+                path_0->ip_client_remote_length = (uint8_t)saved_ip_length;
+                memcpy(path_0->ip_client_remote, saved_ip, path_0->ip_client_remote_length);
+                /* Seed ticket from remote BDP values by preserving the flag is_ticket_seed to allow
                  * to reseed ticket from local BDP values if it is not done yet */
                 /* TODO: this has the side effect of storing the local CWIN in the ticket,
                  * even if it is not yet updated. Need to consider side effects. */
-                int is_ticket_seed = path_x->is_ticket_seeded;
-                picoquic_seed_ticket(cnx, path_x);
-                path_x->is_ticket_seeded = is_ticket_seed; 
+                int is_ticket_seed = path_0->is_ticket_seeded;
+                picoquic_seed_ticket(cnx, path_0);
+                path_0->is_ticket_seeded = is_ticket_seed;
             }
             else if (lifetime > current_time) {
                 uint8_t* client_ip;
@@ -6632,7 +6723,7 @@ uint8_t* picoquic_format_bdp_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t*
         }
     }
     else {
-        /* Client sends bdp back to the server */
+        /* Client sends bdp back to the server in every 0-RTT packet, so it survives losses and Retry */
         picoquic_stored_ticket_t* stored_ticket = picoquic_get_stored_ticket(cnx->quic,
             cnx->sni, (uint16_t)strlen(cnx->sni), cnx->alpn, (uint16_t)strlen(cnx->alpn),
             picoquic_supported_versions[cnx->version_index].version, 1, 0);

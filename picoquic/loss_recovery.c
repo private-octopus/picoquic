@@ -475,7 +475,8 @@ static size_t picoquic_retransmit_needed_packet(picoquic_cnx_t* cnx, picoquic_pa
                         if (cnx->is_multipath_enabled) {
                             int all_paths_dubious = 1;
                             for (int path_id = 0; path_id < cnx->nb_paths; path_id++) {
-                                if (cnx->path[path_id]->nb_retransmit == 0) {
+                                /* A path that waits for a peer CID sends nothing, so it has no losses to count */
+                                if (cnx->path[path_id]->nb_retransmit == 0 && cnx->path[path_id]->first_tuple->p_remote_cnxid != NULL) {
                                     all_paths_dubious = 0;
                                     break;
                                 }
@@ -496,7 +497,7 @@ static size_t picoquic_retransmit_needed_packet(picoquic_cnx_t* cnx, picoquic_pa
                     int all_paths_bad = 1;
                     if (cnx->is_multipath_enabled) {
                         for (int path_id = 0; path_id < cnx->nb_paths; path_id++) {
-                            if (cnx->path[path_id]->nb_retransmit <= 9) {
+                            if (cnx->path[path_id]->nb_retransmit <= 9 && cnx->path[path_id]->first_tuple->p_remote_cnxid != NULL) {
                                 all_paths_bad = 0;
                                 break;
                             }
@@ -948,7 +949,7 @@ static void picoquic_count_and_notify_loss(
                 old_p->send_path->delivered - old_p->delivered_prior : 0;
             ack_state.inflight_prior = old_p->inflight_prior;
             ack_state.is_app_limited = old_p->delivered_app_limited;
-            ack_state.is_cwnd_limited = old_p->sent_cwin_limited;
+            ack_state.is_cwnd_limited = (old_p->send_path->last_cwin_blocked_time >= old_p->send_time);
             cnx->congestion_alg->alg_notify(cnx, old_p->send_path,
                 (timer_based_retransmit == 0) ? picoquic_congestion_notification_repeat : picoquic_congestion_notification_timeout,
                 &ack_state, current_time);

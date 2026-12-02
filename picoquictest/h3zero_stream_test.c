@@ -277,6 +277,64 @@ int h3zero_incoming_unidir_test(void)
     return ret;
 }
 
+static int stream_released_count_free_fn(picoquic_cnx_t* UNUSED(cnx),
+    uint8_t* UNUSED(bytes), size_t UNUSED(length),
+    picohttp_call_back_event_t event,
+    struct st_h3zero_stream_ctx_t* UNUSED(stream_ctx),
+    void* path_app_ctx)
+{
+    if (event == picohttp_callback_free) {
+        *(int*)path_app_ctx += 1;
+    }
+    return 0;
+}
+
+/* A stream that picoquic releases is reported freed to its path callback once. */
+int h3zero_stream_released_test(void)
+{
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    h3zero_callback_ctx_t* h3_ctx = NULL;
+    uint64_t simulated_time = 0;
+    int ret = h3zero_set_test_context(&quic, &cnx, &h3_ctx, &simulated_time);
+    uint64_t stream_id = 4;
+    h3zero_stream_ctx_t* stream_ctx = NULL;
+    int nb_free = 0;
+
+    if (ret == 0) {
+        stream_ctx = h3zero_find_or_create_stream(cnx, stream_id, h3_ctx, 1, 1);
+        if (stream_ctx == NULL) {
+            ret = -1;
+        }
+        else {
+            stream_ctx->path_callback = stream_released_count_free_fn;
+            stream_ctx->path_callback_ctx = &nb_free;
+        }
+    }
+
+    if (ret == 0) {
+        ret = h3zero_callback(cnx, stream_id, NULL, 0, picoquic_callback_stream_released, h3_ctx, stream_ctx);
+    }
+
+    if (ret == 0 && nb_free != 1) {
+        DBG_PRINTF("Released stream reported freed %d times, expected 1", nb_free);
+        ret = -1;
+    }
+
+    if (ret == 0 && h3zero_find_stream(h3_ctx, stream_id) != NULL) {
+        DBG_PRINTF("%s", "Released stream is still in the stream tree");
+        ret = -1;
+    }
+
+    if (h3_ctx != NULL) {
+        picoquic_set_callback(cnx, NULL, NULL);
+        h3zero_callback_delete_context(cnx, h3_ctx);
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 /*
 * A fraction of the control stream parsing is covered by normal usage :
 * -receive h3 settings on control stream,

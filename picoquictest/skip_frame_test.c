@@ -532,6 +532,17 @@ static uint8_t test_frame_type_illegal_new_cid_retire[] = {
     0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF
 };
 
+static uint8_t test_frame_type_path_new_cid_zero_length[] = {
+    (uint8_t)(0x40 | (picoquic_frame_type_path_new_connection_id >> 8)),
+    (uint8_t)(picoquic_frame_type_path_new_connection_id & 0xFF),
+    1,
+    7,
+    0,
+    0,
+    0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8,
+    0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xB0
+};
+
 static uint8_t test_frame_type_too_long_new_cid[] = {
     picoquic_frame_type_new_connection_id,
     7,
@@ -560,6 +571,12 @@ static uint8_t test_frame_type_bad_new_token[] = {
     picoquic_frame_type_new_token,
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
+};
+
+/* Token one byte longer than PICOQUIC_NEW_TOKEN_MAX_LENGTH, with a 2-byte varint length */
+static uint8_t test_frame_type_new_token_too_long[3 + PICOQUIC_NEW_TOKEN_MAX_LENGTH + 1] = {
+    picoquic_frame_type_new_token,
+    (uint8_t)(0x40 | ((PICOQUIC_NEW_TOKEN_MAX_LENGTH + 1) >> 8)), (uint8_t)((PICOQUIC_NEW_TOKEN_MAX_LENGTH + 1) & 0xFF)
 };
 
 /* Length 2^32+3 is truncated to 3 if cast to size_t on 32-bit builds */
@@ -704,6 +721,7 @@ test_skip_frames_t test_frame_error_list[] = {
     TEST_SKIP_ITEM_OLD("bad_stop_sending2", test_frame_type_bad_stop_sending2, 0, 1, 3, ERR_F, 0),
     TEST_SKIP_ITEM_OLD("bad_new_token", test_frame_type_bad_new_token, 0, 0, 3, ERR_F, 1),
     TEST_SKIP_ITEM_OLD("bad_new_token_32", test_frame_type_bad_new_token_32, 0, 0, 3, ERR_F, 1),
+    TEST_SKIP_ITEM_OLD("new_token_too_long", test_frame_type_new_token_too_long, 0, 0, 3, PICOQUIC_TRANSPORT_INTERNAL_ERROR, 0),
     TEST_SKIP_ITEM_OLD("bad_ack_range", test_frame_type_bad_ack_range, 1, 0, 3, ERR_F, 0),
     TEST_SKIP_ITEM_OLD("bad_ack_first_range", test_frame_type_bad_ack_first_range, 1, 0, 3, ERR_F, 0),
     TEST_SKIP_ITEM_OLD("bad_ack_gaps", test_frame_type_bad_ack_gaps, 1, 0, 3, ERR_F, 0),
@@ -719,7 +737,8 @@ test_skip_frames_t test_frame_error_list[] = {
     TEST_SKIP_ITEM_OLD_MPATH("bad_bdp_addr", test_frame_type_bdp_bad_addr, 1, 0, 3, ERR_F, 0, 1),
     TEST_SKIP_ITEM_OLD_MPATH("bad_bdp_length", test_frame_type_bdp_bad_length, 1, 0, 3, ERR_F, 1, 1),
     TEST_SKIP_ITEM_OLD("bad_frame_id", test_frame_type_bad_frame_id, 1, 0, 3, ERR_P, 1),
-    TEST_SKIP_ITEM_OLD("time_stamp_overflow", test_frame_type_time_stamp_overflow, 1, 0, 3, ERR_F, 0)
+    TEST_SKIP_ITEM_OLD("time_stamp_overflow", test_frame_type_time_stamp_overflow, 1, 0, 3, ERR_F, 0),
+    TEST_SKIP_ITEM_OLD_MPATH("path_new_cid_zero_length", test_frame_type_path_new_cid_zero_length, 0, 0, 3, ERR_F, 0, 1)
 };
 
 size_t nb_test_frame_error_list = sizeof(test_frame_error_list) / sizeof(test_skip_frames_t);
@@ -1329,6 +1348,30 @@ int parse_frame_test(void)
         }
     }
 
+    /* A CID of length 0 is also an error for an abandoned path ID, where a correct CID frame is ignored */
+    if (ret == 0) {
+        picoquic_cnx_t* cnx = picoquic_create_cnx(qclient, picoquic_null_connection_id, picoquic_null_connection_id,
+            (struct sockaddr*)&saddr, simulated_time, 0, "test-sni", "test-alpn", 1);
+
+        if (cnx == NULL) {
+            DBG_PRINTF("%s", "Cannot create QUIC CNX context\n");
+            ret = -1;
+        }
+        else {
+            parse_test_packet_cnx_fix(cnx, simulated_time, 3, 1);
+            /* Path ID 1 has no CID list and is lower than the next path ID: it counts as abandoned */
+            cnx->next_path_id_in_lists = 2;
+            if (picoquic_decode_frames(cnx, cnx->path[0], test_frame_type_path_new_cid_zero_length,
+                sizeof(test_frame_type_path_new_cid_zero_length), NULL, picoquic_epoch_1rtt,
+                NULL, NULL, 0, 0, NULL, simulated_time) == 0 ||
+                cnx->local_error != PICOQUIC_TRANSPORT_FRAME_FORMAT_ERROR) {
+                DBG_PRINTF("%s", "A CID of length 0 for an abandoned path ID is not refused.\n");
+                ret = -1;
+            }
+            picoquic_delete_cnx(cnx);
+        }
+    }
+
     /* Do a minimal fuzz test */
     for (size_t i = 0; ret == 0 && i < 100; i++) {
         int ack_needed;
@@ -1488,10 +1531,7 @@ int frames_repeat_test(void)
                         case picoquic_frame_type_connection_close:
                         case picoquic_frame_type_application_close:
                         case picoquic_frame_type_new_token:
-                        case picoquic_frame_type_path_abandon:
                         case picoquic_frame_type_bdp:
-                        case picoquic_frame_type_observed_address_v4:
-                        case picoquic_frame_type_observed_address_v6:
                             break;
                         default:
                             if (frame_repeat_error_packet(qclient, (struct sockaddr*)&saddr, simulated_time, buffer, len - 1,
@@ -1528,10 +1568,7 @@ int frames_repeat_test(void)
                     case picoquic_frame_type_connection_close:
                     case picoquic_frame_type_application_close:
                     case picoquic_frame_type_new_token:
-                    case picoquic_frame_type_path_abandon:
                     case picoquic_frame_type_bdp:
-                    case picoquic_frame_type_observed_address_v4:
-                    case picoquic_frame_type_observed_address_v6:
                     case picoquic_frame_type_max_streams_bidir:
                     case picoquic_frame_type_max_streams_unidir:
                         break;
@@ -1590,7 +1627,6 @@ void frame_init_test_packet(picoquic_packet_t* p, picoquic_cnx_t* cnx, int epoch
     unsigned int is_multipath_probe : 1;
     unsigned int is_ack_trap : 1;
     unsigned int delivered_app_limited : 1;
-    unsigned int sent_cwin_limited : 1;
     unsigned int is_preemptive_repeat : 1;
     unsigned int was_preemptively_repeated : 1;
     unsigned int is_queued_to_path : 1;
@@ -1971,6 +2007,51 @@ int stop_sending_needs_repeat_test(void)
             picoquic_delete_cnx(cnx);
         }
         picoquic_free(qclient);
+    }
+    return ret;
+}
+
+/* Only the last ACK_FREQUENCY frame sent is repeated if lost; older ones are obsolete. */
+int ack_frequency_needs_repeat_test(void)
+{
+    int ret = 0;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+
+    if (picoquic_test_set_minimal_cnx(&quic, &cnx) != 0) {
+        ret = -1;
+    }
+    else {
+        cnx->ack_frequency_sequence_local = 5;
+    }
+
+    for (uint64_t seq = 4; ret == 0 && seq <= 5; seq++) {
+        uint8_t frame[32];
+        uint8_t* bytes = frame;
+        uint8_t* bytes_max = frame + sizeof(frame);
+        int no_need_to_repeat = 0;
+        int do_not_detect_spurious = 0;
+        int is_preemptive_needed = 0;
+
+        /* Type, sequence, ack eliciting threshold, max ack delay, reordering threshold */
+        if ((bytes = picoquic_frames_varint_encode(bytes, bytes_max, picoquic_frame_type_ack_frequency)) == NULL ||
+            (bytes = picoquic_frames_varint_encode(bytes, bytes_max, seq)) == NULL ||
+            (bytes = picoquic_frames_varint_encode(bytes, bytes_max, 4)) == NULL ||
+            (bytes = picoquic_frames_varint_encode(bytes, bytes_max, 25000)) == NULL ||
+            (bytes = picoquic_frames_varint_encode(bytes, bytes_max, 1)) == NULL) {
+            ret = -1;
+        }
+        else if (picoquic_check_frame_needs_repeat(cnx, frame, bytes - frame, picoquic_packet_1rtt_protected,
+            &no_need_to_repeat, &do_not_detect_spurious, &is_preemptive_needed) != 0 ||
+            no_need_to_repeat != (seq != cnx->ack_frequency_sequence_local)) {
+            DBG_PRINTF("ACK_FREQUENCY seq %" PRIu64 ", last sent %" PRIu64 ": no need to repeat is %d",
+                seq, cnx->ack_frequency_sequence_local, no_need_to_repeat);
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
     }
     return ret;
 }

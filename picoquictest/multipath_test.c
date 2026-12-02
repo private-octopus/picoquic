@@ -26,6 +26,11 @@
 #include "picoquictest_internal.h"
 #include "tls_api.h"
 #include "picoquic_bbr.h"
+#include "picoquic_newreno.h"
+#include "picoquic_cubic.h"
+#include "picoquic_fastcc.h"
+#include "picoquic_bbr1.h"
+#include "picoquic_c4.h"
 #include "picoquic_qlog.h"
 #include "picoquic_unified_log.h"
 
@@ -415,9 +420,872 @@ int migration_mtu_drop_test(void)
     return migration_test_one(1, 0);
 }
 
+int migration_mtu_drop_new_ip_test(void)
+{
+    return migration_test_one(1, 1);
+}
+
 int migration_new_ip_test(void)
 {
     return migration_test_one(0, 1);
+}
+
+/* A client spoofs a victim address with a non probing packet, after which the tuple is promoted.
+ * Silent client: the server sends at most 3x the bytes received from the victim, then the tuple fails.
+ * Active client: the server returns to the client address and the transfer completes.
+ * Client back after both challenges failed: the old address is verified again and the transfer completes. */
+static test_api_stream_desc_t test_scenario_amplification[] = {
+    { 4, 0, 257, 1000000 }
+};
+
+static int migration_amplification_test_one(int is_client_silent, int is_client_back)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t end_time;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_connection_id_t initial_cid = { {0x1a, 0xa3, 0x5f, 4, 5, 6, 7, 8}, 8 };
+    struct sockaddr_in victim_addr;
+    struct sockaddr_storage addr_to;
+    struct sockaddr_storage addr_from;
+    uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
+    size_t length = 0;
+    uint64_t bytes_from_victim = 0;
+    uint64_t bytes_to_victim = 0;
+    picoquic_tuple_t* victim_tuple = NULL;
+    picoquic_tuple_t* client_tuple = NULL;
+    int is_victim_failed = 0;
+    int nb_rounds = 0;
+    int ret;
+
+    initial_cid.id[3] += (uint8_t)(is_client_silent + is_client_back);
+    ret = tls_api_init_ctx_ex(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, &initial_cid);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0) {
+        ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_amplification, sizeof(test_scenario_amplification));
+    }
+    /* Let the download start, so the server has data to send. */
+    while (ret == 0 && nb_rounds < 100000 && test_ctx->cnx_server != NULL &&
+        test_ctx->cnx_server->path[0]->bytes_sent < 100000) {
+        int was_active = 0;
+        ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
+        nb_rounds++;
+    }
+    if (ret == 0 && test_ctx->cnx_server == NULL) {
+        ret = -1;
+    }
+    /* Build a non probing packet at the client, and deliver it from the victim address. */
+    if (ret == 0) {
+        int if_index = 0;
+        uint8_t ping = picoquic_frame_type_ping;
+
+        victim_addr = test_ctx->client_addr;
+        victim_addr.sin_addr.s_addr ^= 0x01010000;
+        victim_addr.sin_port += 23;
+        ret = picoquic_queue_misc_frame(test_ctx->cnx_client, &ping, 1, 0, picoquic_packet_context_application);
+        if (ret == 0) {
+            ret = picoquic_prepare_packet_ex(test_ctx->cnx_client, simulated_time, buffer, sizeof(buffer), &length,
+                &addr_to, &addr_from, &if_index, NULL);
+        }
+        if (ret == 0 && length == 0) {
+            ret = -1;
+        }
+        if (ret == 0) {
+            bytes_from_victim = length;
+            ret = picoquic_incoming_packet(test_ctx->qserver, buffer, length, (struct sockaddr*)&victim_addr,
+                (struct sockaddr*)&test_ctx->server_addr, 0, 0, simulated_time);
+        }
+        if (ret == 0) {
+            victim_tuple = test_ctx->cnx_server->path[0]->first_tuple;
+            client_tuple = victim_tuple->next_tuple;
+            if (picoquic_compare_addr((struct sockaddr*)&victim_tuple->peer_addr, (struct sockaddr*)&victim_addr) != 0) {
+                DBG_PRINTF("%s", "Spoofed tuple was not promoted");
+                ret = -1;
+            }
+        }
+    }
+    if (ret == 0 && !is_client_silent) {
+        /* The client keeps running from its own address. */
+        ret = tls_api_data_sending_loop(test_ctx, &loss_mask, &simulated_time, 0);
+        if (ret == 0) {
+            ret = tls_api_one_scenario_verify(test_ctx);
+        }
+        if (ret == 0 && (picoquic_compare_addr((struct sockaddr*)&test_ctx->cnx_server->path[0]->first_tuple->peer_addr,
+            (struct sockaddr*)&test_ctx->client_addr) != 0 || !test_ctx->cnx_server->path[0]->first_tuple->challenge_verified)) {
+            DBG_PRINTF("%s", "Server did not return to the client address");
+            ret = -1;
+        }
+    }
+    /* The client stays silent: run the server alone, nothing is delivered. */
+    end_time = simulated_time + 10000000;
+    nb_rounds = 0;
+    while (ret == 0 && is_client_silent && simulated_time < end_time && nb_rounds < 100000 && test_ctx->cnx_server != NULL &&
+        !(is_client_back && client_tuple->challenge_failed)) {
+        int if_index = 0;
+        picoquic_cnx_t* last_cnx = NULL;
+        uint64_t next_time = picoquic_get_next_wake_time(test_ctx->qserver, simulated_time);
+
+        if (next_time > simulated_time) {
+            simulated_time = next_time;
+        }
+        ret = picoquic_prepare_next_packet_ex(test_ctx->qserver, simulated_time, buffer, sizeof(buffer), &length,
+            &addr_to, &addr_from, &if_index, NULL, &last_cnx, NULL);
+        if (ret == 0 && length > 0 &&
+            picoquic_compare_addr((struct sockaddr*)&addr_to, (struct sockaddr*)&victim_addr) == 0) {
+            bytes_to_victim += length;
+        }
+        if (picoquic_get_first_cnx(test_ctx->qserver) == NULL) {
+            /* The server connection was deleted after its timeout */
+            test_ctx->cnx_server = NULL;
+        }
+        else if (victim_tuple->challenge_failed) {
+            is_victim_failed = 1;
+        }
+        nb_rounds++;
+    }
+    if (ret == 0 && is_client_silent) {
+        if (bytes_to_victim == 0 || bytes_to_victim > 3 * bytes_from_victim) {
+            DBG_PRINTF("Sent %" PRIu64 " bytes to victim, received %" PRIu64, bytes_to_victim, bytes_from_victim);
+            ret = -1;
+        }
+        else if (!is_victim_failed) {
+            DBG_PRINTF("%s", "Spoofed tuple did not fail");
+            ret = -1;
+        }
+    }
+    if (ret == 0 && is_client_back) {
+        /* The client sends a non probing packet from its old address, after its challenge failed. */
+        int if_index = 0;
+        uint8_t ping = picoquic_frame_type_ping;
+
+        ret = picoquic_queue_misc_frame(test_ctx->cnx_client, &ping, 1, 0, picoquic_packet_context_application);
+        if (ret == 0) {
+            ret = picoquic_prepare_packet_ex(test_ctx->cnx_client, simulated_time, buffer, sizeof(buffer), &length,
+                &addr_to, &addr_from, &if_index, NULL);
+        }
+        if (ret == 0 && length == 0) {
+            ret = -1;
+        }
+        if (ret == 0) {
+            ret = picoquic_incoming_packet(test_ctx->qserver, buffer, length, (struct sockaddr*)&test_ctx->client_addr,
+                (struct sockaddr*)&test_ctx->server_addr, 0, 0, simulated_time);
+        }
+        if (ret == 0 && (test_ctx->cnx_server->path[0]->first_tuple != client_tuple ||
+            !client_tuple->challenge_verified || client_tuple->challenge_failed)) {
+            DBG_PRINTF("%s", "Old address not restored as verified");
+            ret = -1;
+        }
+        if (ret == 0) {
+            ret = tls_api_data_sending_loop(test_ctx, &loss_mask, &simulated_time, 0);
+        }
+        if (ret == 0) {
+            ret = tls_api_one_scenario_verify(test_ctx);
+        }
+    }
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+int migration_amplification_test(void)
+{
+    return migration_amplification_test_one(1, 0);
+}
+
+int migration_spoof_recover_test(void)
+{
+    return migration_amplification_test_one(0, 0);
+}
+
+int migration_spoof_return_test(void)
+{
+    return migration_amplification_test_one(1, 1);
+}
+
+/* NAT rebinding during a download, then an outage that loses the first PATH_RESPONSE.
+ * Data sent under the amplification limit must leave room for the challenge repeats. */
+static int migration_rebinding_outage_test_one(uint64_t outage_delay, uint64_t outage_duration, uint8_t cid_id)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_connection_id_t initial_cid = { {0x1a, 0x0b, 0, 4, 5, 6, 7, 8}, 8 };
+    int nb_rounds = 0;
+    int ret;
+
+    initial_cid.id[2] = cid_id;
+    ret = tls_api_init_ctx_ex(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, &initial_cid);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0) {
+        ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_amplification, sizeof(test_scenario_amplification));
+    }
+    while (ret == 0 && nb_rounds < 100000 && test_ctx->cnx_server != NULL &&
+        test_ctx->cnx_server->path[0]->bytes_sent < 100000) {
+        int was_active = 0;
+        ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
+        nb_rounds++;
+    }
+    if (ret == 0) {
+        /* Rebind the client port, wait until the server promotes the new tuple */
+        test_ctx->client_addr_natted = test_ctx->client_addr;
+        test_ctx->client_addr_natted.sin_port += 17;
+        test_ctx->client_use_nat = 1;
+        nb_rounds = 0;
+        while (ret == 0 && nb_rounds < 100000 && test_ctx->cnx_server != NULL &&
+            picoquic_compare_addr((struct sockaddr*)&test_ctx->cnx_server->path[0]->first_tuple->peer_addr,
+                (struct sockaddr*)&test_ctx->client_addr_natted) != 0) {
+            int was_active = 0;
+            ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
+            nb_rounds++;
+        }
+    }
+    if (ret == 0) {
+        test_ctx->blackhole_start = simulated_time + outage_delay;
+        test_ctx->blackhole_end = test_ctx->blackhole_start + outage_duration;
+        ret = tls_api_data_sending_loop(test_ctx, &loss_mask, &simulated_time, 0);
+    }
+    if (ret == 0) {
+        ret = tls_api_one_scenario_verify(test_ctx);
+    }
+    if (ret == 0 && !test_ctx->cnx_server->path[0]->first_tuple->challenge_verified) {
+        DBG_PRINTF("%s", "New tuple not verified");
+        ret = -1;
+    }
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+int migration_rebinding_outage_test(void)
+{
+    const uint64_t delays[] = { 2000, 20000, 60000 };
+    const uint64_t durations[] = { 30000, 300000 };
+    int ret = 0;
+
+    for (size_t i = 0; ret == 0 && i < sizeof(delays) / sizeof(delays[0]); i++) {
+        for (size_t j = 0; ret == 0 && j < sizeof(durations) / sizeof(durations[0]); j++) {
+            ret = migration_rebinding_outage_test_one(delays[i], durations[j], (uint8_t)(i * 2 + j));
+            if (ret != 0) {
+                DBG_PRINTF("Outage of %" PRIu64 " us after %" PRIu64 " us fails", durations[j], delays[i]);
+            }
+        }
+    }
+    return ret;
+}
+
+/* NAT rebinding followed by a return to the old client address, during or after the CC startup state.
+ * Spoofed rebinding: the return restores RTT, MTU and the pre-reset congestion window.
+ * Verified rebinding: the return is a normal reset.
+ * Two spoofed rebindings: the second restarts the path counters, the return restores the state before the first. */
+static test_api_stream_desc_t test_scenario_spurious_reset[] = {
+    { 4, 0, 257, 4000000 }
+};
+
+static int spurious_reset_test_one(picoquic_congestion_algorithm_t* cc_algo, int is_genuine, int is_startup, int nb_spoofs)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_connection_id_t initial_cid = { {0x5b, 0x0e, 0, 4, 5, 6, 7, 8}, 8 };
+    struct sockaddr_in other_addr;
+    uint64_t cwin_before = 0;
+    uint64_t rtt_min_before = 0;
+    size_t mtu_before = 0;
+    int nb_rounds = 0;
+    int ret;
+
+    initial_cid.id[2] = (uint8_t)(cc_algo->congestion_algorithm_number * 8 + nb_spoofs * 4 + is_genuine * 2 + is_startup);
+    ret = tls_api_init_ctx_ex(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, &initial_cid);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        picoquic_set_default_congestion_algorithm(test_ctx->qserver, cc_algo);
+        picoquic_set_congestion_algorithm(test_ctx->cnx_client, cc_algo);
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0) {
+        ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_spurious_reset, sizeof(test_scenario_spurious_reset));
+    }
+    /* Let the download progress, until the CC leaves its startup state (numbered 0 in all tested algorithms),
+     * or for a short time if testing the startup state. */
+    while (ret == 0 && nb_rounds < 100000 && test_ctx->cnx_server != NULL) {
+        int was_active = 0;
+        uint64_t cc_state = 0;
+        uint64_t cc_param = 0;
+
+        cc_algo->alg_observe(test_ctx->cnx_server->path[0], &cc_state, &cc_param);
+        if (is_startup && test_ctx->cnx_server->path[0]->bytes_sent >= 100000) {
+            if (cc_state != 0) {
+                DBG_PRINTF("%s", "CC already left its startup state");
+                ret = -1;
+            }
+            break;
+        }
+        if (!is_startup && test_ctx->cnx_server->path[0]->bytes_sent >= 400000 && cc_state != 0) {
+            break;
+        }
+        ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
+        nb_rounds++;
+    }
+    if (ret == 0 && (test_ctx->cnx_server == NULL || nb_rounds >= 100000)) {
+        DBG_PRINTF("%s", "CC did not leave its startup state");
+        ret = -1;
+    }
+    if (ret == 0) {
+        cwin_before = test_ctx->cnx_server->path[0]->cwin;
+        rtt_min_before = test_ctx->cnx_server->path[0]->rtt_min;
+        mtu_before = test_ctx->cnx_server->path[0]->send_mtu;
+        other_addr = test_ctx->client_addr;
+        other_addr.sin_addr.s_addr ^= 0x01010000;
+        other_addr.sin_port += 23;
+    }
+    if (ret == 0 && !is_genuine) {
+        /* Deliver non probing client packets from spoofed addresses. */
+        uint64_t cc_reset_pn = 0;
+
+        for (int i = 0; ret == 0 && i < nb_spoofs; i++) {
+            uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
+            size_t length = 0;
+            struct sockaddr_storage addr_to;
+            struct sockaddr_storage addr_from;
+            int if_index = 0;
+            uint8_t ping = picoquic_frame_type_ping;
+
+            if (i > 0) {
+                /* A different IP address, since a port change does not reset CC */
+                other_addr.sin_addr.s_addr ^= 0x04040000;
+            }
+            ret = picoquic_queue_misc_frame(test_ctx->cnx_client, &ping, 1, 0, picoquic_packet_context_application);
+            if (ret == 0) {
+                ret = picoquic_prepare_packet_ex(test_ctx->cnx_client, simulated_time, buffer, sizeof(buffer), &length,
+                    &addr_to, &addr_from, &if_index, NULL);
+            }
+            if (ret == 0 && length == 0) {
+                ret = -1;
+            }
+            if (ret == 0) {
+                ret = picoquic_incoming_packet(test_ctx->qserver, buffer, length, (struct sockaddr*)&other_addr,
+                    (struct sockaddr*)&test_ctx->server_addr, 0, 0, simulated_time);
+            }
+            /* Only the server sends before the next spoofed packet, nothing is delivered */
+            for (int j = 0; ret == 0 && j < 4; j++) {
+                picoquic_cnx_t* last_cnx = NULL;
+                ret = picoquic_prepare_next_packet_ex(test_ctx->qserver, simulated_time, buffer, sizeof(buffer), &length,
+                    &addr_to, &addr_from, &if_index, NULL, &last_cnx, NULL);
+            }
+            if (ret == 0 && picoquic_compare_addr((struct sockaddr*)&test_ctx->cnx_server->path[0]->first_tuple->peer_addr,
+                (struct sockaddr*)&other_addr) != 0) {
+                DBG_PRINTF("Spoofed rebinding %d not promoted", i);
+                ret = -1;
+            }
+            if (ret == 0 && i > 0 && test_ctx->cnx_server->path[0]->cc_reset_pn <= cc_reset_pn) {
+                DBG_PRINTF("%s", "Path counters not restarted after second rebinding");
+                ret = -1;
+            }
+            if (ret == 0) {
+                cc_reset_pn = test_ctx->cnx_server->path[0]->cc_reset_pn;
+            }
+        }
+    }
+    else if (ret == 0) {
+        /* Genuine rebinding: wait until the server verified the new address. */
+        test_ctx->client_addr_natted = other_addr;
+        test_ctx->client_use_nat = 1;
+        nb_rounds = 0;
+        while (ret == 0 && nb_rounds < 100000 && test_ctx->cnx_server != NULL &&
+            (picoquic_compare_addr((struct sockaddr*)&test_ctx->cnx_server->path[0]->first_tuple->peer_addr,
+                (struct sockaddr*)&other_addr) != 0 || !test_ctx->cnx_server->path[0]->first_tuple->challenge_verified)) {
+            int was_active = 0;
+            ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
+            nb_rounds++;
+        }
+        test_ctx->client_use_nat = 0;
+    }
+    if (ret == 0 && (test_ctx->cnx_server == NULL ||
+        picoquic_compare_addr((struct sockaddr*)&test_ctx->cnx_server->path[0]->first_tuple->peer_addr,
+            (struct sockaddr*)&other_addr) != 0)) {
+        DBG_PRINTF("%s", "Rebinding did not happen");
+        ret = -1;
+    }
+    /* The client sends from its old address again, until the server returns to it. */
+    nb_rounds = 0;
+    while (ret == 0 && nb_rounds < 100000 && test_ctx->cnx_server != NULL &&
+        picoquic_compare_addr((struct sockaddr*)&test_ctx->cnx_server->path[0]->first_tuple->peer_addr,
+            (struct sockaddr*)&test_ctx->client_addr) != 0) {
+        int was_active = 0;
+        ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
+        nb_rounds++;
+    }
+    if (ret == 0) {
+        picoquic_path_t* path_x = test_ctx->cnx_server->path[0];
+
+        if (picoquic_compare_addr((struct sockaddr*)&path_x->first_tuple->peer_addr,
+            (struct sockaddr*)&test_ctx->client_addr) != 0) {
+            DBG_PRINTF("%s", "Server did not return to the client address");
+            ret = -1;
+        }
+        else if (cwin_before <= 2 * PICOQUIC_CWIN_INITIAL) {
+            DBG_PRINTF("Cwin %" PRIu64 " too small for the test", cwin_before);
+            ret = -1;
+        }
+        else if (!is_genuine && (path_x->rtt_min != rtt_min_before || path_x->send_mtu != mtu_before ||
+            2 * path_x->cwin < cwin_before)) {
+            DBG_PRINTF("Not restored: cwin %" PRIu64 " vs %" PRIu64 ", rtt_min %" PRIu64 " vs %" PRIu64 ", mtu %zu vs %zu",
+                path_x->cwin, cwin_before, path_x->rtt_min, rtt_min_before, path_x->send_mtu, mtu_before);
+            ret = -1;
+        }
+        else if (is_genuine && path_x->cwin > 2 * PICOQUIC_CWIN_INITIAL) {
+            DBG_PRINTF("Not reset: cwin %" PRIu64 " vs %" PRIu64, path_x->cwin, cwin_before);
+            ret = -1;
+        }
+        else if (path_x->pacing.packet_time_nanosec <= 1) {
+            /* picoquic_pacing_init leaves 1 ns per packet, i.e., no pacing */
+            DBG_PRINTF("%s", "Not paced after the return");
+            ret = -1;
+        }
+        else if ((path_x->cwin / path_x->send_mtu) * path_x->pacing.packet_time_nanosec > 4000 * path_x->smoothed_rtt) {
+            DBG_PRINTF("Paced too slowly after the return, %" PRIu64 " ns per packet", path_x->pacing.packet_time_nanosec);
+            ret = -1;
+        }
+    }
+    /* The transfer completes */
+    if (ret == 0) {
+        ret = tls_api_data_sending_loop(test_ctx, &loss_mask, &simulated_time, 0);
+    }
+    if (ret == 0) {
+        ret = tls_api_one_scenario_verify(test_ctx);
+    }
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+int spurious_reset_newreno_test(void)
+{
+    return spurious_reset_test_one(picoquic_newreno_algorithm, 0, 0, 1);
+}
+
+int spurious_startup_newreno_test(void)
+{
+    return spurious_reset_test_one(picoquic_newreno_algorithm, 0, 1, 1);
+}
+
+int spurious_reset_cubic_test(void)
+{
+    return spurious_reset_test_one(picoquic_cubic_algorithm, 0, 0, 1);
+}
+
+int spurious_startup_cubic_test(void)
+{
+    return spurious_reset_test_one(picoquic_cubic_algorithm, 0, 1, 1);
+}
+
+int spurious_reset_dcubic_test(void)
+{
+    return spurious_reset_test_one(picoquic_dcubic_algorithm, 0, 0, 1);
+}
+
+int spurious_startup_dcubic_test(void)
+{
+    return spurious_reset_test_one(picoquic_dcubic_algorithm, 0, 1, 1);
+}
+
+int spurious_reset_fastcc_test(void)
+{
+    return spurious_reset_test_one(picoquic_fastcc_algorithm, 0, 0, 1);
+}
+
+int spurious_startup_fastcc_test(void)
+{
+    return spurious_reset_test_one(picoquic_fastcc_algorithm, 0, 1, 1);
+}
+
+int spurious_reset_bbr1_test(void)
+{
+    return spurious_reset_test_one(picoquic_bbr1_algorithm, 0, 0, 1);
+}
+
+int spurious_startup_bbr1_test(void)
+{
+    return spurious_reset_test_one(picoquic_bbr1_algorithm, 0, 1, 1);
+}
+
+int spurious_reset_bbr_test(void)
+{
+    return spurious_reset_test_one(picoquic_bbr_algorithm, 0, 0, 1);
+}
+
+int spurious_startup_bbr_test(void)
+{
+    return spurious_reset_test_one(picoquic_bbr_algorithm, 0, 1, 1);
+}
+
+int spurious_reset_c4_test(void)
+{
+    return spurious_reset_test_one(c4_algorithm, 0, 0, 1);
+}
+
+int spurious_startup_c4_test(void)
+{
+    return spurious_reset_test_one(c4_algorithm, 0, 1, 1);
+}
+
+int spurious_reset_chained_test(void)
+{
+    return spurious_reset_test_one(picoquic_newreno_algorithm, 0, 0, 2);
+}
+
+int spurious_reset_genuine_test(void)
+{
+    return spurious_reset_test_one(picoquic_newreno_algorithm, 1, 0, 0);
+}
+
+int spurious_reset_genuine_bbr1_test(void)
+{
+    return spurious_reset_test_one(picoquic_bbr1_algorithm, 1, 0, 0);
+}
+
+int spurious_reset_genuine_bbr_test(void)
+{
+    return spurious_reset_test_one(picoquic_bbr_algorithm, 1, 0, 0);
+}
+
+int spurious_reset_genuine_c4_test(void)
+{
+    return spurious_reset_test_one(c4_algorithm, 1, 0, 0);
+}
+
+/* Deliver to the server a new non probing client packet, as if sent from addr_from. */
+static int spurious_inject_client_packet(picoquic_test_tls_api_ctx_t* test_ctx, struct sockaddr_in* addr_from, uint64_t simulated_time)
+{
+    uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
+    size_t length = 0;
+    struct sockaddr_storage addr_to;
+    struct sockaddr_storage addr_local;
+    int if_index = 0;
+    uint8_t ping = picoquic_frame_type_ping;
+    int ret = picoquic_queue_misc_frame(test_ctx->cnx_client, &ping, 1, 0, picoquic_packet_context_application);
+
+    if (ret == 0) {
+        ret = picoquic_prepare_packet_ex(test_ctx->cnx_client, simulated_time, buffer, sizeof(buffer), &length,
+            &addr_to, &addr_local, &if_index, NULL);
+    }
+    if (ret == 0 && length == 0) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        ret = picoquic_incoming_packet(test_ctx->qserver, buffer, length, (struct sockaddr*)addr_from,
+            (struct sockaddr*)&test_ctx->server_addr, 0, 0, simulated_time);
+    }
+    return ret;
+}
+
+static int spurious_is_default_tuple(picoquic_test_tls_api_ctx_t* test_ctx, struct sockaddr_in* addr)
+{
+    return test_ctx->cnx_server != NULL &&
+        picoquic_compare_addr((struct sockaddr*)&test_ctx->cnx_server->path[0]->first_tuple->peer_addr, (struct sockaddr*)addr) == 0;
+}
+
+/* Start a download and run it until the server CC leaves its startup state.
+ * The links keep a pointer to loss_mask, so it must outlive the test context. */
+static int spurious_start_download(picoquic_test_tls_api_ctx_t** p_test_ctx, picoquic_congestion_algorithm_t* cc_algo,
+    uint64_t* simulated_time, uint64_t* loss_mask, uint8_t cid_id)
+{
+    picoquic_connection_id_t initial_cid = { {0x5b, 0x0f, 0, 4, 5, 6, 7, 8}, 8 };
+    int nb_rounds = 0;
+    int ret;
+
+    initial_cid.id[2] = cid_id;
+    ret = tls_api_init_ctx_ex(p_test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, simulated_time, NULL, NULL, 0, 0, 0, &initial_cid);
+    if (ret == 0 && *p_test_ctx == NULL) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        picoquic_set_default_congestion_algorithm((*p_test_ctx)->qserver, cc_algo);
+        picoquic_set_congestion_algorithm((*p_test_ctx)->cnx_client, cc_algo);
+        ret = tls_api_connection_loop(*p_test_ctx, loss_mask, 0, simulated_time);
+    }
+    if (ret == 0) {
+        ret = test_api_init_send_recv_scenario(*p_test_ctx, test_scenario_spurious_reset, sizeof(test_scenario_spurious_reset));
+    }
+    while (ret == 0 && nb_rounds < 100000 && (*p_test_ctx)->cnx_server != NULL) {
+        int was_active = 0;
+        uint64_t cc_state = 0;
+        uint64_t cc_param = 0;
+
+        cc_algo->alg_observe((*p_test_ctx)->cnx_server->path[0], &cc_state, &cc_param);
+        if ((*p_test_ctx)->cnx_server->path[0]->bytes_sent >= 400000 && cc_state != 0) {
+            break;
+        }
+        ret = tls_api_one_sim_round(*p_test_ctx, simulated_time, 0, &was_active);
+        nb_rounds++;
+    }
+    if (ret == 0 && ((*p_test_ctx)->cnx_server == NULL || nb_rounds >= 100000)) {
+        DBG_PRINTF("%s", "CC did not leave its startup state");
+        ret = -1;
+    }
+    return ret;
+}
+
+static int spurious_finish_download(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t* simulated_time, uint64_t* loss_mask, int ret)
+{
+    if (ret == 0) {
+        ret = tls_api_data_sending_loop(test_ctx, loss_mask, simulated_time, 0);
+    }
+    if (ret == 0) {
+        ret = tls_api_one_scenario_verify(test_ctx);
+    }
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+/* Spoof and return twice, faster than the RTT: only the first return restores the CC,
+ * because no packet sent after that restore was acknowledged before the second spoof. */
+int spurious_reset_repeat_test(void)
+{
+    uint64_t simulated_time = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    struct sockaddr_in victim_addr;
+    uint64_t cwin_before = 0;
+    uint64_t loss_mask = 0;
+    int ret = spurious_start_download(&test_ctx, picoquic_newreno_algorithm, &simulated_time, &loss_mask, 1);
+
+    if (ret == 0) {
+        cwin_before = test_ctx->cnx_server->path[0]->cwin;
+        victim_addr = test_ctx->client_addr;
+        victim_addr.sin_addr.s_addr ^= 0x01010000;
+        for (int i = 0; ret == 0 && i < 2; i++) {
+            victim_addr.sin_port += 23;
+            victim_addr.sin_addr.s_addr ^= (i == 0) ? 0 : 0x04040000;
+            ret = spurious_inject_client_packet(test_ctx, &victim_addr, simulated_time);
+            if (ret == 0 && !spurious_is_default_tuple(test_ctx, &victim_addr)) {
+                DBG_PRINTF("Spoof %d not promoted", i);
+                ret = -1;
+            }
+            if (ret == 0 && i > 0 && test_ctx->cnx_server->path[0]->pre_reset.is_valid) {
+                DBG_PRINTF("%s", "Snapshot taken without feedback since the restore");
+                ret = -1;
+            }
+            if (ret == 0) {
+                ret = spurious_inject_client_packet(test_ctx, &test_ctx->client_addr, simulated_time);
+            }
+            if (ret == 0 && !spurious_is_default_tuple(test_ctx, &test_ctx->client_addr)) {
+                DBG_PRINTF("Return %d not promoted", i);
+                ret = -1;
+            }
+            if (ret == 0 && i == 0 && 2 * test_ctx->cnx_server->path[0]->cwin < cwin_before) {
+                DBG_PRINTF("First return not restored, cwin %" PRIu64 " vs %" PRIu64, test_ctx->cnx_server->path[0]->cwin, cwin_before);
+                ret = -1;
+            }
+            if (ret == 0 && i > 0 && test_ctx->cnx_server->path[0]->cwin > 2 * PICOQUIC_CWIN_INITIAL) {
+                DBG_PRINTF("Second return restored, cwin %" PRIu64, test_ctx->cnx_server->path[0]->cwin);
+                ret = -1;
+            }
+        }
+    }
+    return spurious_finish_download(test_ctx, &simulated_time, &loss_mask, ret);
+}
+
+/* After a verified rebinding, the old client address is still a validated tuple. A spoof followed by
+ * a packet from that old address must reset the CC: the snapshot belongs to the rebound address. */
+int spurious_reset_other_address_test(void)
+{
+    uint64_t simulated_time = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    struct sockaddr_in victim_addr;
+    int nb_rounds = 0;
+    uint64_t loss_mask = 0;
+    int ret = spurious_start_download(&test_ctx, picoquic_newreno_algorithm, &simulated_time, &loss_mask, 2);
+
+    if (ret == 0) {
+        /* Verified rebinding to a new IP address */
+        test_ctx->client_addr_natted = test_ctx->client_addr;
+        test_ctx->client_addr_natted.sin_addr.s_addr ^= 0x02020000;
+        test_ctx->client_use_nat = 1;
+        while (ret == 0 && nb_rounds < 100000 && test_ctx->cnx_server != NULL &&
+            (!spurious_is_default_tuple(test_ctx, &test_ctx->client_addr_natted) ||
+                !test_ctx->cnx_server->path[0]->first_tuple->challenge_verified ||
+                test_ctx->cnx_server->pkt_ctx[picoquic_packet_context_application].highest_acknowledged <
+                test_ctx->cnx_server->path[0]->cc_reset_pn)) {
+            int was_active = 0;
+            ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
+            nb_rounds++;
+        }
+    }
+    if (ret == 0) {
+        /* The old client address must still be a validated tuple of the path */
+        picoquic_tuple_t* tuple = test_ctx->cnx_server->path[0]->first_tuple;
+        while (tuple != NULL && picoquic_compare_addr((struct sockaddr*)&tuple->peer_addr, (struct sockaddr*)&test_ctx->client_addr) != 0) {
+            tuple = tuple->next_tuple;
+        }
+        if (tuple == NULL || !tuple->is_address_validated) {
+            DBG_PRINTF("%s", "Old client address is not a validated tuple");
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        victim_addr = test_ctx->client_addr;
+        victim_addr.sin_addr.s_addr ^= 0x01010000;
+        ret = spurious_inject_client_packet(test_ctx, &victim_addr, simulated_time);
+        if (ret == 0 && (!spurious_is_default_tuple(test_ctx, &victim_addr) || !test_ctx->cnx_server->path[0]->pre_reset.is_valid ||
+            test_ctx->cnx_server->path[0]->pre_reset.rtt_min == 0)) {
+            DBG_PRINTF("%s", "Spoof not promoted with a valid snapshot");
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        ret = spurious_inject_client_packet(test_ctx, &test_ctx->client_addr, simulated_time);
+        if (ret == 0 && !spurious_is_default_tuple(test_ctx, &test_ctx->client_addr)) {
+            DBG_PRINTF("%s", "Old client address not promoted");
+            ret = -1;
+        }
+        /* A reset leaves no RTT sample, a restore would bring back the snapshot of the rebound address */
+        if (ret == 0 && test_ctx->cnx_server->path[0]->rtt_min != 0) {
+            DBG_PRINTF("Restored on another address, rtt_min %" PRIu64, test_ctx->cnx_server->path[0]->rtt_min);
+            ret = -1;
+        }
+    }
+    return spurious_finish_download(test_ctx, &simulated_time, &loss_mask, ret);
+}
+
+/* IP_A:p1 -> IP_A:p2 -> IP_B:p2 before validation: the port-only change keeps the CC, so the new IP
+ * must reset it. The return to IP_A:p1 then finds the spurious reset, as the snapshot covers all ports of IP_A. */
+int spurious_reset_port_then_address_test(void)
+{
+    uint64_t simulated_time = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    struct sockaddr_in port_addr;
+    struct sockaddr_in victim_addr;
+    uint64_t cwin_before = 0;
+    uint64_t loss_mask = 0;
+    int ret = spurious_start_download(&test_ctx, picoquic_newreno_algorithm, &simulated_time, &loss_mask, 4);
+
+    if (ret == 0) {
+        cwin_before = test_ctx->cnx_server->path[0]->cwin;
+        port_addr = test_ctx->client_addr;
+        port_addr.sin_port += 17;
+        ret = spurious_inject_client_packet(test_ctx, &port_addr, simulated_time);
+        if (ret == 0 && (!spurious_is_default_tuple(test_ctx, &port_addr) || test_ctx->cnx_server->path[0]->cwin != cwin_before)) {
+            DBG_PRINTF("%s", "Port-only change not promoted, or CC not kept");
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        victim_addr = port_addr;
+        victim_addr.sin_addr.s_addr ^= 0x01010000;
+        ret = spurious_inject_client_packet(test_ctx, &victim_addr, simulated_time);
+        if (ret == 0 && !spurious_is_default_tuple(test_ctx, &victim_addr)) {
+            DBG_PRINTF("%s", "New IP address not promoted");
+            ret = -1;
+        }
+        if (ret == 0 && (test_ctx->cnx_server->path[0]->cwin > 2 * PICOQUIC_CWIN_INITIAL || test_ctx->cnx_server->path[0]->rtt_min != 0)) {
+            DBG_PRINTF("CC not reset for the new IP address, cwin %" PRIu64, test_ctx->cnx_server->path[0]->cwin);
+            ret = -1;
+        }
+        if (ret == 0 && !test_ctx->cnx_server->path[0]->pre_reset.is_valid) {
+            DBG_PRINTF("%s", "No snapshot taken for the new IP address");
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        ret = spurious_inject_client_packet(test_ctx, &test_ctx->client_addr, simulated_time);
+        if (ret == 0 && !spurious_is_default_tuple(test_ctx, &test_ctx->client_addr)) {
+            DBG_PRINTF("%s", "Return not promoted");
+            ret = -1;
+        }
+        if (ret == 0 && 2 * test_ctx->cnx_server->path[0]->cwin < cwin_before) {
+            DBG_PRINTF("Return not restored, cwin %" PRIu64 " vs %" PRIu64, test_ctx->cnx_server->path[0]->cwin, cwin_before);
+            ret = -1;
+        }
+    }
+    return spurious_finish_download(test_ctx, &simulated_time, &loss_mask, ret);
+}
+
+/* Cubic restored in slow start with a finite ssthresh, after a timeout: reaching ssthresh
+ * must enter congestion avoidance with a sensible W_max. */
+int spurious_cubic_slow_start_test(void)
+{
+    uint64_t simulated_time = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    struct sockaddr_in victim_addr;
+    uint64_t end_time;
+    uint64_t cwin_max = 0;
+    int nb_rounds = 0;
+    uint64_t loss_mask = 0;
+    int ret = spurious_start_download(&test_ctx, picoquic_cubic_algorithm, &simulated_time, &loss_mask, 3);
+
+    if (ret == 0) {
+        /* An outage long enough for a timeout puts cubic back in slow start, with a finite ssthresh */
+        test_ctx->blackhole_start = simulated_time;
+        test_ctx->blackhole_end = simulated_time + 1500000;
+        while (ret == 0 && nb_rounds < 100000 && test_ctx->cnx_server != NULL) {
+            int was_active = 0;
+            uint64_t cc_state = 0;
+            uint64_t cc_param = 0;
+
+            picoquic_cubic_algorithm->alg_observe(test_ctx->cnx_server->path[0], &cc_state, &cc_param);
+            if (simulated_time > test_ctx->blackhole_end && cc_state == 0 && test_ctx->cnx_server->path[0]->is_ssthresh_initialized) {
+                break;
+            }
+            ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
+            nb_rounds++;
+        }
+        if (ret == 0 && (test_ctx->cnx_server == NULL || nb_rounds >= 100000)) {
+            DBG_PRINTF("%s", "Cubic not in slow start with a finite ssthresh");
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        victim_addr = test_ctx->client_addr;
+        victim_addr.sin_addr.s_addr ^= 0x01010000;
+        ret = spurious_inject_client_packet(test_ctx, &victim_addr, simulated_time);
+        if (ret == 0) {
+            ret = spurious_inject_client_packet(test_ctx, &test_ctx->client_addr, simulated_time);
+        }
+        if (ret == 0 && !spurious_is_default_tuple(test_ctx, &test_ctx->client_addr)) {
+            DBG_PRINTF("%s", "Return not promoted");
+            ret = -1;
+        }
+    }
+    /* Watch the window while slow start reaches ssthresh and avoidance starts */
+    end_time = simulated_time + 2000000;
+    nb_rounds = 0;
+    while (ret == 0 && simulated_time < end_time && nb_rounds < 100000 && test_ctx->cnx_server != NULL) {
+        int was_active = 0;
+        ret = tls_api_one_sim_round(test_ctx, &simulated_time, end_time, &was_active);
+        if (test_ctx->cnx_server != NULL && test_ctx->cnx_server->path[0]->cwin > cwin_max) {
+            cwin_max = test_ctx->cnx_server->path[0]->cwin;
+        }
+        nb_rounds++;
+    }
+    if (ret == 0 && cwin_max > 16000000) {
+        DBG_PRINTF("Cubic cwin reached %" PRIu64, cwin_max);
+        ret = -1;
+    }
+    return spurious_finish_download(test_ctx, &simulated_time, &loss_mask, ret);
 }
 
 /* Non-multipath migration: the client's PATH_RESPONSE is lost, then the client
@@ -635,6 +1503,17 @@ typedef enum {
     multipath_test_break_both,
     multipath_test_drop_first_c2s,
     multipath_test_drop_first_s2c,
+    multipath_test_nat_abandon,
+    multipath_test_late_cid,
+    multipath_test_late_cid_abandon,
+    multipath_test_late_cid_server_abandon,
+    multipath_test_late_cid_timeout,
+    multipath_test_late_cid_challenge_fail,
+    multipath_test_bundle_cid,
+    multipath_test_cid_before_challenge,
+    multipath_test_cid_after_challenge,
+    multipath_test_challenge_flood,
+    multipath_test_abandon_unused,
 } multipath_test_enum_t;
 
 #ifdef _WINDOWS
@@ -978,6 +1857,333 @@ int multipath_test_do_keep_alive(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t
     return ret;
 }
 
+/* Server path 1 waits for a peer CID: it sends nothing, an unsent challenge cannot validate it,
+ * and it does not count as a usable path. Then the client sends its CIDs again, or one side abandons path 1. */
+static int multipath_test_late_cid_check(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t* simulated_time,
+    multipath_test_enum_t test_id)
+{
+    int ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 100000);
+    int path_index = (ret == 0 && test_ctx->cnx_server != NULL) ?
+        picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1) : -1;
+
+    if (ret == 0 && (path_index < 0 ||
+        test_ctx->cnx_server->path[path_index]->first_tuple->p_remote_cnxid != NULL ||
+        test_ctx->cnx_server->path[path_index]->received == 0 ||
+        test_ctx->cnx_server->path[path_index]->bytes_sent != 0)) {
+        DBG_PRINTF("%s", "Server path 1 is not waiting for a peer CID.\n");
+        ret = -1;
+    }
+    if (ret == 0) {
+        picoquic_path_t* path_x = test_ctx->cnx_server->path[path_index];
+        uint8_t frame[16];
+        int more_data = 0;
+        int is_pure_ack = 1;
+        uint8_t* bytes_next = picoquic_format_path_response_frame(frame, frame + sizeof(frame), &more_data, &is_pure_ack,
+            path_x->first_tuple->challenge[0]);
+
+        if (bytes_next == frame ||
+            picoquic_decode_frames(test_ctx->cnx_server, path_x, frame, (size_t)(bytes_next - frame), NULL, picoquic_epoch_1rtt,
+                (struct sockaddr*)&path_x->first_tuple->peer_addr, (struct sockaddr*)&path_x->first_tuple->local_addr,
+                0, 0, NULL, *simulated_time) != 0 ||
+            path_x->first_tuple->challenge_verified) {
+            DBG_PRINTF("%s", "The unsent challenge check failed on server path 1.\n");
+            ret = -1;
+        }
+    }
+    if (ret == 0 &&
+        picoquic_abandon_path(test_ctx->cnx_server, 0, 0, *simulated_time) != PICOQUIC_ERROR_PATH_LAST_REMAINING) {
+        DBG_PRINTF("%s", "Server path 0 could be abandoned while path 1 waits.\n");
+        ret = -1;
+    }
+    if (ret == 0 && test_id == multipath_test_late_cid_challenge_fail) {
+        /* The client CID never comes, and no more packets reach the server on path 1: the challenge
+         * of the client fails before the wait of the server ends, and the client abandons the path. */
+        int path_index_c = picoquic_find_path_by_unique_id(test_ctx->cnx_client, 1);
+        int nb_steps = 0;
+
+        multipath_test_kill_client_links(test_ctx, 1);
+        while (ret == 0 && nb_steps < 40 && path_index_c >= 0 &&
+            !test_ctx->cnx_client->path[path_index_c]->first_tuple->challenge_failed) {
+            ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 50000);
+            path_index_c = picoquic_find_path_by_unique_id(test_ctx->cnx_client, 1);
+            nb_steps++;
+        }
+        path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1);
+        if (ret == 0 && (path_index_c < 0 || !test_ctx->cnx_client->path[path_index_c]->first_tuple->challenge_failed ||
+            path_index < 0 || test_ctx->cnx_server->path[path_index]->path_abandon_sent)) {
+            DBG_PRINTF("%s", "The challenge of the client did not fail before the wait of the server ended.\n");
+            ret = -1;
+        }
+        if (ret == 0) {
+            /* The server gets the PATH_ABANDON of the client for its waiting path, and stays connected */
+            ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 100000);
+            path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1);
+            if (ret == 0 && (test_ctx->cnx_server->cnx_state != picoquic_state_ready ||
+                test_ctx->cnx_client->cnx_state != picoquic_state_ready ||
+                path_index < 0 || !test_ctx->cnx_server->path[path_index]->path_abandon_received)) {
+                DBG_PRINTF("%s", "The server did not get the abandon of the client for its waiting path.\n");
+                ret = -1;
+            }
+        }
+    }
+    if (ret == 0 && test_id == multipath_test_late_cid_timeout) {
+        /* The client CID never comes, and no more packets reach the server on path 1: the server
+         * abandons the path after the wait. The client timer is longer here, or its challenge fails first. */
+        int path_index_c = picoquic_find_path_by_unique_id(test_ctx->cnx_client, 1);
+
+        multipath_test_kill_client_links(test_ctx, 1);
+        if (path_index_c >= 0) {
+            test_ctx->cnx_client->path[path_index_c]->retransmit_timer = 2 * PICOQUIC_INITIAL_RETRANSMIT_TIMER;
+        }
+        ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 2150000);
+        if (ret == 0) {
+            path_index_c = picoquic_find_path_by_unique_id(test_ctx->cnx_client, 1);
+            path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1);
+            if (test_ctx->cnx_server->cnx_state != picoquic_state_ready ||
+                (path_index >= 0 && !test_ctx->cnx_server->path[path_index]->path_abandon_sent) ||
+                path_index_c < 0 || !test_ctx->cnx_client->path[path_index_c]->path_abandon_received ||
+                test_ctx->cnx_client->path[path_index_c]->first_tuple->challenge_failed) {
+                DBG_PRINTF("%s", "Server path 1 was not abandoned after the wait for a peer CID.\n");
+                ret = -1;
+            }
+        }
+        if (ret == 0) {
+            /* A CID of the client for the abandoned path comes late: the server must not keep it */
+            picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(test_ctx->cnx_client, 1, 0);
+            uint8_t frame[256];
+            int more_data = 0;
+            int is_pure_ack = 1;
+            uint8_t* bytes_next = (local_cnxid_list == NULL) ? frame : picoquic_format_new_connection_id_frame(test_ctx->cnx_client,
+                local_cnxid_list, frame, frame + sizeof(frame), &more_data, &is_pure_ack, local_cnxid_list->local_cnxid_first);
+
+            if (bytes_next == frame ||
+                picoquic_decode_frames(test_ctx->cnx_server, test_ctx->cnx_server->path[0], frame, (size_t)(bytes_next - frame), NULL,
+                    picoquic_epoch_1rtt, NULL, NULL, 0, 0, NULL, *simulated_time) != 0 ||
+                picoquic_find_or_create_remote_cnxid_stash(test_ctx->cnx_server, 1, 0) != NULL) {
+                DBG_PRINTF("%s", "The server kept a CID for the path that it abandoned.\n");
+                ret = -1;
+            }
+            else {
+                /* The client does not repeat that frame after the abandon, even if the CID was never acknowledged */
+                int no_need_to_repeat = 0;
+                int do_not_detect_spurious = 0;
+                int is_preemptive_needed = 0;
+
+                local_cnxid_list->local_cnxid_first->is_acked = 0;
+                if (picoquic_check_frame_needs_repeat(test_ctx->cnx_client, frame, (size_t)(bytes_next - frame), picoquic_packet_1rtt_protected,
+                    &no_need_to_repeat, &do_not_detect_spurious, &is_preemptive_needed) != 0 || !no_need_to_repeat) {
+                    DBG_PRINTF("%s", "The client would repeat a CID frame for the path that was abandoned.\n");
+                    ret = -1;
+                }
+            }
+        }
+    }
+    else if (ret == 0 && (test_id == multipath_test_late_cid_abandon || test_id == multipath_test_late_cid_server_abandon)) {
+        /* Abandoning the waiting path must drop that path, not the connection */
+        picoquic_cnx_t* cnx_x = (test_id == multipath_test_late_cid_abandon) ? test_ctx->cnx_client : test_ctx->cnx_server;
+
+        ret = picoquic_abandon_path(cnx_x, 1, 0, *simulated_time);
+        if (ret == 0) {
+            ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 100000);
+        }
+        if (ret == 0) {
+            /* RFC 10069 section 3.4: the peer MUST answer with its own PATH_ABANDON */
+            int path_index_x = picoquic_find_path_by_unique_id(cnx_x, 1);
+
+            if (path_index_x < 0 || !cnx_x->path[path_index_x]->path_abandon_received) {
+                DBG_PRINTF("%s", "No PATH_ABANDON reply for path 1.\n");
+                ret = -1;
+            }
+        }
+    }
+    else if (ret == 0) {
+        picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(test_ctx->cnx_client, 1, 0);
+        picoquic_local_cnxid_t* l_cid = (local_cnxid_list == NULL) ? NULL : local_cnxid_list->local_cnxid_first;
+
+        while (ret == 0 && l_cid != NULL) {
+            uint8_t frame[256];
+            int more_data = 0;
+            int is_pure_ack = 1;
+            uint8_t* bytes_next = picoquic_format_new_connection_id_frame(test_ctx->cnx_client, local_cnxid_list,
+                frame, frame + sizeof(frame), &more_data, &is_pure_ack, l_cid);
+
+            ret = (bytes_next == frame) ? -1 : picoquic_queue_misc_frame(test_ctx->cnx_client, frame,
+                (size_t)(bytes_next - frame), is_pure_ack, picoquic_packet_context_application);
+            l_cid = l_cid->next;
+        }
+    }
+    return ret;
+}
+
+/* The first packet of path 1 reaches the server before it has a client CID for that path. The packet holds
+ * a new CID frame and a path challenge, in one order or the other: the server must then send the response. */
+static int multipath_test_cid_and_challenge(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t simulated_time, int is_cid_first)
+{
+    int ret = 0;
+    picoquic_cnx_t* cnx = test_ctx->cnx_server;
+    picoquic_local_cnxid_list_t* list_c = picoquic_find_or_create_local_cnxid_list(test_ctx->cnx_client, 1, 0);
+    picoquic_local_cnxid_list_t* list_s = picoquic_find_or_create_local_cnxid_list(cnx, 1, 0);
+    picoquic_packet_header ph;
+    picoquic_tuple_t* tuple = NULL;
+    int path_id = -1;
+    uint8_t frames[256];
+    uint8_t* bytes = frames;
+    uint8_t* bytes_max = frames + sizeof(frames);
+    int more_data = 0;
+    int is_pure_ack = 1;
+
+    if (list_c == NULL || list_c->local_cnxid_first == NULL || list_s == NULL || list_s->local_cnxid_first == NULL) {
+        DBG_PRINTF("%s", "No local CID for path 1.\n");
+        ret = -1;
+    }
+    else {
+        /* A very long retransmit timer on path 0 must not extend the wait beyond its cap */
+        uint64_t retransmit_timer_0 = cnx->path[0]->retransmit_timer;
+
+        cnx->path[0]->retransmit_timer = 100 * PICOQUIC_LARGE_RETRANSMIT_TIMER;
+        memset(&ph, 0, sizeof(ph));
+        ph.l_cid = list_s->local_cnxid_first;
+        ph.dest_cnx_id = ph.l_cid->cnx_id;
+        ret = picoquic_find_incoming_path(cnx, &ph, (struct sockaddr*)&test_ctx->client_addr_2, (struct sockaddr*)&test_ctx->server_addr,
+            0, simulated_time, &path_id, &tuple);
+        cnx->path[0]->retransmit_timer = retransmit_timer_0;
+    }
+    if (ret == 0 && (path_id < 0 || tuple == NULL || tuple->p_remote_cnxid != NULL ||
+        tuple->demotion_time != simulated_time + (PICOQUIC_LARGE_RETRANSMIT_TIMER << PICOQUIC_CHALLENGE_REPEAT_MAX))) {
+        DBG_PRINTF("%s", "Server path 1 is not waiting for a peer CID, or its wait has no cap.\n");
+        ret = -1;
+    }
+    if (ret == 0) {
+        /* The packet of a path challenge is padded: that sets what the server may send back */
+        tuple->bytes_received += PICOQUIC_ENFORCED_INITIAL_MTU;
+        if (is_cid_first) {
+            bytes = picoquic_format_new_connection_id_frame(test_ctx->cnx_client, list_c, bytes, bytes_max, &more_data, &is_pure_ack,
+                list_c->local_cnxid_first);
+        }
+        bytes = picoquic_format_path_challenge_frame(bytes, bytes_max, &more_data, &is_pure_ack, 0x0102030405060708ull);
+        if (!is_cid_first) {
+            bytes = picoquic_format_new_connection_id_frame(test_ctx->cnx_client, list_c, bytes, bytes_max, &more_data, &is_pure_ack,
+                list_c->local_cnxid_first);
+        }
+        if (more_data || picoquic_decode_frames(cnx, cnx->path[path_id], frames, (size_t)(bytes - frames), NULL, picoquic_epoch_1rtt,
+            (struct sockaddr*)&test_ctx->client_addr_2, (struct sockaddr*)&test_ctx->server_addr, 0, 0, ph.l_cid, simulated_time) != 0 ||
+            tuple->p_remote_cnxid == NULL || !tuple->response_required) {
+            DBG_PRINTF("%s", "Server path 1 has no peer CID or no pending response.\n");
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        /* The next packet of the server goes to the new address and carries the response */
+        uint8_t send_buffer[PICOQUIC_MAX_PACKET_SIZE];
+        size_t send_length = 0;
+        struct sockaddr_storage addr_to;
+        struct sockaddr_storage addr_from;
+        int if_index = 0;
+
+        if (picoquic_prepare_packet(cnx, simulated_time, send_buffer, sizeof(send_buffer), &send_length,
+            &addr_to, &addr_from, &if_index) != 0 || send_length == 0 || tuple->response_required ||
+            picoquic_compare_addr((struct sockaddr*)&addr_to, (struct sockaddr*)&test_ctx->client_addr_2) != 0) {
+            DBG_PRINTF("%s", "The server did not send the path response.\n");
+            ret = -1;
+        }
+    }
+    return ret;
+}
+
+/* A client sends path challenges on many path IDs, from many addresses, and never sends a CID for them.
+ * The server keeps at most PICOQUIC_NB_PATH_TARGET paths and one tuple per waiting path, also when the
+ * client goes on after the wait of the server ends. When the client stops, only path 0 remains. */
+static int multipath_test_flood_challenges(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t* simulated_time)
+{
+    int ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 100000);
+    picoquic_cnx_t* cnx = test_ctx->cnx_server;
+    int nb_path_ids = 0;
+    int nb_paths_max = 0;
+    uint64_t path_id_max = 0;
+
+    /* 60 rounds in 6 seconds: the wait of the server ends, and paths for the next path IDs replace the first ones */
+    for (int round = 0; ret == 0 && round < 60; round++) {
+        nb_path_ids = 0;
+        for (picoquic_local_cnxid_list_t* list = cnx->first_local_cnxid_list; ret == 0 && list != NULL; list = list->next_list) {
+            picoquic_remote_cnxid_stash_t* stash = picoquic_find_or_create_remote_cnxid_stash(cnx, list->unique_path_id, 0);
+
+            if (list->unique_path_id == 0 || list->local_cnxid_first == NULL) {
+                continue;
+            }
+            if (stash != NULL && picoquic_find_path_by_unique_id(cnx, list->unique_path_id) < 0) {
+                /* The server has no client CID for that path ID */
+                picoquic_delete_remote_cnxid_stash(cnx, stash);
+            }
+            nb_path_ids++;
+            for (int i = 0; ret == 0 && i < 4; i++) {
+                struct sockaddr_in addr_from = test_ctx->client_addr_2;
+                picoquic_packet_header ph;
+                picoquic_tuple_t* tuple = NULL;
+                int path_id = -1;
+                uint8_t frame[16];
+                int more_data = 0;
+                int is_pure_ack = 1;
+                uint8_t* bytes = picoquic_format_path_challenge_frame(frame, frame + sizeof(frame), &more_data, &is_pure_ack,
+                    0x0102030405060708ull + (uint64_t)round);
+
+                addr_from.sin_port += (uint16_t)(1 + 4 * list->unique_path_id + i);
+                memset(&ph, 0, sizeof(ph));
+                ph.l_cid = list->local_cnxid_first;
+                ph.dest_cnx_id = ph.l_cid->cnx_id;
+                /* The server refuses the path when it holds too many: that is not an error of the test */
+                if (picoquic_find_incoming_path(cnx, &ph, (struct sockaddr*)&addr_from, (struct sockaddr*)&test_ctx->server_addr,
+                    0, *simulated_time, &path_id, &tuple) == 0 && path_id >= 0 &&
+                    picoquic_decode_frames(cnx, cnx->path[path_id], frame, (size_t)(bytes - frame), NULL, picoquic_epoch_1rtt,
+                        (struct sockaddr*)&addr_from, (struct sockaddr*)&test_ctx->server_addr, 0, 0, ph.l_cid, *simulated_time) != 0) {
+                    DBG_PRINTF("Cannot decode the challenge on path ID %" PRIu64 ".\n", list->unique_path_id);
+                    ret = -1;
+                }
+            }
+        }
+        if (ret == 0) {
+            if (cnx->nb_paths > nb_paths_max) {
+                nb_paths_max = cnx->nb_paths;
+            }
+            for (int i = 1; ret == 0 && i < cnx->nb_paths; i++) {
+                if (cnx->path[i]->first_tuple->p_remote_cnxid != NULL || cnx->path[i]->first_tuple->next_tuple != NULL) {
+                    DBG_PRINTF("Server path %d has a peer CID or several tuples.\n", i);
+                    ret = -1;
+                }
+                if (cnx->path[i]->unique_path_id > path_id_max) {
+                    path_id_max = cnx->path[i]->unique_path_id;
+                }
+            }
+            if (cnx->nb_paths > PICOQUIC_NB_PATH_TARGET) {
+                DBG_PRINTF("The server holds %d paths.\n", cnx->nb_paths);
+                ret = -1;
+            }
+        }
+        if (ret == 0) {
+            picoquic_reinsert_by_wake_time(test_ctx->qserver, cnx, *simulated_time);
+            ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 100000);
+        }
+    }
+    if (ret == 0 && (nb_path_ids < PICOQUIC_NB_PATH_TARGET || nb_paths_max != PICOQUIC_NB_PATH_TARGET)) {
+        DBG_PRINTF("The test used %d path IDs and the server held at most %d paths: the limit was not reached.\n",
+            nb_path_ids, nb_paths_max);
+        ret = -1;
+    }
+    if (ret == 0 && path_id_max < PICOQUIC_NB_PATH_TARGET) {
+        DBG_PRINTF("The highest path ID with a path is %" PRIu64 ": the wait of the server did not end.\n", path_id_max);
+        ret = -1;
+    }
+    if (ret == 0) {
+        /* The client stops: the server abandons the waiting paths, then deletes them */
+        ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 3000000);
+        if (ret == 0 && (cnx->nb_paths != 1 || cnx->cnx_state != picoquic_state_ready ||
+            test_ctx->cnx_client->cnx_state != picoquic_state_ready)) {
+            DBG_PRINTF("After the challenges stop, the server has %d paths.\n", cnx->nb_paths);
+            ret = -1;
+        }
+    }
+    return ret;
+}
+
 int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t test_id)
 {
     uint64_t simulated_time = 0;
@@ -1050,11 +2256,15 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         if (test_id == multipath_test_just_one) {
             server_parameters.initial_max_path_id = 1;
         }
+        else if (test_id == multipath_test_challenge_flood) {
+            /* More path IDs than the number of paths that a connection can hold */
+            server_parameters.initial_max_path_id = 2 * PICOQUIC_NB_PATH_TARGET;
+        }
 
         picoquic_set_default_tp(test_ctx->qserver, &server_parameters);
         test_ctx->cnx_client->local_parameters.enable_time_stamp = 3;
 
-        test_ctx->cnx_client->local_parameters.initial_max_path_id = 3;
+        test_ctx->cnx_client->local_parameters.initial_max_path_id = (test_id == multipath_test_challenge_flood) ? 2 * PICOQUIC_NB_PATH_TARGET : 3;
     }
 
     /* establish the connection */
@@ -1123,14 +2333,120 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         }
     }
 
+    if (ret == 0 && (test_id == multipath_test_late_cid || test_id == multipath_test_late_cid_abandon ||
+        test_id == multipath_test_late_cid_server_abandon || test_id == multipath_test_late_cid_timeout ||
+        test_id == multipath_test_late_cid_challenge_fail ||
+        test_id == multipath_test_bundle_cid || test_id == multipath_test_cid_before_challenge ||
+        test_id == multipath_test_cid_after_challenge || test_id == multipath_test_abandon_unused)) {
+        /* The server loses the client CIDs of path 1, as if PATH_NEW_CONNECTION_ID was lost */
+        picoquic_remote_cnxid_stash_t* stash = picoquic_find_or_create_remote_cnxid_stash(test_ctx->cnx_server, 1, 0);
+        picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(test_ctx->cnx_client, 1, 0);
+
+        if (stash == NULL || local_cnxid_list == NULL) {
+            DBG_PRINTF("%s", "No CID stash for path 1 on the server, or no CID on the client.\n");
+            ret = -1;
+        }
+        else {
+            picoquic_delete_remote_cnxid_stash(test_ctx->cnx_server, stash);
+            /* Only two tests have a client that knows of the loss, and sends a CID with its challenge */
+            for (picoquic_local_cnxid_t* l_cid = local_cnxid_list->local_cnxid_first; l_cid != NULL; l_cid = l_cid->next) {
+                l_cid->is_acked = (test_id != multipath_test_bundle_cid && test_id != multipath_test_abandon_unused);
+            }
+        }
+    }
+
+    if (ret == 0 && (test_id == multipath_test_cid_before_challenge || test_id == multipath_test_cid_after_challenge)) {
+        ret = multipath_test_cid_and_challenge(test_ctx, simulated_time, test_id == multipath_test_cid_before_challenge);
+    }
+
+    if (ret == 0 && test_id == multipath_test_challenge_flood) {
+        ret = multipath_test_flood_challenges(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0 && test_id == multipath_test_abandon_unused) {
+        /* The server abandons path ID 1 before use, while the first packet of the client for that path is on its way */
+        ret = picoquic_abandon_path(test_ctx->cnx_server, 1, 0, simulated_time);
+        if (ret == 0) {
+            /* A CID of the client for that path ID comes late: the server must not keep it */
+            picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(test_ctx->cnx_client, 1, 0);
+            uint8_t frame[256];
+            int more_data = 0;
+            int is_pure_ack = 1;
+            uint8_t* bytes_next = (local_cnxid_list == NULL) ? frame : picoquic_format_new_connection_id_frame(test_ctx->cnx_client,
+                local_cnxid_list, frame, frame + sizeof(frame), &more_data, &is_pure_ack, local_cnxid_list->local_cnxid_first);
+
+            if (bytes_next == frame ||
+                picoquic_decode_frames(test_ctx->cnx_server, test_ctx->cnx_server->path[0], frame, (size_t)(bytes_next - frame), NULL,
+                    picoquic_epoch_1rtt, NULL, NULL, 0, 0, NULL, simulated_time) != 0 ||
+                picoquic_find_or_create_remote_cnxid_stash(test_ctx->cnx_server, 1, 0) != NULL) {
+                DBG_PRINTF("%s", "The server kept a CID for a path ID that it abandoned.\n");
+                ret = -1;
+            }
+        }
+    }
+
     if (ret == 0) {
         ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*) & test_ctx->server_addr,
             (struct sockaddr*) & test_ctx->client_addr_2, simulated_time);
     }
 
+    if (ret == 0 && test_id == multipath_test_challenge_flood) {
+        /* The flood test removed the client CIDs at the server: the client sends one with its challenge.
+         * The transfer ended during the flood and the client sleeps: wake it up. */
+        for (picoquic_local_cnxid_list_t* list = test_ctx->cnx_client->first_local_cnxid_list; list != NULL; list = list->next_list) {
+            for (picoquic_local_cnxid_t* l_cid = list->local_cnxid_first; list->unique_path_id != 0 && l_cid != NULL; l_cid = l_cid->next) {
+                l_cid->is_acked = 0;
+            }
+        }
+        picoquic_reinsert_by_wake_time(test_ctx->qclient, test_ctx->cnx_client, simulated_time);
+    }
+
+    if (ret == 0 && (test_id == multipath_test_late_cid || test_id == multipath_test_late_cid_abandon ||
+        test_id == multipath_test_late_cid_server_abandon || test_id == multipath_test_late_cid_timeout ||
+        test_id == multipath_test_late_cid_challenge_fail)) {
+        ret = multipath_test_late_cid_check(test_ctx, &simulated_time, test_id);
+    }
+
+    if (ret == 0 && test_id == multipath_test_abandon_unused) {
+        /* The packet of the client holds its CID and a challenge: the server must not create the abandoned path */
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 100000);
+        if (ret == 0 && picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1) >= 0) {
+            DBG_PRINTF("%s", "The server created a path for a path ID that it abandoned.\n");
+            ret = -1;
+        }
+    }
+
+    if (ret == 0 && test_id == multipath_test_bundle_cid) {
+        /* The client sent a CID with its challenge: 100 ms later, server path 1 has a peer CID */
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 100000);
+        if (ret == 0) {
+            int path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1);
+
+            if (path_index < 0 || test_ctx->cnx_server->path[path_index]->first_tuple->p_remote_cnxid == NULL) {
+                DBG_PRINTF("%s", "Server path 1 has no peer CID after the challenge.\n");
+                ret = -1;
+            }
+        }
+    }
+
     /* Check that the two paths are established */
-    if (ret == 0 && test_id != multipath_test_fail) {
+    if (ret == 0 && test_id != multipath_test_fail && test_id != multipath_test_late_cid_abandon &&
+        test_id != multipath_test_late_cid_server_abandon && test_id != multipath_test_late_cid_timeout &&
+        test_id != multipath_test_late_cid_challenge_fail &&
+        test_id != multipath_test_abandon_unused) {
         ret = wait_multipath_ready(test_ctx, &simulated_time);
+    }
+    if (ret == 0 && test_id == multipath_test_late_cid) {
+        /* The wait for a peer CID must not count in the RTT of path 1 */
+        int path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, 1);
+
+        if (path_index < 0 ||
+            test_ctx->cnx_server->path[path_index]->rtt_min == 0 ||
+            test_ctx->cnx_server->path[path_index]->rtt_min > 2 * test_ctx->cnx_server->path[0]->rtt_min) {
+            DBG_PRINTF("Server RTT min, path 1: %" PRIu64 ", path 0: %" PRIu64 "\n",
+                (path_index < 0) ? 0 : test_ctx->cnx_server->path[path_index]->rtt_min, test_ctx->cnx_server->path[0]->rtt_min);
+            ret = -1;
+        }
     }
      if (ret == 0){
         if (test_id == multipath_test_stream_af) {
@@ -1161,7 +2477,8 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         test_id == multipath_test_break1 || test_id == multipath_test_break2 || test_id == multipath_test_break3 ||
         test_id == multipath_test_back0 || test_id == multipath_test_back1 || test_id == multipath_test_standup ||
         test_id == multipath_test_abandon || test_id == multipath_test_tunnel || test_id == multipath_test_break_both ||
-        test_id == multipath_test_drop_first_c2s || test_id == multipath_test_drop_first_s2c)) {
+        test_id == multipath_test_drop_first_c2s || test_id == multipath_test_drop_first_s2c ||
+        test_id == multipath_test_nat_abandon)) {
         /* If testing a final link drop before completion, perform a 
          * partial sending loop and then kill the initial link.
          * For the tunnel scenario, do the same but kill both links.
@@ -1180,13 +2497,26 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
             if (test_id == multipath_test_renew) {
                 ret = picoquic_renew_connection_id(test_ctx->cnx_client, 1);
             }
-            else if (test_id == multipath_test_nat || test_id == multipath_test_nat_challenge) {
+            else if (test_id == multipath_test_nat || test_id == multipath_test_nat_challenge ||
+                test_id == multipath_test_nat_abandon) {
                 /* Change the client address */
                 test_ctx->client_addr_natted = test_ctx->client_addr;
                 test_ctx->client_addr_natted.sin_port += 7;
                 test_ctx->client_use_nat = 1;
                 if (test_id == multipath_test_nat_challenge) {
                     test_ctx->cnx_client->path[0]->first_tuple->challenge_required = 1;
+                }
+                else if (test_id == multipath_test_nat_abandon) {
+                    /* Abandon path 0 while the server still has a tuple for the old address */
+                    ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 100000);
+                    if (ret == 0 && (test_ctx->cnx_server->path[0]->first_tuple->next_tuple == NULL ||
+                        test_ctx->cnx_server->path[0]->first_tuple->next_tuple->p_remote_cnxid == NULL)) {
+                        DBG_PRINTF("%s", "No second tuple with a peer CID on server path 0.\n");
+                        ret = -1;
+                    }
+                    if (ret == 0) {
+                        ret = picoquic_abandon_path(test_ctx->cnx_client, 0, 0, simulated_time);
+                    }
                 }
             }
             else if (test_id == multipath_test_abandon) {
@@ -1255,8 +2585,12 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         }
     }
     /* In the "abandon" scenario, allow for a bit more than 1 second of delay for clearing of paths */
-    if (ret == 0 && test_id == multipath_test_abandon) {
-        uint64_t timeout = 1100000;
+    if (ret == 0 && (test_id == multipath_test_abandon || test_id == multipath_test_nat_abandon ||
+        test_id == multipath_test_late_cid_abandon || test_id == multipath_test_late_cid_server_abandon ||
+        test_id == multipath_test_late_cid_timeout || test_id == multipath_test_late_cid_challenge_fail ||
+        test_id == multipath_test_abandon_unused)) {
+        /* The client path of the timeout test has a longer timer, and takes longer to clear */
+        uint64_t timeout = (test_id == multipath_test_late_cid_timeout) ? 1700000 : 1100000;
 
         ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, timeout);
 
@@ -1386,7 +2720,11 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         }
     }
 
-    if (ret == 0 && (test_id == multipath_test_break1 || test_id == multipath_test_break2 || test_id == multipath_test_break3 || test_id == multipath_test_abandon)) {
+    if (ret == 0 && (test_id == multipath_test_break1 || test_id == multipath_test_break2 || test_id == multipath_test_break3 ||
+        test_id == multipath_test_abandon || test_id == multipath_test_nat_abandon || test_id == multipath_test_late_cid_abandon ||
+        test_id == multipath_test_late_cid_server_abandon || test_id == multipath_test_late_cid_timeout ||
+        test_id == multipath_test_late_cid_challenge_fail ||
+        test_id == multipath_test_abandon_unused)) {
         if (test_ctx->cnx_server->nb_paths != 1) {
             DBG_PRINTF("After break, %d paths on server connection.\n", test_ctx->cnx_server->nb_paths);
             ret = -1;
@@ -1661,6 +2999,94 @@ int multipath_abandon_test(void)
     uint64_t max_completion_microsec = 3800000;
 
     return  multipath_test_one(max_completion_microsec, multipath_test_abandon);
+}
+
+/* NAT rebinding on path 0, then the client abandons path 0. */
+int multipath_nat_abandon_test(void)
+{
+    uint64_t max_completion_microsec = 3800000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_nat_abandon);
+}
+
+/* The client opens path 1 before the server has a CID for it. */
+int multipath_late_cid_test(void)
+{
+    uint64_t max_completion_microsec = 1060000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_late_cid);
+}
+
+/* The client abandons path 1 while the server still waits for its CID. */
+int multipath_late_cid_abandon_test(void)
+{
+    uint64_t max_completion_microsec = 1900000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_late_cid_abandon);
+}
+
+/* The server abandons its path 1 while it still waits for the client CID. */
+int multipath_late_cid_server_abandon_test(void)
+{
+    uint64_t max_completion_microsec = 1900000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_late_cid_server_abandon);
+}
+
+/* The client sends a CID of path 1 in the packet of its path challenge. */
+int multipath_bundle_cid_test(void)
+{
+    uint64_t max_completion_microsec = 1060000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_bundle_cid);
+}
+
+/* The first packet of path 1 holds a new CID frame, then a path challenge. */
+int multipath_cid_before_challenge_test(void)
+{
+    uint64_t max_completion_microsec = 1100000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_cid_before_challenge);
+}
+
+/* The first packet of path 1 holds a path challenge, then a new CID frame. */
+int multipath_cid_after_challenge_test(void)
+{
+    uint64_t max_completion_microsec = 1100000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_cid_after_challenge);
+}
+
+/* A client that sends many path challenges and no CID does not make the server hold more paths than its limit. */
+int multipath_challenge_flood_test(void)
+{
+    uint64_t max_completion_microsec = 9600000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_challenge_flood);
+}
+
+/* The server abandons a path ID before use, then the first packet of the client for that path arrives. */
+int multipath_abandon_unused_test(void)
+{
+    uint64_t max_completion_microsec = 1900000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_abandon_unused);
+}
+
+/* The client never sends a CID for path 1: its challenge fails, and it abandons the path before the server does. */
+int multipath_late_cid_challenge_fail_test(void)
+{
+    uint64_t max_completion_microsec = 3600000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_late_cid_challenge_fail);
+}
+
+/* The client never sends a CID for path 1: the server abandons the path after a wait. */
+int multipath_late_cid_timeout_test(void)
+{
+    uint64_t max_completion_microsec = 4200000;
+
+    return  multipath_test_one(max_completion_microsec, multipath_test_late_cid_timeout);
 }
 
 /* 
@@ -3035,6 +4461,129 @@ int multipath_flow_frames_ack_test(void)
     return ret;
 }
 
+/* A lost MAX_PATH_ID frame with the last value sent is repeated until the peer acknowledges it. */
+int multipath_max_path_id_repeat_test(void)
+{
+    int ret = 0;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+    uint8_t frame[16];
+    int more_data = 0;
+    int no_need_to_repeat = 0;
+    int do_not_detect_spurious = 0;
+    int is_preemptive_needed = 0;
+    uint8_t* bytes_next = picoquic_format_max_path_id_frame(frame, frame + sizeof(frame), 3, &more_data);
+
+    if (picoquic_test_set_minimal_cnx(&quic, &cnx) != 0) {
+        ret = -1;
+    }
+    /* The frame with the value 3 is lost, first before the ACK of that value, then after it. */
+    for (int acked = 0; ret == 0 && acked < 2; acked++) {
+        cnx->max_path_id_local = 3;
+        cnx->max_path_id_acknowledged = 2 + acked;
+        if (picoquic_check_frame_needs_repeat(cnx, frame, bytes_next - frame, picoquic_packet_1rtt_protected,
+            &no_need_to_repeat, &do_not_detect_spurious, &is_preemptive_needed) != 0 ||
+            no_need_to_repeat != acked) {
+            DBG_PRINTF("MAX_PATH_ID 3, acked %" PRIu64 ": no need to repeat is %d",
+                cnx->max_path_id_acknowledged, no_need_to_repeat);
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
+/* A lost PATH_ABANDON is repeated until it is acked, even if the peer abandoned the path too (issue #2206). */
+int multipath_abandon_repeat_test(void)
+{
+    int ret = 0;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+    picoquic_packet_t* packet = NULL;
+    int more_data = 0;
+    int no_need_to_repeat = 0;
+    int do_not_detect_spurious = 0;
+    int is_preemptive_needed = 0;
+
+    if (picoquic_test_set_minimal_cnx(&quic, &cnx) != 0 || (packet = picoquic_create_packet(quic)) == NULL) {
+        ret = -1;
+    }
+    else {
+        uint8_t* bytes_next = picoquic_format_path_abandon_frame(packet->bytes, packet->bytes + sizeof(packet->bytes),
+            &more_data, cnx->path[0]->unique_path_id, 0);
+
+        multipath_abandon_stash_config(cnx);
+        packet->ptype = picoquic_packet_1rtt_protected;
+        packet->pc = picoquic_packet_context_application;
+        packet->offset = 0;
+        packet->length = bytes_next - packet->bytes;
+    }
+    /* Round 0: no news from the peer, round 1: the peer abandoned the path, round 2: the frame was acked. */
+    for (int round = 0; ret == 0 && round < 3; round++) {
+        cnx->path[0]->path_abandon_received = (round == 1);
+        if (round == 2) {
+            picoquic_process_ack_of_frames(cnx, packet, 0);
+        }
+        if (picoquic_check_frame_needs_repeat(cnx, packet->bytes, packet->length, picoquic_packet_1rtt_protected,
+            &no_need_to_repeat, &do_not_detect_spurious, &is_preemptive_needed) != 0 ||
+            no_need_to_repeat != (round == 2)) {
+            DBG_PRINTF("PATH_ABANDON, round %d: no need to repeat is %d", round, no_need_to_repeat);
+            ret = -1;
+        }
+    }
+
+    if (packet != NULL) {
+        picoquic_recycle_packet(quic, packet);
+    }
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
+/* A lost OBSERVED_ADDRESS is not copied, as the copy could be sent on another path (issue #2206). */
+int multipath_observed_address_repeat_test(void)
+{
+    int ret = 0;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+    uint8_t frame[32];
+    uint8_t addr[16] = { 10, 0, 0, 1 };
+    const uint64_t frame_types[2] = { picoquic_frame_type_observed_address_v4, picoquic_frame_type_observed_address_v6 };
+
+    if (picoquic_test_set_minimal_cnx(&quic, &cnx) != 0) {
+        ret = -1;
+    }
+    else {
+        multipath_abandon_stash_config(cnx);
+        cnx->is_address_discovery_provider = 1;
+    }
+
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        int more_data = 0;
+        int no_need_to_repeat = 0;
+        int do_not_detect_spurious = 0;
+        int is_preemptive_needed = 0;
+        uint8_t* bytes_next = picoquic_format_observed_address_frame(frame, frame + sizeof(frame), frame_types[i],
+            1, addr, 4433, &more_data);
+
+        if (picoquic_check_frame_needs_repeat(cnx, frame, bytes_next - frame, picoquic_packet_1rtt_protected,
+            &no_need_to_repeat, &do_not_detect_spurious, &is_preemptive_needed) != 0 ||
+            !no_need_to_repeat) {
+            DBG_PRINTF("OBSERVED_ADDRESS 0x%" PRIx64 ": no need to repeat is %d", frame_types[i], no_need_to_repeat);
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
 /* A new path never gets an ID already used by another path, even when no other ID is allowed. */
 int multipath_unique_path_id_test(void)
 {
@@ -3466,6 +5015,92 @@ int multipath_idle_rotation_test(void)
 
     if (ret == 0) {
         ret = multipath_idle_rotation_test_one(1, 160000, 100000, 257);
+    }
+    return ret;
+}
+
+/* Run the path cleanup, and check whether the path is demoted. */
+static int multipath_idle_path_check(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time, int expect_demoted)
+{
+    int ret = 0;
+    uint64_t next_wake_time = UINT64_MAX;
+
+    picoquic_delete_abandoned_paths(cnx, current_time, &next_wake_time);
+    if (path_x->path_is_demoted != (unsigned int)expect_demoted) {
+        DBG_PRINTF("Time %" PRIu64 ", last sent %" PRIu64 ", last received %" PRIu64 ", demoted %d, expected %d",
+            current_time, path_x->latest_sent_time, path_x->last_packet_received_at,
+            path_x->path_is_demoted, expect_demoted);
+        ret = -1;
+    }
+
+    return ret;
+}
+
+/* The idle test of the path cleanup abandons a path only if nothing was sent
+ * and nothing was received on it for the idle timeout. */
+int multipath_idle_path_test(void)
+{
+    uint64_t simulated_time = 0;
+    int path_index = -1;
+    int incoming_index = -1;
+    struct sockaddr_in addr_local;
+    struct sockaddr_in addr_peer;
+    picoquic_packet_header ph;
+    picoquic_tuple_t* tuple = NULL;
+    picoquic_local_cnxid_t* l_cid = NULL;
+    picoquic_path_t* path_x = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+    int ret = picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time);
+
+    if (ret == 0) {
+        multipath_abandon_stash_config(cnx);
+    }
+
+    multipath_abandon_stash_addr(&addr_local, 1234);
+    multipath_abandon_stash_addr(&addr_peer, 4321);
+    if (ret == 0) {
+        multipath_abandon_stash_refill(cnx, simulated_time);
+        if ((ret = multipath_abandon_stash_frame(cnx, 0, 1, simulated_time)) == 0 &&
+            ((path_index = picoquic_create_path(cnx, simulated_time, (struct sockaddr*)&addr_local,
+            (struct sockaddr*)&addr_peer, 0, 1)) < 0 ||
+            (l_cid = picoquic_create_local_cnxid(cnx, 1, NULL, simulated_time)) == NULL)) {
+            DBG_PRINTF("%s", "Cannot create the path with ID 1");
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        path_x = cnx->path[path_index];
+        path_x->first_tuple->challenge_verified = 1;
+        cnx->idle_timeout = 30000000;
+        /* A packet was sent on the path, and none was received. */
+        simulated_time += 2 * cnx->idle_timeout;
+        path_x->latest_sent_time = simulated_time;
+        ret = multipath_idle_path_check(cnx, path_x, simulated_time, 0);
+    }
+    if (ret == 0) {
+        /* A packet arrives on the path, and none was sent for the idle timeout. */
+        simulated_time += 2 * cnx->idle_timeout;
+        memset(&ph, 0, sizeof(ph));
+        ph.l_cid = l_cid;
+        ph.dest_cnx_id = l_cid->cnx_id;
+        if (picoquic_find_incoming_path(cnx, &ph, (struct sockaddr*)&addr_peer, (struct sockaddr*)&addr_local,
+            0, simulated_time, &incoming_index, &tuple) != 0 || incoming_index != path_index) {
+            DBG_PRINTF("Incoming packet on path index %d, expected %d", incoming_index, path_index);
+            ret = -1;
+        }
+        else {
+            ret = multipath_idle_path_check(cnx, path_x, simulated_time, 0);
+        }
+    }
+    if (ret == 0) {
+        /* Nothing was sent or received for the idle timeout. */
+        simulated_time += 2 * cnx->idle_timeout;
+        ret = multipath_idle_path_check(cnx, path_x, simulated_time, 1);
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
     }
     return ret;
 }

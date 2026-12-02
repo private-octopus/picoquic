@@ -2112,7 +2112,8 @@ void picoquic_delete_abandoned_paths(picoquic_cnx_t* cnx, uint64_t current_time,
         if (!cnx->path[path_index_current]->path_is_demoted){
             if (cnx->path[path_index_current]->first_tuple->challenge_failed ||
                 (path_index_current > 0 && cnx->path[path_index_current]->first_tuple->challenge_verified &&
-                    current_time - cnx->path[path_index_current]->latest_sent_time >= cnx->idle_timeout)) {
+                    current_time - cnx->path[path_index_current]->latest_sent_time >= cnx->idle_timeout &&
+                    current_time - cnx->path[path_index_current]->last_packet_received_at >= cnx->idle_timeout)) {
                 picoquic_demote_path(cnx, path_index_current, current_time, 0);
             }
         }
@@ -2163,7 +2164,8 @@ void picoquic_delete_abandoned_paths(picoquic_cnx_t* cnx, uint64_t current_time,
         /* Verify that if one path is demoted, the other
          * becomes available */
         for (int i = 0; i < cnx->nb_paths; i++) {
-            if (cnx->path[i]->path_is_demoted) {
+            /* A path that waits for a peer CID cannot replace the demoted path */
+            if (cnx->path[i]->path_is_demoted || cnx->path[i]->first_tuple->p_remote_cnxid == NULL) {
                 continue;
             }
             if (cnx->path[i]->path_is_backup && path_backup < 0) {
@@ -2242,11 +2244,13 @@ void picoquic_demote_path(picoquic_cnx_t* cnx, int path_index, uint64_t current_
                         picoquic_find_or_create_remote_cnxid_stash(cnx,
                             cnx->path[path_index]->unique_path_id, 0);
                     if (remote_cnxid_stash != NULL) {
-                        cnx->path[path_index]->first_tuple->p_remote_cnxid = NULL;
+                        /* Every tuple of the path may point to a CID in the stash */
+                        picoquic_tuple_t* tuple = cnx->path[path_index]->first_tuple;
+                        while (tuple != NULL) {
+                            tuple->p_remote_cnxid = NULL;
+                            tuple = tuple->next_tuple;
+                        }
                         picoquic_delete_remote_cnxid_stash(cnx, remote_cnxid_stash);
-                    }
-                    else {
-                        DBG_PRINTF("Cannot abandon path[%d]", cnx->path[path_index]->unique_path_id);
                     }
                     picoquic_log_app_message(cnx, "Abandon path, unique_id %" PRIu64", reason % " PRIu64,
                         cnx->path[path_index]->unique_path_id, reason);
@@ -2740,19 +2744,20 @@ int picoquic_demote_local_cnxid_list(picoquic_cnx_t* cnx, uint64_t unique_path_i
 }
 
 
-/* Count the paths that are not already marked for demotion. A path that
- * was abandoned earlier is still counted in cnx->nb_paths until its
- * demotion timer expires and picoquic_delete_abandoned_paths() physically
- * removes it, so callers that need to know whether a path can safely be
- * demoted -- without eventually leaving the connection with none -- must
- * use this count rather than cnx->nb_paths.
+/* Count the paths that are not already marked for demotion and have a peer
+ * CID. A path that was abandoned earlier is still counted in cnx->nb_paths
+ * until its demotion timer expires and picoquic_delete_abandoned_paths()
+ * physically removes it, so callers that need to know whether a path can
+ * safely be demoted -- without eventually leaving the connection with
+ * none -- must use this count rather than cnx->nb_paths.
  */
 int picoquic_nb_paths_not_demoted(picoquic_cnx_t* cnx)
 {
     int nb_active = 0;
 
     for (int i = 0; i < cnx->nb_paths; i++) {
-        if (!cnx->path[i]->path_is_demoted) {
+        /* A path that still waits for a peer CID cannot carry the connection */
+        if (!cnx->path[i]->path_is_demoted && cnx->path[i]->first_tuple->p_remote_cnxid != NULL) {
             nb_active++;
         }
     }
@@ -2781,11 +2786,12 @@ int picoquic_abandon_path(picoquic_cnx_t* cnx, uint64_t unique_path_id,
         if (path_index >= 0) {
             if (!cnx->path[path_index]->path_is_demoted) {
                 /* Check whether this is the last path not already marked for
-                 * demotion -- checking nb_paths alone is not enough: it would
-                 * let an application abandon every path in turn, eventually
-                 * leaving none.
+                 * demotion that has a peer CID -- checking nb_paths alone is not
+                 * enough: it would let an application abandon every path in turn,
+                 * eventually leaving none.
                  */
-                if (picoquic_nb_paths_not_demoted(cnx) <= 1) {
+                if (cnx->path[path_index]->first_tuple->p_remote_cnxid != NULL &&
+                    picoquic_nb_paths_not_demoted(cnx) <= 1) {
                     /* That would mean leaving no path available. Don't do
                      * that: the application should close the connection
                      * instead, or probe a new path before abandoning this one.
@@ -3081,14 +3087,13 @@ void picoquic_init_path_rtt(picoquic_path_t* path_x)
     path_x->max_reorder_gap = 0;
 }
 
-/* Reset congestion control and RTT after migrating to a new address (RFC 9000, section 9.4) */
-void picoquic_reset_path_congestion(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time)
+/* Restart from new packets only: packets in transit no longer count for CC, RTT or bandwidth */
+static void picoquic_restart_path_counters(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time)
 {
     picoquic_packet_context_t* pkt_ctx = (cnx->is_multipath_enabled) ?
         &path_x->pkt_ctx : &cnx->pkt_ctx[picoquic_packet_context_application];
 
     path_x->cc_reset_pn = pkt_ctx->send_sequence;
-    picoquic_init_path_rtt(path_x);
     path_x->nb_retransmit = 0;
     path_x->bytes_in_transit = 0;
     path_x->bandwidth_estimate = 0;
@@ -3099,14 +3104,81 @@ void picoquic_reset_path_congestion(picoquic_cnx_t* cnx, picoquic_path_t* path_x
     path_x->max_sample_delivered = 0;
     path_x->cwin = PICOQUIC_CWIN_INITIAL;
     picoquic_pacing_init(&path_x->pacing, current_time);
+}
+
+static void picoquic_notify_path_reset(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time,
+    picoquic_congestion_notification_t notification)
+{
     if (cnx->congestion_alg != NULL) {
         picoquic_per_ack_state_t ack_state = { 0 };
-        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_reset,
-            &ack_state, current_time);
+        cnx->congestion_alg->alg_notify(cnx, path_x, notification, &ack_state, current_time);
     }
+}
+
+/* Reset congestion control and RTT after migrating to a new address (RFC 9000, section 9.4) */
+void picoquic_reset_path_congestion(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time)
+{
+    uint64_t highest_acknowledged = (cnx->is_multipath_enabled) ? path_x->pkt_ctx.highest_acknowledged :
+        cnx->pkt_ctx[picoquic_packet_context_application].highest_acknowledged;
+
+    /* Snapshot only after an ACK of a packet sent since the last restart, so repeated rebindings cannot keep the CC blind */
+    path_x->pre_reset.is_valid = 0;
+    if (path_x->rtt_init_time > 0 && highest_acknowledged != UINT64_MAX && highest_acknowledged >= path_x->cc_reset_pn) {
+        path_x->pre_reset.smoothed_rtt = path_x->smoothed_rtt;
+        path_x->pre_reset.rtt_variant = path_x->rtt_variant;
+        path_x->pre_reset.retransmit_timer = path_x->retransmit_timer;
+        path_x->pre_reset.rtt_min = path_x->rtt_min;
+        path_x->pre_reset.rtt_max = path_x->rtt_max;
+        path_x->pre_reset.max_spurious_rtt = path_x->max_spurious_rtt;
+        path_x->pre_reset.max_reorder_delay = path_x->max_reorder_delay;
+        path_x->pre_reset.max_reorder_gap = path_x->max_reorder_gap;
+        path_x->pre_reset.rtt_init_time = path_x->rtt_init_time;
+        path_x->pre_reset.send_mtu = path_x->send_mtu;
+        path_x->pre_reset.send_mtu_max_tried = path_x->send_mtu_max_tried;
+        path_x->pre_reset.cwin = path_x->cwin;
+        path_x->pre_reset.is_valid = 1;
+    }
+    picoquic_init_path_rtt(path_x);
+    picoquic_restart_path_counters(cnx, path_x, current_time);
+    picoquic_notify_path_reset(cnx, path_x, current_time, picoquic_congestion_notification_reset);
     picoquic_log_app_message(cnx, "Reset congestion control on path %" PRIu64 " after migration, from packet %" PRIu64,
         path_x->unique_path_id, path_x->cc_reset_pn);
 }
+
+/* Return to the address used before a spurious NAT rebinding: restore RTT and MTU, restart bandwidth measurements */
+void picoquic_spurious_path_congestion(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time)
+{
+    picoquic_init_path_rtt(path_x);
+    if (path_x->pre_reset.is_valid) {
+        path_x->smoothed_rtt = path_x->pre_reset.smoothed_rtt;
+        path_x->rtt_variant = path_x->pre_reset.rtt_variant;
+        path_x->retransmit_timer = path_x->pre_reset.retransmit_timer;
+        path_x->rtt_min = path_x->pre_reset.rtt_min;
+        path_x->rtt_max = path_x->pre_reset.rtt_max;
+        path_x->max_spurious_rtt = path_x->pre_reset.max_spurious_rtt;
+        path_x->max_reorder_delay = path_x->pre_reset.max_reorder_delay;
+        path_x->max_reorder_gap = path_x->pre_reset.max_reorder_gap;
+        path_x->rtt_init_time = path_x->pre_reset.rtt_init_time;
+        path_x->send_mtu = path_x->pre_reset.send_mtu;
+        path_x->send_mtu_max_tried = path_x->pre_reset.send_mtu_max_tried;
+    }
+    /* The CC reads path_x->pre_reset while processing the notification */
+    picoquic_restart_path_counters(cnx, path_x, current_time);
+    picoquic_notify_path_reset(cnx, path_x, current_time, picoquic_congestion_notification_spurious_reset);
+    path_x->pre_reset.is_valid = 0;
+    picoquic_log_app_message(cnx, "Spurious congestion control reset on path %" PRIu64 " after NAT rebinding, from packet %" PRIu64,
+        path_x->unique_path_id, path_x->cc_reset_pn);
+}
+
+/* From one unverified address to another: restart RTT and counters, keep the CC state and the pre-reset snapshots */
+void picoquic_restart_path_after_rebinding(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time)
+{
+    picoquic_init_path_rtt(path_x);
+    picoquic_restart_path_counters(cnx, path_x, current_time);
+    picoquic_log_app_message(cnx, "Restart path %" PRIu64 " counters after second NAT rebinding, from packet %" PRIu64,
+        path_x->unique_path_id, path_x->cc_reset_pn);
+}
+
 
 /* Packets sent before the last CC reset of their path do not count for congestion control or RTT */
 int picoquic_is_packet_after_cc_reset(picoquic_packet_t* packet)
@@ -3727,12 +3799,10 @@ void picoquic_delete_local_cnxid_listed(picoquic_cnx_t* cnx,
     picoquic_local_cnxid_t* previous = NULL;
 
     picoquic_clear_local_cnxid_references(cnx, l_cid);
-    if (l_cid->cnx_id.id_len > 0) {
-        /* Remove the registration in hash tables */
-        if (l_cid->registered_cnx != NULL) {
-            picohash_item* item = &l_cid->hash_item;
-            picohash_delete_item(cnx->quic->table_cnx_by_id, item, 0);
-        }
+    /* A registered key must leave the table before its owner is freed. */
+    if (l_cid->registered_cnx != NULL) {
+        picohash_item* item = &l_cid->hash_item;
+        picohash_delete_item(cnx->quic->table_cnx_by_id, item, 0);
         l_cid->registered_cnx = NULL;
     }
 
@@ -3997,6 +4067,7 @@ picoquic_cnx_t* picoquic_create_cnx_internal(picoquic_quic_t* quic,
             /* Do not require verification for default path */
             cnx->path[0]->first_tuple->p_local_cnxid = cnxid0;
             cnx->path[0]->first_tuple->challenge_verified = 1;
+            cnx->path[0]->first_tuple->is_address_validated = 1;
 
             cnx->datagram_priority = cnx->quic->default_datagram_priority;
             cnx->high_priority_stream_id = UINT64_MAX;

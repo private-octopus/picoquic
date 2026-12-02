@@ -462,7 +462,9 @@ typedef enum {
     bdp_test_option_short,
     bdp_test_option_short_lo,
     bdp_test_option_short_hi,
-    bdp_test_option_bbr1
+    bdp_test_option_bbr1,
+    bdp_test_option_retry,
+    bdp_test_option_loss
 } bdp_test_option_enum;
 
 int bdp_option_test_one(bdp_test_option_enum bdp_test_option)
@@ -547,6 +549,12 @@ int bdp_option_test_one(bdp_test_option_enum bdp_test_option)
                 case bdp_test_option_reno:
                     max_completion_time = 6750000;
                     break;
+                case bdp_test_option_retry:
+                    picoquic_set_cookie_mode(test_ctx->qserver, 1);
+                    break;
+                case bdp_test_option_loss:
+                    max_completion_time = 7200000;
+                    break;
                 default:
                     break;
                 }
@@ -577,7 +585,17 @@ int bdp_option_test_one(bdp_test_option_enum bdp_test_option)
             picoquic_set_transport_parameters(test_ctx->cnx_client, &client_parameters);
             ret = picoquic_set_default_tp(test_ctx->qserver, &server_parameters);
 
-            if (ret == 0) {
+            if (ret == 0 && i == 1 && bdp_test_option == bdp_test_option_loss) {
+                /* Lose the first client datagram, which carries the Initial and the 0-RTT BDP frame */
+                test_ctx->loss_mask_default = 1;
+                if ((ret = picoquic_start_client_cnx(test_ctx->cnx_client)) == 0 &&
+                    (ret = tls_api_connection_loop(test_ctx, &test_ctx->loss_mask_default, buffer_size, &simulated_time)) == 0 &&
+                    (ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_10mb, sizeof(test_scenario_10mb))) == 0 &&
+                    (ret = tls_api_data_sending_loop(test_ctx, &test_ctx->loss_mask_default, &simulated_time, 0)) == 0) {
+                    ret = tls_api_one_scenario_body_verify(test_ctx, &simulated_time, max_completion_time);
+                }
+            }
+            else if (ret == 0) {
                 ret = tls_api_one_scenario_body(test_ctx, &simulated_time, test_scenario_10mb, sizeof(test_scenario_10mb), 0, 0, 0, buffer_size,
                     (i == 0) ? 0 : max_completion_time);
             }
@@ -623,7 +641,9 @@ int bdp_option_test_one(bdp_test_option_enum bdp_test_option)
                         bdp_test_option == bdp_test_option_short_hi ||
                         bdp_test_option == bdp_test_option_short_lo ||
                         bdp_test_option == bdp_test_option_cubic ||
-                        bdp_test_option == bdp_test_option_bbr1) {
+                        bdp_test_option == bdp_test_option_bbr1 ||
+                        bdp_test_option == bdp_test_option_retry ||
+                        bdp_test_option == bdp_test_option_loss) {
                         if (!test_ctx->cnx_server->cwin_notified_from_seed) {
                             DBG_PRINTF("BDP RTT test (bdp test: %d), cnx %d, cwin not seed on server.\n",
                                 bdp_test_option, i);
@@ -729,6 +749,124 @@ int bdp_cubic_test(void)
 int bdp_bbr1_test(void)
 {
     return bdp_option_test_one(bdp_test_option_bbr1);
+}
+
+int bdp_retry_test(void)
+{
+    return bdp_option_test_one(bdp_test_option_retry);
+}
+
+int bdp_zero_rtt_loss_test(void)
+{
+    return bdp_option_test_one(bdp_test_option_loss);
+}
+
+#define BDP_FRAME_TEST_CWIN 100000
+#define BDP_FRAME_TEST_RTT 20000
+
+/* Store a client ticket with BDP values for the SNI and ALPN of the connection. */
+static int bdp_frame_test_store_ticket(picoquic_cnx_t* cnx)
+{
+    int ret = 0;
+    /* Issued at time 0, lifetime 3600 seconds in bytes 15 to 18. */
+    uint8_t ticket[19] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0e, 0x10 };
+    uint8_t ip_addr[4] = { 10, 0, 0, 1 };
+
+    if (picoquic_store_ticket(cnx->quic, cnx->sni, (uint16_t)strlen(cnx->sni), cnx->alpn, (uint16_t)strlen(cnx->alpn),
+        picoquic_supported_versions[cnx->version_index].version, ip_addr, (uint8_t)sizeof(ip_addr),
+        ip_addr, (uint8_t)sizeof(ip_addr), ticket, (uint16_t)sizeof(ticket), NULL) != 0) {
+        ret = -1;
+    }
+    else {
+        cnx->quic->p_first_ticket->tp_0rtt[picoquic_tp_0rtt_cwin_remote] = BDP_FRAME_TEST_CWIN;
+        cnx->quic->p_first_ticket->tp_0rtt[picoquic_tp_0rtt_rtt_remote] = BDP_FRAME_TEST_RTT;
+    }
+    return ret;
+}
+
+/* The client sends its BDP frame in every 0-RTT packet, not just once. */
+int bdp_client_frame_each_test(void)
+{
+    uint64_t simulated_time = 0;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+    int ret = picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time);
+
+    if (ret == 0) {
+        ret = bdp_frame_test_store_ticket(cnx);
+    }
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        uint8_t buffer[256];
+        int more_data = 0;
+        int is_pure_ack = 1;
+        uint8_t* bytes_next = picoquic_format_bdp_frame(cnx, buffer, buffer + sizeof(buffer), cnx->path[0],
+            &more_data, &is_pure_ack);
+
+        if (bytes_next == buffer) {
+            DBG_PRINTF("BDP frame %d has %d bytes", i, (int)(bytes_next - buffer));
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
+/* The client keeps the received BDP values in path 0, whatever path the frame arrived on. */
+int bdp_client_frame_path_test(void)
+{
+    uint64_t simulated_time = 0;
+    int path_index = -1;
+    struct sockaddr_in addr_local = { 0 };
+    struct sockaddr_in addr_peer = { 0 };
+    uint8_t ip_addr[4] = { 10, 0, 0, 1 };
+    uint8_t frame[64];
+    uint8_t* bytes = frame;
+    uint8_t* bytes_max = frame + sizeof(frame);
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+    int ret = picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time);
+
+    addr_local.sin_family = AF_INET;
+    addr_local.sin_port = htons(1234);
+    addr_peer.sin_family = AF_INET;
+    addr_peer.sin_port = htons(4321);
+    if (ret == 0) {
+        cnx->send_receive_bdp_frame = 1;
+        if ((path_index = picoquic_create_path(cnx, simulated_time, (struct sockaddr*)&addr_local,
+            (struct sockaddr*)&addr_peer, 0, 0)) <= 0) {
+            DBG_PRINTF("%s", "Cannot create the second path");
+            ret = -1;
+        }
+    }
+    /* BDP frame body, type already skipped: lifetime, bytes in flight, min RTT, IP address. */
+    if (ret == 0 &&
+        ((bytes = picoquic_frames_varint_encode(bytes, bytes_max, 3600000000ull)) == NULL ||
+        (bytes = picoquic_frames_varint_encode(bytes, bytes_max, BDP_FRAME_TEST_CWIN)) == NULL ||
+        (bytes = picoquic_frames_varint_encode(bytes, bytes_max, BDP_FRAME_TEST_RTT)) == NULL ||
+        (bytes = picoquic_frames_length_data_encode(bytes, bytes_max, sizeof(ip_addr), ip_addr)) == NULL)) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        if (picoquic_decode_bdp_frame(cnx, frame, bytes, simulated_time, NULL, cnx->path[path_index]) == NULL) {
+            DBG_PRINTF("%s", "Cannot decode the BDP frame");
+            ret = -1;
+        }
+        else if (cnx->path[0]->cwin_remote != BDP_FRAME_TEST_CWIN ||
+            cnx->path[0]->rtt_min_remote != BDP_FRAME_TEST_RTT ||
+            cnx->path[path_index]->cwin_remote != 0) {
+            DBG_PRINTF("BDP CWIN in path 0: %" PRIu64 ", in path %d: %" PRIu64,
+                cnx->path[0]->cwin_remote, path_index, cnx->path[path_index]->cwin_remote);
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
 }
 
 /*
@@ -1498,6 +1636,107 @@ int prague_ecn_recovery_test(void)
         }
     }
     picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Alternative Backoff with ECN (ABE, RFC 8511) for Cubic.
+ * Put Cubic in congestion avoidance with a known window, then deliver
+ * either an ECN-CE notification or a series of losses, and check the
+ * multiplicative decrease that was applied for each option string:
+ *   NULL:  classic picoquic, 7/8 for both loss and ECN.
+ *   "R":   RFC 9438, beta = 0.7 for both loss and ECN.
+ *   "A":   ABE, beta_loss = 0.7, beta_ecn = 0.85.
+ *   "E80": ABE, beta_loss = 0.7, beta_ecn = 0.80.
+ * Also check that ABE is not applied during slow start (RFC 8511 section 4). */
+typedef enum {
+    cubic_abe_event_ecn = 0,
+    cubic_abe_event_loss,
+    cubic_abe_event_ecn_slow_start
+} cubic_abe_event_t;
+
+static int cubic_abe_test_one(char const* option_string, cubic_abe_event_t event, double expected_beta)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 10000000;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+        uint64_t cwin_before;
+        double beta;
+
+        picoquic_set_congestion_algorithm_ex(cnx, picoquic_cubic_algorithm, option_string);
+        if (event != cubic_abe_event_ecn_slow_start) {
+            /* Seed the window, which moves Cubic to congestion avoidance
+             * with W_max = cwin, so fast convergence does not kick in. */
+            ack_state.nb_bytes_acknowledged = 100 * path_x->send_mtu;
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_seed_cwin,
+                &ack_state, simulated_time);
+        }
+        cwin_before = path_x->cwin;
+        pkt_ctx->send_sequence = 1000;
+        simulated_time += 1000000;
+
+        if (event == cubic_abe_event_loss) {
+            /* Picoquic's Cubic only backs off after repeated losses */
+            for (uint64_t lost = 1; lost <= 3; lost++) {
+                ack_state.lost_packet_number = lost;
+                cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_repeat,
+                    &ack_state, simulated_time);
+            }
+        }
+        else {
+            ack_state.lost_packet_number = 1;
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_ecn_ec,
+                &ack_state, simulated_time);
+            /* A second CE mark within the same RTT must not reduce the window again. */
+            ack_state.lost_packet_number = 2;
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_ecn_ec,
+                &ack_state, simulated_time);
+        }
+
+        beta = (double)path_x->cwin / (double)cwin_before;
+        if (beta < expected_beta - 0.005 || beta > expected_beta + 0.005) {
+            DBG_PRINTF("Cubic option %s, event %d: cwin %" PRIu64 " -> %" PRIu64 ", beta %f instead of %f",
+                (option_string == NULL) ? "NULL" : option_string, (int)event, cwin_before, path_x->cwin,
+                beta, expected_beta);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+int cubic_abe_test(void)
+{
+    struct {
+        char const* option_string;
+        cubic_abe_event_t event;
+        double expected_beta;
+    } abe_cases[] = {
+        { NULL, cubic_abe_event_ecn, 7.0 / 8.0 },
+        { NULL, cubic_abe_event_loss, 7.0 / 8.0 },
+        { "R", cubic_abe_event_ecn, 0.7 },
+        { "R", cubic_abe_event_loss, 0.7 },
+        { "A", cubic_abe_event_ecn, 0.85 },
+        { "A", cubic_abe_event_loss, 0.7 },
+        { "A", cubic_abe_event_ecn_slow_start, 0.7 },
+        { "E80", cubic_abe_event_ecn, 0.8 },
+        { "E80", cubic_abe_event_loss, 0.7 }
+    };
+    int ret = 0;
+
+    for (size_t i = 0; ret == 0 && i < sizeof(abe_cases) / sizeof(abe_cases[0]); i++) {
+        ret = cubic_abe_test_one(abe_cases[i].option_string, abe_cases[i].event, abe_cases[i].expected_beta);
+    }
 
     return ret;
 }

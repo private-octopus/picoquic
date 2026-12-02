@@ -106,12 +106,82 @@ static void picoquic_check_tuple_challenge_expired(picoquic_path_t* path_x, uint
     }
 }
 
+/* Bytes the server may still send to a never validated peer address, at most 3x received (RFC 9000, section 8.1).
+ * Returns UINT64_MAX if the tuple is not subject to the limit. */
+uint64_t picoquic_tuple_amplification_budget(picoquic_cnx_t* cnx, picoquic_tuple_t* tuple)
+{
+    uint64_t budget = UINT64_MAX;
+
+    if (!cnx->client_mode && !tuple->challenge_verified && !tuple->is_address_validated) {
+        uint64_t limit = 3 * tuple->bytes_received;
+        budget = (limit > tuple->bytes_sent) ? limit - tuple->bytes_sent : 0;
+    }
+    return budget;
+}
+
+/* Budget left for data and padding, keeping room for the challenges still to send */
+uint64_t picoquic_tuple_data_budget(picoquic_cnx_t* cnx, picoquic_tuple_t* tuple)
+{
+    uint64_t budget = picoquic_tuple_amplification_budget(cnx, tuple);
+
+    if (budget != UINT64_MAX && !tuple->challenge_failed && tuple->challenge_repeat_count < PICOQUIC_CHALLENGE_REPEAT_MAX) {
+        uint64_t reserve = PICOQUIC_CHALLENGE_RESERVE * (uint64_t)(PICOQUIC_CHALLENGE_REPEAT_MAX - tuple->challenge_repeat_count);
+        budget = (budget > reserve) ? budget - reserve : 0;
+    }
+    return budget;
+}
+
+/* Clamp the packet size to the budget; the floor at checksum_overhead leaves no room for frames. */
+size_t picoquic_clamp_to_amplification_budget(picoquic_cnx_t* cnx, picoquic_tuple_t* tuple,
+    size_t send_buffer_max, size_t checksum_overhead, int is_data)
+{
+    uint64_t budget = (is_data) ? picoquic_tuple_data_budget(cnx, tuple) : picoquic_tuple_amplification_budget(cnx, tuple);
+
+    if (budget < send_buffer_max) {
+        send_buffer_max = (budget > checksum_overhead) ? (size_t)budget : checksum_overhead;
+    }
+    return send_buffer_max;
+}
+
+/* The peer needs a CID of the path to answer a challenge on it.
+ * Format a new CID frame for the first CID of the path, unless the peer acknowledged one. */
+static uint8_t* picoquic_format_challenge_cid_frame(picoquic_cnx_t* cnx, uint64_t unique_path_id,
+    uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack)
+{
+    picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(cnx, unique_path_id, 0);
+    picoquic_local_cnxid_t* l_cid = (local_cnxid_list == NULL) ? NULL : local_cnxid_list->local_cnxid_first;
+    picoquic_local_cnxid_t* first_cid = NULL;
+    int is_acked = 0;
+
+    while (l_cid != NULL && !is_acked) {
+        /* A CID below the retire threshold cannot go in a frame: RFC 9000 section 19.15 */
+        if (!l_cid->is_retired && l_cid->sequence >= local_cnxid_list->local_cnxid_retire_before) {
+            is_acked = l_cid->is_acked;
+            if (first_cid == NULL) {
+                first_cid = l_cid;
+            }
+        }
+        l_cid = l_cid->next;
+    }
+
+    if (!is_acked && first_cid != NULL) {
+        bytes = picoquic_format_new_connection_id_frame(cnx, local_cnxid_list, bytes, bytes_max, more_data, is_pure_ack, first_cid);
+    }
+
+    return bytes;
+}
+
 uint8_t* picoquic_prepare_tuple_challenge_frames(picoquic_cnx_t* cnx, picoquic_path_t* path_x,
     picoquic_tuple_t* tuple,
     uint8_t* bytes_next, uint8_t* bytes_max,
     int* more_data, int* is_pure_ack, int* is_challenge_padding_needed,
     uint64_t current_time, uint64_t* next_wake_time)
 {
+    /* The server pads only if the path received more than it sent, MTU discovery can follow; never above the tuple budget. */
+    uint64_t budget = picoquic_tuple_amplification_budget(cnx, tuple);
+    int is_padding_allowed = (picoquic_tuple_data_budget(cnx, tuple) >= PICOQUIC_ENFORCED_INITIAL_MTU) &&
+        (cnx->client_mode || (path_x->bytes_sent + PICOQUIC_ENFORCED_INITIAL_MTU) <= path_x->received);
+
     if (tuple->challenge_verified == 0 && tuple->challenge_failed == 0) {
         uint64_t next_challenge_time = picoquic_tuple_challenge_time(path_x, tuple, current_time);
 
@@ -126,30 +196,28 @@ uint8_t* picoquic_prepare_tuple_challenge_frames(picoquic_cnx_t* cnx, picoquic_p
 
             if (tuple->challenge_repeat_count < PICOQUIC_CHALLENGE_REPEAT_MAX) {
                 /* When blocked, repeat the path challenge or wait */
+                if (cnx->client_mode && cnx->is_multipath_enabled && path_x->unique_path_id != 0) {
+                    /* On a new path, the CID goes in the same packet, before the challenge */
+                    bytes_next = picoquic_format_challenge_cid_frame(cnx, path_x->unique_path_id, bytes_next, bytes_max,
+                        more_data, is_pure_ack);
+                    bytes_challenge = bytes_next;
+                }
 
                 bytes_next = picoquic_format_path_challenge_frame(bytes_next, bytes_max, more_data, is_pure_ack,
                     tuple->challenge[tuple->challenge_repeat_count]);
                 if (bytes_next > bytes_challenge) {
+                    if (tuple->challenge_repeat_count == 0) {
+                        /* RFC 9002 section 6.2.2: the initial RTT counts from when challenge 0 is sent */
+                        tuple->challenge_time_first = current_time;
+                    }
                     tuple->challenge_time = current_time;
                     tuple->challenge_repeat_count++;
-                    if (!tuple->is_nat_rebinding) {
-                        if (cnx->client_mode || ((path_x->bytes_sent + PICOQUIC_ENFORCED_INITIAL_MTU) <= path_x->received)) {
-                            *is_challenge_padding_needed = 1;
-                        }
-                        else {
-                            /* Sending a full size packet would defeat the amplification limits, so we take
-                             * advantage of the escape clause in RFC 9000, "An endpoint MUST expand datagrams
-                             * that contain a PATH_CHALLENGE frame to at least the smallest allowed maximum
-                             * datagram size of 1200 bytes, unless the anti-amplification limit for the path
-                             * does not permit sending a datagram of this size."
-                             */
-                            *is_challenge_padding_needed = 0;
-                        }
-                    }
-                    else {
-                        /* never pad the packets sent in response to NAT rebinding. */
-                        *is_challenge_padding_needed = 0;
-                    }
+                    *is_challenge_padding_needed |= is_padding_allowed;
+                }
+                else if (budget != UINT64_MAX) {
+                    /* Blocked by the amplification limit: count the challenge as lost, so the tuple eventually fails. */
+                    tuple->challenge_time = current_time;
+                    tuple->challenge_repeat_count++;
                 }
 
                 /* Reset the next challenge time to match the new challenge count */
@@ -172,7 +240,11 @@ uint8_t* picoquic_prepare_tuple_challenge_frames(picoquic_cnx_t* cnx, picoquic_p
         if ((bytes_next = picoquic_format_path_response_frame(bytes_response, bytes_max,
             more_data, is_pure_ack, tuple->challenge_response)) > bytes_response) {
             tuple->response_required = 0;
-            *is_challenge_padding_needed |= cnx->client_mode || ((path_x->bytes_sent + PICOQUIC_ENFORCED_INITIAL_MTU) <= path_x->received);
+            *is_challenge_padding_needed |= is_padding_allowed;
+        }
+        else if (budget != UINT64_MAX) {
+            /* Blocked by the amplification limit: drop the response, the peer will repeat its challenge. */
+            tuple->response_required = 0;
         }
     }
 
@@ -203,7 +275,8 @@ int picoquic_prepare_path_control_packet(picoquic_cnx_t* cnx, picoquic_path_t* p
     size_t header_length = 0;
     size_t length = 0;
     size_t checksum_overhead = picoquic_get_checksum_length(cnx, picoquic_epoch_1rtt);
-    size_t send_buffer_min_max = (send_buffer_max > path_x->send_mtu) ? path_x->send_mtu : send_buffer_max;
+    size_t send_buffer_min_max = picoquic_clamp_to_amplification_budget(cnx, tuple,
+        (send_buffer_max > path_x->send_mtu) ? path_x->send_mtu : send_buffer_max, checksum_overhead, 0);
     uint8_t* bytes = packet->bytes;
     uint8_t* bytes_max = bytes + send_buffer_min_max - checksum_overhead;
     uint8_t* bytes_next;
@@ -246,13 +319,18 @@ int picoquic_prepare_path_control_packet(picoquic_cnx_t* cnx, picoquic_path_t* p
     }
 
     if (ret == 0 && length > header_length) {
-        /* Ensure that all packets are properly padded before being sent. */
+        /* Ensure that all packets are properly padded before being sent, but only
+        * if the amplification budget allows it.
+         */
+        uint64_t budget = picoquic_tuple_data_budget(cnx, tuple);
 
-        if (is_challenge_padding_needed && length < PICOQUIC_ENFORCED_INITIAL_MTU) {
-            length = picoquic_pad_to_target_length(bytes, length, (uint32_t)(send_buffer_min_max - checksum_overhead));
-        }
-        else {
-            length = picoquic_pad_to_policy(cnx, bytes, length, (uint32_t)(send_buffer_min_max - checksum_overhead));
+        if (budget != UINT64_MAX && PICOQUIC_ENFORCED_INITIAL_MTU < budget + length) {
+            if (is_challenge_padding_needed && length < PICOQUIC_ENFORCED_INITIAL_MTU) {
+                length = picoquic_pad_to_target_length(bytes, length, (uint32_t)(send_buffer_min_max - checksum_overhead));
+            }
+            else {
+                length = picoquic_pad_to_policy(cnx, bytes, length, (uint32_t)(send_buffer_min_max - checksum_overhead));
+            }
         }
     }
     else {
@@ -339,7 +417,10 @@ picoquic_tuple_t* picoquic_check_path_control_needed(picoquic_cnx_t* cnx, picoqu
     picoquic_tuple_t* tuple = path_x->first_tuple;
 
     while (tuple != NULL) {
-        if (tuple->challenge_failed) {
+        if (tuple->p_remote_cnxid == NULL) {
+            /* Nothing can be sent before the peer provides a CID for this path */
+        }
+        else if (tuple->challenge_failed) {
             if (tuple != path_x->first_tuple && current_time > tuple->demotion_time) {
                 cnx->tuple_demotion_needed = 1;
             }
@@ -548,6 +629,26 @@ void picoquic_sort_available_paths(picoquic_cnx_t* cnx, uint64_t current_time, u
     *next_tuple = (*next_path)->first_tuple;
 }
 
+/* A path that waits for a peer CID is abandoned when its wait ends (RFC 10069 sections 3.1 and 3.4).
+ * All paths are checked, whatever the path that is selected for sending. */
+static void picoquic_abandon_expired_waiting_paths(picoquic_cnx_t* cnx, uint64_t current_time, uint64_t* next_wake_time)
+{
+    for (int path_index = 1; path_index < cnx->nb_paths; path_index++) {
+        picoquic_path_t* path_x = cnx->path[path_index];
+
+        if (!path_x->path_is_demoted && path_x->first_tuple->p_remote_cnxid == NULL &&
+            path_x->first_tuple->demotion_time != 0) {
+            if (current_time >= path_x->first_tuple->demotion_time) {
+                (void)picoquic_abandon_path(cnx, path_x->unique_path_id, PICOQUIC_TRANSPORT_NO_CID_AVAILABLE, current_time);
+            }
+            else if (path_x->first_tuple->demotion_time < *next_wake_time) {
+                *next_wake_time = path_x->first_tuple->demotion_time;
+                SET_LAST_WAKE(cnx->quic, PICOQUIC_SENDER);
+            }
+        }
+    }
+}
+
 /*
 * For each path:
 *    - For each tuple:
@@ -570,6 +671,10 @@ void picoquic_select_next_path_tuple(picoquic_cnx_t* cnx, uint64_t current_time,
 
     *next_path = NULL;
     *next_tuple = NULL;
+
+    if (cnx->is_multipath_enabled) {
+        picoquic_abandon_expired_waiting_paths(cnx, current_time, next_wake_time);
+    }
 
     /* First check whether path contol messages are needed */
     for (int path_index = 0; path_index < cnx->nb_paths; path_index++)
@@ -736,9 +841,12 @@ int picoquic_find_incoming_path(picoquic_cnx_t* cnx,
         /* Either this path has not yet been created, or it was already destroyed.
         * The packet decryption was successful, which means that the CID is valid,
         * but on the server side we might have a "probe".
-         * A CID retired by the peer is never used to create a path.
+         * A CID retired by the peer is never used to create a path, nor a path ID abandoned before use.
          */
+        picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(cnx, ph->l_cid->path_id, 0);
+
         if (!ph->l_cid->is_retired &&
+            (local_cnxid_list == NULL || !local_cnxid_list->is_demoted) &&
             cnx->nb_paths < PICOQUIC_NB_PATH_TARGET &&
             (cnx->quic->is_port_blocking_disabled || !picoquic_check_addr_blocked(addr_from)) &&
             picoquic_create_path(cnx, current_time, addr_to, addr_from, if_index_to, ph->l_cid->path_id) > 0) {
@@ -756,7 +864,24 @@ int picoquic_find_incoming_path(picoquic_cnx_t* cnx,
              * destination CID with the matching path ID.
              */
             path_x->first_tuple->p_local_cnxid = picoquic_find_local_cnxid(cnx, path_x->unique_path_id, &ph->dest_cnx_id);
-            picoquic_assign_peer_cnxid_to_tuple(cnx, path_x, path_x->first_tuple);
+            /* Without a peer CID yet, the path waits for one (RFC 10069 section 3.1).
+             * The wait is longer than a path validation with the initial timer, so a repeated CID frame can arrive. */
+            if (picoquic_assign_peer_cnxid_to_tuple(cnx, path_x, path_x->first_tuple) != 0) {
+                uint64_t wait_timer = 0;
+
+                /* The CID can come on any path in use, the new one included.
+                 * The cap stops a peer that delays its ACKs to make the wait longer. */
+                for (int i = 0; i < cnx->nb_paths; i++) {
+                    if (!cnx->path[i]->path_is_demoted && wait_timer < cnx->path[i]->retransmit_timer) {
+                        wait_timer = cnx->path[i]->retransmit_timer;
+                    }
+                }
+                if (wait_timer > PICOQUIC_LARGE_RETRANSMIT_TIMER) {
+                    wait_timer = PICOQUIC_LARGE_RETRANSMIT_TIMER;
+                }
+                path_x->first_tuple->demotion_time = current_time + (wait_timer << PICOQUIC_CHALLENGE_REPEAT_MAX);
+            }
+            tuple = path_x->first_tuple;
         }
         else {
             /* If we cannot create a new path, return an error.
@@ -884,6 +1009,16 @@ int picoquic_find_incoming_path(picoquic_cnx_t* cnx,
     return ret;
 }
 
+/* Is this the tuple that was the default when the last CC snapshot was taken? */
+static int picoquic_is_pre_reset_tuple(picoquic_path_t* path_x, picoquic_tuple_t* tuple)
+{
+    /* Compare IP addresses only: a port-only change keeps the CC, so the snapshot covers all ports */
+    return path_x->pre_reset.is_valid &&
+        picoquic_compare_ip_addr((struct sockaddr*)&path_x->pre_reset.peer_addr, (struct sockaddr*)&tuple->peer_addr) == 0 &&
+        (path_x->pre_reset.local_addr.ss_family == 0 || tuple->local_addr.ss_family == 0 ||
+            picoquic_compare_ip_addr((struct sockaddr*)&path_x->pre_reset.local_addr, (struct sockaddr*)&tuple->local_addr) == 0);
+}
+
 void picoquic_promote_tuple_to_default(
     picoquic_path_t* path_x, picoquic_tuple_t* tuple, picoquic_tuple_t* previous_tuple, uint64_t current_time)
 {
@@ -904,9 +1039,29 @@ void picoquic_promote_tuple_to_default(
             path_x->cnx->remote_parameters.migration_disabled = 0;
             picoquic_log_app_message(path_x->cnx, "Migration to server preferred address successful on path %" PRIu64, path_x->unique_path_id);
         }
-        picoquic_reset_path_mtu(path_x);
-        if (is_new_address) {
-            picoquic_reset_path_congestion(path_x->cnx, path_x, current_time);
+        if (is_new_address && old_first->is_nat_rebinding && tuple->is_address_validated &&
+            picoquic_is_pre_reset_tuple(path_x, tuple)) {
+            /* Back from an unverified NAT rebinding: the previous reset was spurious, restores RTT and MTU */
+            picoquic_spurious_path_congestion(path_x->cnx, path_x, current_time);
+            path_x->is_cc_reset_unverified = 0;
+        }
+        else {
+            if (is_new_address) {
+                if (path_x->is_cc_reset_unverified && !tuple->is_address_validated) {
+                    /* From one unverified address to another: CC was already reset, keep its pre-reset state */
+                    picoquic_restart_path_after_rebinding(path_x->cnx, path_x, current_time);
+                }
+                else {
+                    picoquic_reset_path_congestion(path_x->cnx, path_x, current_time);
+                    path_x->is_cc_reset_unverified = !tuple->is_address_validated;
+                    if (path_x->pre_reset.is_valid) {
+                        picoquic_store_addr(&path_x->pre_reset.peer_addr, (struct sockaddr*)&old_first->peer_addr);
+                        picoquic_store_addr(&path_x->pre_reset.local_addr, (struct sockaddr*)&old_first->local_addr);
+                    }
+                }
+            }
+            /* A port change can also lower the MTU; reset after the CC snapshot of send_mtu */
+            picoquic_reset_path_mtu(path_x);
         }
     }
 }
@@ -919,7 +1074,15 @@ void picoquic_promote_tuple_after_nat(picoquic_path_t* path_x, picoquic_tuple_t*
     while (previous_tuple != NULL) {
         if (previous_tuple->next_tuple == tuple) {
             picoquic_promote_tuple_to_default(path_x, tuple, previous_tuple, current_time);
-            tuple->challenge_verified = 1;
+            if (tuple->is_address_validated) {
+                /* A previously validated address stays verified, so rare spoofed packets cannot throttle the client */
+                tuple->challenge_verified = 1;
+                tuple->challenge_failed = 0;
+                tuple->is_nat_rebinding = 0;
+            }
+            else {
+                tuple->is_nat_rebinding = 1;
+            }
             /* set a challenge on the old tuple to recover from spoofed addresses */
             picoquic_set_tuple_challenge(old_tuple, current_time, path_x->cnx->quic->use_constant_challenges);
             old_tuple->challenge_required = 1;

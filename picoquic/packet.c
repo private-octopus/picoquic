@@ -1585,7 +1585,11 @@ int picoquic_incoming_retry(
         if (ret == 0) {
             token_length = data_length - byte_index;
 
-            if (token_length > 0) {
+            if (token_length > PICOQUIC_NEW_TOKEN_MAX_LENGTH) {
+                ret = PICOQUIC_ERROR_UNEXPECTED_PACKET;
+                picoquic_log_app_message(cnx, "Retry packet rejected: token too long (%zu)", token_length);
+            }
+            else if (token_length > 0) {
                 token = malloc(token_length);
                 if (token == NULL) {
                     ret = PICOQUIC_ERROR_MEMORY;
@@ -1994,14 +1998,17 @@ int picoquic_incoming_1rtt(
                 path_is_not_allocated, ph->l_cid, current_time);
 
             /* manage the promotion of paths */
-            if (tuple != path_x->first_tuple && !cnx->client_mode &&
-                path_x->last_non_path_probing_pn == ph->pn64 &&
-                ret == 0 && tuple != NULL) {
-                /* If the server receives a non probing packet on a different tuple than default,
-                 * that tuple should become the new default. */
-                picoquic_promote_tuple_after_nat(path_x, tuple, current_time);
+            if (tuple != NULL) {
+                tuple->bytes_received += (uint64_t)ph->offset + ph->payload_length +
+                    picoquic_get_checksum_length(cnx, picoquic_epoch_1rtt);
+                if (tuple != path_x->first_tuple && !cnx->client_mode &&
+                    path_x->last_non_path_probing_pn == ph->pn64 &&
+                    ret == 0) {
+                    /* If the server receives a non probing packet on a different tuple than default,
+                     * that tuple should become the new default. */
+                    picoquic_promote_tuple_after_nat(path_x, tuple, current_time);
+                }
             }
-
             if (ret == 0) {
                 /* Compute receive bandwidth */
                 path_x->received += (uint64_t)ph->offset + ph->payload_length +

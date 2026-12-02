@@ -37,12 +37,13 @@ extern "C" {
 #endif
 #define PICOQUIC_MIN_SEGMENT_SIZE 256
 #define PICOQUIC_ENFORCED_INITIAL_MTU 1200
+#define PICOQUIC_CHALLENGE_RESERVE 64 /* amplification budget kept for each challenge repeat */
 #define PICOQUIC_ENFORCED_INITIAL_CID_LENGTH 8
 #define PICOQUIC_PRACTICAL_MAX_MTU 1440
 #define PICOQUIC_MIN_STREAM_DATA_FRAGMENT 512
 #define PICOQUIC_RETRY_SECRET_SIZE 64
 #define PICOQUIC_RETRY_TOKEN_PAD_SIZE 26
-#define PICOQUIC_NEW_TOKEN_MAX_LENGTH 256
+#define PICOQUIC_NEW_TOKEN_MAX_LENGTH 512
 #define PICOQUIC_DEFAULT_0RTT_WINDOW (10*PICOQUIC_ENFORCED_INITIAL_MTU)
 #define PICOQUIC_NB_PATH_TARGET 8
 #define PICOQUIC_NB_TUPLE_TARGET 8
@@ -369,7 +370,6 @@ typedef struct st_picoquic_packet_t {
     unsigned int is_multipath_probe : 1;
     unsigned int is_ack_trap : 1;
     unsigned int delivered_app_limited : 1;
-    unsigned int sent_cwin_limited : 1;
     unsigned int is_preemptive_repeat : 1;
     unsigned int was_preemptively_repeated : 1;
     unsigned int is_queued_to_path : 1;
@@ -1013,18 +1013,22 @@ typedef struct st_picoquic_tuple_t {
     /* Manage the publishing of observed addresses */
     int nb_observed_repeat;
     uint64_t observed_time;
+    /* Manage amplification limit */
+    uint64_t bytes_sent;
+    uint64_t bytes_received;
     /* Challenge used for this path */
     uint64_t challenge_response;
     uint64_t challenge[PICOQUIC_CHALLENGE_REPEAT_MAX];
     uint64_t challenge_time;
     uint64_t demotion_time;
     uint64_t challenge_time_first;
-    uint64_t is_nat_rebinding;
     uint8_t challenge_repeat_count;
     /* Flags */
     unsigned int is_backup;
     unsigned int challenge_required : 1;
     unsigned int challenge_verified : 1;
+    unsigned int is_address_validated : 1; /* stays set after a later re-challenge */
+    unsigned int is_nat_rebinding : 1; /* promoted before validation, may send data within the amplification limit */
     unsigned int challenge_failed : 1;
     unsigned int response_required : 1;
     unsigned int to_preferred_address : 1;
@@ -1050,6 +1054,25 @@ typedef struct st_picoquic_tuple_t {
 * Congestion control and spin bit management are path specific.
 * Packet numbering is global, see packet context.
 */
+/* RTT and MTU before the last CC reset, restored if that reset is found spurious */
+typedef struct st_picoquic_path_pre_reset_t {
+    uint64_t smoothed_rtt;
+    uint64_t rtt_variant;
+    uint64_t retransmit_timer;
+    uint64_t rtt_min;
+    uint64_t rtt_max;
+    uint64_t max_spurious_rtt;
+    uint64_t max_reorder_delay;
+    uint64_t max_reorder_gap;
+    uint64_t rtt_init_time;
+    size_t send_mtu;
+    size_t send_mtu_max_tried;
+    uint64_t cwin;
+    struct sockaddr_storage peer_addr; /* tuple to which the snapshot belongs */
+    struct sockaddr_storage local_addr;
+    int is_valid;
+} picoquic_path_pre_reset_t;
+
 typedef struct st_picoquic_path_t {
     struct sockaddr_storage registered_peer_addr;
     picohash_item net_id_hash_item;
@@ -1085,6 +1108,7 @@ typedef struct st_picoquic_path_t {
     unsigned int path_is_demoted : 1;
     unsigned int path_abandon_received : 1;
     unsigned int path_abandon_sent : 1;
+    unsigned int path_abandon_acked : 1;
     unsigned int current_spin : 1;
     unsigned int last_bw_estimate_path_limited : 1;
     unsigned int path_cid_rotated : 1;
@@ -1181,6 +1205,8 @@ typedef struct st_picoquic_path_t {
     void* congestion_alg_state;
     picoquic_pacing_t pacing;
     uint64_t cc_reset_pn; /* Application packets numbered below this were sent before the last CC reset */
+    picoquic_path_pre_reset_t pre_reset;
+    int is_cc_reset_unverified; /* CC was reset for an address that is not yet validated */
 
     /* MTU safety tracking */
     uint64_t nb_mtu_losses;
@@ -1607,7 +1633,6 @@ typedef struct st_picoquic_ack_frame_data_t {
     uint64_t lost_prior; /* Value of nb_bytes_lost when packet was sent */
     uint64_t inflight_prior; /* Value of bytes_in_flight when packet was sent */
     unsigned int rs_is_path_limited; /* Whether the path was app limited when packet was sent */
-    unsigned int rs_is_cwnd_limited;
     unsigned int is_set; /* At least one packet sent after the last CC reset was acked */
     unsigned int is_new_ack; /* The largest packet acked by the frame was not acked before */
     uint64_t data_acked;
@@ -1665,6 +1690,10 @@ void picoquic_promote_tuple_after_nat(picoquic_path_t* path_x, picoquic_tuple_t*
 int picoquic_prepare_path_control_packet(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple,
     picoquic_packet_t* packet, uint64_t current_time, uint8_t* send_buffer, size_t send_buffer_max, size_t* send_length,
     uint64_t* next_wake_time);
+uint64_t picoquic_tuple_amplification_budget(picoquic_cnx_t* cnx, picoquic_tuple_t* tuple);
+uint64_t picoquic_tuple_data_budget(picoquic_cnx_t* cnx, picoquic_tuple_t* tuple);
+size_t picoquic_clamp_to_amplification_budget(picoquic_cnx_t* cnx, picoquic_tuple_t* tuple,
+    size_t send_buffer_max, size_t checksum_overhead, int is_data);
 uint8_t* picoquic_prepare_path_challenge_frames(picoquic_cnx_t* cnx, picoquic_path_t* path_x,
     uint8_t* bytes_next, uint8_t* bytes_max,
     int* more_data, int* is_pure_ack, int* is_challenge_padding_needed,
@@ -1696,6 +1725,8 @@ int picoquic_share_peer_cnxid_with_tuple(picoquic_path_t* path_x, picoquic_tuple
 void picoquic_reset_path_mtu(picoquic_path_t* path_x);
 void picoquic_init_path_rtt(picoquic_path_t* path_x);
 void picoquic_reset_path_congestion(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time);
+void picoquic_spurious_path_congestion(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time);
+void picoquic_restart_path_after_rebinding(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time);
 int picoquic_is_packet_after_cc_reset(picoquic_packet_t* packet);
 int picoquic_get_path_id_from_unique(picoquic_cnx_t* cnx, uint64_t unique_path_id);
 
@@ -2219,10 +2250,16 @@ uint8_t* picoquic_format_ack_frequency_frame(picoquic_cnx_t* cnx, uint8_t* bytes
 uint8_t* picoquic_format_immediate_ack_frame(uint8_t* bytes, uint8_t* bytes_max, int* more_data);
 uint8_t* picoquic_format_time_stamp_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data, uint64_t current_time);
 uint8_t* picoquic_format_bdp_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, picoquic_path_t* path_x, int* more_data, int * is_pure_ack);
+const uint8_t* picoquic_decode_bdp_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max,
+    uint64_t current_time, struct sockaddr* addr_from, picoquic_path_t* path_x);
 uint8_t* picoquic_format_path_abandon_frame(uint8_t* bytes, uint8_t* bytes_max, int* more_data,
     uint64_t path_id, uint64_t reason);
 int picoquic_queue_path_abandon_frame(picoquic_cnx_t* cnx,
     uint64_t unique_path_id, uint64_t reason);
+int picoquic_path_abandon_frame_needs_repeat(picoquic_cnx_t* cnx, const uint8_t* bytes,
+    const uint8_t* bytes_max, int* no_need_to_repeat);
+int picoquic_process_ack_of_path_abandon_frame(picoquic_cnx_t* cnx, const uint8_t* bytes,
+    size_t bytes_max, size_t* consumed);
 const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max, uint64_t current_time, int is_mp);
 const uint8_t* picoquic_decode_path_abandon_frame(const uint8_t* bytes, const uint8_t* bytes_max,
     picoquic_cnx_t* cnx, uint64_t current_time);
