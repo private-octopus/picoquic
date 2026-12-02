@@ -722,8 +722,12 @@ int qlog_cc_update_test(void)
     static uint8_t h3[] = { 'h', '3' };
     static uint8_t hq[] = { 'h', 'q' };
     picoquic_iovec_t alpn_list[2] = { { h3, sizeof(h3) }, { hq, sizeof(hq) } };
+    /* A retry token of 8 bytes, then the integrity tag of 16 bytes */
+    static const uint8_t retry_bytes[24] = { 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8 };
+    picoquic_packet_header ph;
 
     memset(&saddr, 0, sizeof(saddr));
+    memset(&ph, 0, sizeof(ph));
     saddr.sin_family = AF_INET;
 
     quic = picoquic_create(8, NULL, NULL, NULL, NULL, NULL,
@@ -757,6 +761,10 @@ int qlog_cc_update_test(void)
         picoquic_log_transport_extension(cnx, 1, sizeof(qlog_tp_extension_input), qlog_tp_extension_input);
         picoquic_log_transport_extension(cnx, 0, sizeof(qlog_tp_extension_input) - 1, qlog_tp_extension_input);
         picoquic_log_app_message(cnx, "%s", "a\"b\\c\n");
+        ph.ptype = picoquic_packet_retry;
+        ph.dest_cnx_id = initial_cid;
+        ph.vn = PICOQUIC_V1_VERSION;
+        picoquic_log_packet(cnx, path_x, 1, simulated_time, &ph, retry_bytes, sizeof(retry_bytes));
         path_x->smoothed_rtt = 20000;
         path_x->rtt_sample = 20000;
         path_x->rtt_min = 20000;

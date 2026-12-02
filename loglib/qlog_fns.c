@@ -565,29 +565,34 @@ void qlog_fns_packet_start(qlog_fns_context_t* ctx,
     }
 
     ctx->packet_type = ph->ptype;
+    ctx->packet_length = byte_length;
 
-    qlog_fns_text_uint(f, " }, \"raw\": {\"length\": ", byte_length);
-    if (ph->ptype != picoquic_packet_1rtt_protected &&
-        ph->ptype != picoquic_packet_version_negotiation &&
-        ph->ptype != picoquic_packet_retry &&
-        ph->ptype != picoquic_packet_error) {
-        qlog_fns_text_uint(f, ", \"payload_length\": ", (uint64_t)ph->payload_length);
-    }
-    (void)fputc('}', f);
+    /* The token of a retry packet goes in the header, so qlog_fns_packet_end() closes that header */
+    if (ph->ptype != picoquic_packet_retry) {
+        qlog_fns_text_uint(f, " }, \"raw\": {\"length\": ", byte_length);
+        if (ph->ptype != picoquic_packet_1rtt_protected &&
+            ph->ptype != picoquic_packet_version_negotiation &&
+            ph->ptype != picoquic_packet_error) {
+            qlog_fns_text_uint(f, ", \"payload_length\": ", (uint64_t)ph->payload_length);
+        }
+        (void)fputc('}', f);
 
-    if (ctx->packet_type != picoquic_packet_version_negotiation &&
-        ctx->packet_type != picoquic_packet_retry) {
-        fprintf(f, ", \"frames\": [");
+        if (ph->ptype != picoquic_packet_version_negotiation) {
+            fprintf(f, ", \"frames\": [");
+        }
     }
 }
 
-/* Close the frame list, if the packet has one, and the packet event. */
+/* Close the header of a retry packet, or the frame list if the packet has one, then close the packet event. */
 void qlog_fns_packet_end(qlog_fns_context_t* ctx)
 {
     FILE* f = ctx->f_txtlog;
 
-    if (ctx->packet_type != picoquic_packet_version_negotiation &&
-        ctx->packet_type != picoquic_packet_retry) {
+    if (ctx->packet_type == picoquic_packet_retry) {
+        qlog_fns_text_uint(f, " }, \"raw\": {\"length\": ", ctx->packet_length);
+        (void)fputc('}', f);
+    }
+    else if (ctx->packet_type != picoquic_packet_version_negotiation) {
         fputc(']', f);
     }
     qlog_fns_event_end(f);
@@ -610,15 +615,17 @@ void qlog_fns_proposed_versions(FILE* f, const uint8_t* bytes, const uint8_t* by
     fprintf(f, "]");
 }
 
-/* Write the token of a retry packet. The integrity tag follows the token. */
+/* Write the token of a retry packet in its header.
+ * The packet ends with a 16-byte integrity tag, which is not part of the token. */
 void qlog_fns_retry_token(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max)
 {
     size_t tag_length = 16;
     size_t length = (bytes < bytes_max) ? (size_t)(bytes_max - bytes) : 0;
 
     if (length > tag_length) {
-        fprintf(f, ",\n    \"retry_token\": ");
+        fprintf(f, ", \"token\": {\"raw\": {\"data\": ");
         (void)qlog_frame_hex_string(f, bytes, bytes_max, length - tag_length);
+        fprintf(f, "}}");
     }
 }
 
