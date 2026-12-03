@@ -65,6 +65,7 @@ extern "C" {
         int packet_count;
         int frame_count;
         picoquic_packet_type_enum packet_type;
+        uint64_t packet_length; /*!< Length of the current packet. qlog_fns_packet_end() writes it for a retry packet. */
         uint8_t ack_delay_exponent_local;  /*!< From the local transport parameters, default 3. */
         uint8_t ack_delay_exponent_remote; /*!< From the remote transport parameters, default 3. */
         uint8_t ack_delay_exponent;        /*!< Exponent of the ACK frames in the current packet. */
@@ -89,12 +90,12 @@ extern "C" {
     void qlog_fns_pdu(picoquic_cnx_t* cnx, void* log_ctx, int receiving, uint64_t current_time,
         const struct sockaddr* addr_peer, const struct sockaddr* addr_local, size_t packet_length,
         uint64_t unique_path_id, unsigned char ecn);
-    /* Write the start of a packet event. qlog_fns_packet_end() closes the event. */
+    /* Write the start of a packet event. qlog_fns_packet_end() closes the event, and the header of a retry packet. */
     void qlog_fns_packet_start(qlog_fns_context_t* ctx,
         picoquic_path_t* path_x, uint64_t unique_path_id, int receiving, uint64_t current_time,
         const struct st_picoquic_packet_header_t* ph, uint64_t byte_length);
     void qlog_fns_packet_end(qlog_fns_context_t* ctx);
-    /* Write the content of a version negotiation packet or of a retry packet. */
+    /* Write the content of a version negotiation packet, or the token in the header of a retry packet. */
     void qlog_fns_proposed_versions(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max);
     void qlog_fns_retry_token(FILE* f, const uint8_t* bytes, const uint8_t* bytes_max);
     /* Write the congestion control events of a path: the values of cc that
