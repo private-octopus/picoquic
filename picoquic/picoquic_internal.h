@@ -119,6 +119,7 @@ extern "C" {
 #define PICOQUIC_CC_ALGO_NUMBER_BBR 5
 #define PICOQUIC_CC_ALGO_NUMBER_PRAGUE 6
 #define PICOQUIC_CC_ALGO_NUMBER_BBR1 7
+#define PICOQUIC_CC_ALGO_NUMBER_BBR1L 9 /* 8 is C4, defined in c4.c */
 
 #define PICOQUIC_MAX_ACK_RANGE_REPEAT 4
 #define PICOQUIC_MIN_ACK_RANGE_REPEAT 2
@@ -1803,6 +1804,7 @@ void picoquic_update_pacing_after_send(picoquic_path_t* path_x, size_t length, u
 int picoquic_is_sending_authorized_by_pacing(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time, uint64_t* next_time);
 /* Reset pacing data if congestion algorithm computes it directly */
 void picoquic_update_pacing_rate(picoquic_path_t* path_x, double pacing_rate, uint64_t quantum);
+void picoquic_mark_path_app_limited(picoquic_path_t* path_x);
 /* Manage path quality updates */
 void picoquic_refresh_path_quality_thresholds(picoquic_path_t* path_x);
 int picoquic_issue_path_quality_update(picoquic_cnx_t* cnx, picoquic_path_t* path_x);

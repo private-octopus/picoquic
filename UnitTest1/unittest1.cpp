@@ -3603,6 +3603,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(bbr1_rto_recovery)
+        {
+            int ret = bbr1_rto_recovery_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(bbr1)
         {
             int ret = bbr1_test();
@@ -3935,6 +3942,12 @@ namespace UnitTest1
 
         TEST_METHOD(app_limited_bbr1) {
             int ret = app_limited_bbr1_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(app_limited_bbr1_post_idle) {
+            int ret = app_limited_bbr1_post_idle_test();
 
             Assert::AreEqual(ret, 0);
         }
