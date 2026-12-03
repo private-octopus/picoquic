@@ -2272,6 +2272,62 @@ static int cc_persistent_congestion_small_window_test_one(picoquic_congestion_al
     return ret;
 }
 
+/* Issue 2233: a timer-detected loss halves the fastcc window, as in Reno and Cubic.
+ * It does not collapse to the minimum, and the freeze ends in eval, not initial. */
+int fastcc_timeout_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    uint64_t current_time = 1000000;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t cwin_before = 4 * PICOQUIC_CWIN_INITIAL;
+        uint64_t cc_state = 0;
+        uint64_t cc_param = 0;
+
+        picoquic_set_congestion_algorithm(cnx, picoquic_fastcc_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence = 100;
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_min = 20000;
+        path_x->cwin = cwin_before;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_timeout, 12, 1200, current_time);
+        if (path_x->cwin != cwin_before / 2) {
+            DBG_PRINTF("Timeout: cwin %" PRIu64 ", expected %" PRIu64, path_x->cwin, cwin_before / 2);
+            ret = -1;
+        }
+        /* The freeze ends once the packets sent before the loss are acked */
+        cnx->pkt_ctx[picoquic_packet_context_application].highest_acknowledged = 100;
+        current_time += 100000;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, 0, 1200, current_time);
+        picoquic_fastcc_algorithm->alg_observe(path_x, &cc_state, &cc_param);
+        if (ret == 0 && cc_state != 1) {
+            DBG_PRINTF("Timeout: state %" PRIu64 " after the freeze, expected eval", cc_state);
+            ret = -1;
+        }
+        /* Persistent congestion during the freeze of a timer loss still collapses cwin */
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence = 200;
+        path_x->cwin = cwin_before;
+        current_time += 100000;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_timeout, 150, 1200, current_time);
+        current_time += 1000;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_persistent_congestion, 151, 1200, current_time);
+        if (ret == 0 && path_x->cwin != PICOQUIC_CWIN_MINIMUM) {
+            DBG_PRINTF("Persistent congestion in freeze: cwin %" PRIu64 ", expected %" PRIu64, path_x->cwin, (uint64_t)PICOQUIC_CWIN_MINIMUM);
+            ret = -1;
+        }
+    }
+
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
 /* Draft BBR1 RTO response: minimum cwnd on persistent congestion, prior cwnd restored
  * when a packet sent after the RTO is acked. */
 int bbr1_rto_recovery_test(void)
