@@ -172,6 +172,10 @@ typedef struct st_picoquic_prague_state_t {
     uint64_t l4s_packet_ect1;
     uint64_t l4s_packet_ce;
     int is_reduced_this_era;
+    /* State before the last reset, restored if the reset is spurious */
+    picoquic_prague_alg_state_t pre_reset_alg_state;
+    uint64_t pre_reset_ssthresh;
+    uint64_t pre_reset_alpha;
 
     picoquic_min_max_rtt_t rtt_filter;
 } picoquic_prague_state_t;
@@ -234,6 +238,9 @@ static void picoquic_prague_reset_l3s(picoquic_cnx_t* cnx, picoquic_prague_state
 
 static void picoquic_prague_reset(picoquic_cnx_t * cnx, picoquic_prague_state_t* pr_state, picoquic_path_t* path_x)
 {
+    pr_state->pre_reset_alg_state = pr_state->alg_state;
+    pr_state->pre_reset_ssthresh = pr_state->ssthresh;
+    pr_state->pre_reset_alpha = pr_state->alpha;
     picoquic_prague_init_reno(pr_state, path_x);
     picoquic_prague_reset_l3s(cnx, pr_state, path_x);
 }
@@ -250,6 +257,27 @@ static void picoquic_prague_initialize_era(
     pr_state->l4s_epoch_ce = pkt_ctx->ecn_ce_total_remote;
     pr_state->recovery_stamp = current_time;
     pr_state->recovery_sequence = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
+}
+
+/* Back to the address used before a spurious reset: restore cwin, ssthresh, state and alpha.
+ * The L4S epoch restarts from the current ECN counts, and losses of packets sent before the restore are ignored. */
+static void picoquic_prague_reset_spurious(picoquic_cnx_t* cnx, picoquic_prague_state_t* pr_state, picoquic_path_t* path_x,
+    uint64_t current_time)
+{
+    picoquic_prague_alg_state_t pre_reset_alg_state = pr_state->pre_reset_alg_state;
+    uint64_t pre_reset_ssthresh = pr_state->pre_reset_ssthresh;
+    uint64_t pre_reset_alpha = pr_state->pre_reset_alpha;
+
+    picoquic_prague_reset(cnx, pr_state, path_x);
+    memset(&pr_state->rtt_filter, 0, sizeof(picoquic_min_max_rtt_t));
+    if (path_x->pre_reset.is_valid && path_x->pre_reset.cwin > 0) {
+        path_x->cwin = path_x->pre_reset.cwin;
+        pr_state->alg_state = pre_reset_alg_state;
+        pr_state->ssthresh = pre_reset_ssthresh;
+        pr_state->alpha = pre_reset_alpha;
+        picoquic_prague_initialize_era(cnx, path_x, pr_state, current_time);
+    }
+    path_x->is_ssthresh_initialized = (pr_state->ssthresh != UINT64_MAX);
 }
 
 /* Prague reduces the congestion window at most once per
@@ -497,6 +525,9 @@ void picoquic_prague_notify(
             break;
         case picoquic_congestion_notification_reset:
             picoquic_prague_reset(cnx, pr_state, path_x);
+            break;
+        case picoquic_congestion_notification_spurious_reset:
+            picoquic_prague_reset_spurious(cnx, pr_state, path_x, current_time);
             break;
         default:
             /* ignore */
