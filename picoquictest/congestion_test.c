@@ -2306,6 +2306,17 @@ int fastcc_timeout_test(void)
             DBG_PRINTF("Timeout: state %" PRIu64 " after the freeze, expected eval", cc_state);
             ret = -1;
         }
+        /* Persistent congestion during the freeze of a timer loss still collapses cwin */
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence = 200;
+        path_x->cwin = cwin_before;
+        current_time += 100000;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_timeout, 150, 1200, current_time);
+        current_time += 1000;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_persistent_congestion, 151, 1200, current_time);
+        if (ret == 0 && path_x->cwin != PICOQUIC_CWIN_MINIMUM) {
+            DBG_PRINTF("Persistent congestion in freeze: cwin %" PRIu64 ", expected %" PRIu64, path_x->cwin, (uint64_t)PICOQUIC_CWIN_MINIMUM);
+            ret = -1;
+        }
     }
 
     picoquic_test_delete_minimal_cnx(&quic, &cnx);

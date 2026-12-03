@@ -176,7 +176,7 @@ static void fastcc_notify_congestion(
     int is_timeout)
 {
     if (fastcc_state->alg_state == picoquic_fastcc_freeze &&
-        (!is_timeout || !fastcc_state->last_freeze_was_timeout) &&
+        !is_timeout &&
 #if 0
         /* last_freeze_was_not_delay is never actually read: is_delay is only ever 1 from the
          * nb_cc_events threshold call site, which requires alg_state != freeze to be called at
