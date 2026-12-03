@@ -124,8 +124,15 @@ uint64_t picoquic_tuple_data_budget(picoquic_cnx_t* cnx, picoquic_tuple_t* tuple
 {
     uint64_t budget = picoquic_tuple_amplification_budget(cnx, tuple);
 
-    if (budget != UINT64_MAX && !tuple->challenge_failed && tuple->challenge_repeat_count < PICOQUIC_CHALLENGE_REPEAT_MAX) {
-        uint64_t reserve = PICOQUIC_CHALLENGE_RESERVE * (uint64_t)(PICOQUIC_CHALLENGE_REPEAT_MAX - tuple->challenge_repeat_count);
+    if (budget != UINT64_MAX) {
+        uint64_t reserve = 0;
+        if (!tuple->challenge_failed && tuple->challenge_repeat_count < PICOQUIC_CHALLENGE_REPEAT_MAX) {
+            reserve = PICOQUIC_CHALLENGE_RESERVE * (uint64_t)(PICOQUIC_CHALLENGE_REPEAT_MAX - tuple->challenge_repeat_count);
+        }
+        if (tuple->challenge_required && !tuple->is_server_rearmed) {
+            /* Keep room for the server re-arm, see picoquic_server_rearm_failed_tuple */
+            reserve += PICOQUIC_CHALLENGE_RESERVE * PICOQUIC_CHALLENGE_REPEAT_MAX;
+        }
         budget = (budget > reserve) ? budget - reserve : 0;
     }
     return budget;
@@ -363,7 +370,11 @@ uint64_t  picoquic_tuple_challenge_time(picoquic_path_t* path_x, picoquic_tuple_
      * use the value to compute an estimate of the RTT */
     uint64_t next_challenge_time = tuple->challenge_time;
 
-    if (tuple->challenge_repeat_count == 0) {
+    if (tuple->is_server_rearmed) {
+        /* Continue the backoff of the failed round, to outlast longer outages */
+        next_challenge_time += path_x->retransmit_timer << (tuple->challenge_repeat_count + PICOQUIC_CHALLENGE_REPEAT_MAX);
+    }
+    else if (tuple->challenge_repeat_count == 0) {
         next_challenge_time = current_time;
     }
     else {
@@ -417,6 +428,7 @@ picoquic_tuple_t* picoquic_check_path_control_needed(picoquic_cnx_t* cnx, picoqu
     picoquic_tuple_t* tuple = path_x->first_tuple;
 
     while (tuple != NULL) {
+        picoquic_server_rearm_failed_tuple(cnx, path_x, tuple, current_time);
         if (tuple->p_remote_cnxid == NULL) {
             /* Nothing can be sent before the peer provides a CID for this path */
         }
@@ -1066,14 +1078,24 @@ void picoquic_promote_tuple_to_default(
     }
 }
 
-/* A non probing packet arrived on the failed, never verified default tuple: the peer is there, restart the challenges. */
+/* A non probing packet arrived on the failed or server re-armed, never verified default tuple: the peer is there, restart the challenges. */
 void picoquic_rearm_failed_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time)
 {
-    if (tuple == path_x->first_tuple && tuple->challenge_failed && !tuple->challenge_verified &&
+    if (tuple == path_x->first_tuple && (tuple->challenge_failed || tuple->is_server_rearmed) && !tuple->challenge_verified &&
         !path_x->path_is_demoted && !path_x->path_abandon_sent) {
         picoquic_set_tuple_challenge(tuple, current_time, cnx->quic->use_constant_challenges);
         tuple->challenge_required = 1;
         tuple->challenge_failed = 0;
+        tuple->is_server_rearmed = 0;
+    }
+}
+
+/* A receive-only client sends nothing to trigger the re-arm: the server challenges once more, from the reserved budget. */
+void picoquic_server_rearm_failed_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time)
+{
+    if (!cnx->client_mode && tuple->challenge_failed && !tuple->is_server_rearmed && cnx->nb_paths == 1) {
+        picoquic_rearm_failed_tuple(cnx, path_x, tuple, current_time);
+        tuple->is_server_rearmed = !tuple->challenge_failed;
     }
 }
 

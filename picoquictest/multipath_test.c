@@ -545,7 +545,8 @@ static int migration_amplification_test_one(int is_client_silent, int is_client_
             /* The server connection was deleted after its timeout */
             test_ctx->cnx_server = NULL;
         }
-        else if (victim_tuple->challenge_failed) {
+        else if (victim_tuple->challenge_failed || victim_tuple->is_server_rearmed) {
+            /* The server re-arm only follows a failure */
             is_victim_failed = 1;
         }
         nb_rounds++;
@@ -612,7 +613,7 @@ int migration_spoof_return_test(void)
 
 /* NAT rebinding during a download, then an outage that loses the first PATH_RESPONSE.
  * Data sent under the amplification limit must leave room for the challenge repeats. */
-static int migration_rebinding_outage_test_one(uint64_t outage_delay, uint64_t outage_duration, uint8_t cid_id)
+static int migration_rebinding_outage_test_one(uint64_t rebind_after, uint64_t outage_delay, uint64_t outage_duration, uint8_t cid_id)
 {
     uint64_t simulated_time = 0;
     uint64_t loss_mask = 0;
@@ -635,7 +636,7 @@ static int migration_rebinding_outage_test_one(uint64_t outage_delay, uint64_t o
         ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_amplification, sizeof(test_scenario_amplification));
     }
     while (ret == 0 && nb_rounds < 100000 && test_ctx->cnx_server != NULL &&
-        test_ctx->cnx_server->path[0]->bytes_sent < 100000) {
+        test_ctx->cnx_server->path[0]->bytes_sent < rebind_after) {
         int was_active = 0;
         ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
         nb_rounds++;
@@ -682,10 +683,17 @@ int migration_rebinding_outage_test(void)
 
     for (size_t i = 0; ret == 0 && i < sizeof(delays) / sizeof(delays[0]); i++) {
         for (size_t j = 0; ret == 0 && j < nb_durations; j++) {
-            ret = migration_rebinding_outage_test_one(delays[i], durations[j], (uint8_t)(i * nb_durations + j));
+            ret = migration_rebinding_outage_test_one(100000, delays[i], durations[j], (uint8_t)(i * nb_durations + j));
             if (ret != 0) {
                 DBG_PRINTF("Outage of %" PRIu64 " us after %" PRIu64 " us fails", durations[j], delays[i]);
             }
+        }
+    }
+    /* Late in the download the client only receives: the server must challenge the failed tuple again */
+    if (ret == 0) {
+        ret = migration_rebinding_outage_test_one(500000, 20000, 5000000, 0x20);
+        if (ret != 0) {
+            DBG_PRINTF("%s", "Outage of 5 s after rebinding at 500 KB fails");
         }
     }
     return ret;
