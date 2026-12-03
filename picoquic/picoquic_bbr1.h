@@ -25,5 +25,6 @@
 #include "picoquic.h"
 
 extern picoquic_congestion_algorithm_t* picoquic_bbr1_algorithm;
+extern picoquic_congestion_algorithm_t* picoquic_bbr1L_algorithm;
 
 #endif
