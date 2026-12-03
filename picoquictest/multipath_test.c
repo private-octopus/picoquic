@@ -31,6 +31,7 @@
 #include "picoquic_fastcc.h"
 #include "picoquic_bbr1.h"
 #include "picoquic_c4.h"
+#include "picoquic_prague.h"
 #include "picoquic_qlog.h"
 #include "picoquic_unified_log.h"
 
@@ -950,6 +951,16 @@ int spurious_startup_c4_test(void)
     return spurious_reset_test_one(c4_algorithm, 0, 1, 1);
 }
 
+int spurious_reset_prague_test(void)
+{
+    return spurious_reset_test_one(picoquic_prague_algorithm, 0, 0, 1);
+}
+
+int spurious_startup_prague_test(void)
+{
+    return spurious_reset_test_one(picoquic_prague_algorithm, 0, 1, 1);
+}
+
 int spurious_reset_chained_test(void)
 {
     return spurious_reset_test_one(picoquic_newreno_algorithm, 0, 0, 2);
@@ -973,6 +984,11 @@ int spurious_reset_genuine_bbr_test(void)
 int spurious_reset_genuine_c4_test(void)
 {
     return spurious_reset_test_one(c4_algorithm, 1, 0, 0);
+}
+
+int spurious_reset_genuine_prague_test(void)
+{
+    return spurious_reset_test_one(picoquic_prague_algorithm, 1, 0, 0);
 }
 
 /* Deliver to the server a new non probing client packet, as if sent from addr_from. */

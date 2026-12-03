@@ -4409,6 +4409,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(spurious_reset_prague) {
+            int ret = spurious_reset_prague_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(spurious_reset_chained) {
             int ret = spurious_reset_chained_test();
 
@@ -4435,6 +4441,12 @@ namespace UnitTest1
 
         TEST_METHOD(spurious_reset_genuine_c4) {
             int ret = spurious_reset_genuine_c4_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(spurious_reset_genuine_prague) {
+            int ret = spurious_reset_genuine_prague_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -4501,6 +4513,12 @@ namespace UnitTest1
 
         TEST_METHOD(spurious_startup_c4) {
             int ret = spurious_startup_c4_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(spurious_startup_prague) {
+            int ret = spurious_startup_prague_test();
 
             Assert::AreEqual(ret, 0);
         }
