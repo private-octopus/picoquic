@@ -624,6 +624,7 @@ static const picoquic_test_def_t test_table[] = {
     { "cc_lost_feedback_ack_only", cc_lost_feedback_ack_only_test },
     { "cc_reset_gate", cc_reset_gate_test },
     { "cc_persistent_congestion", cc_persistent_congestion_test },
+    { "fastcc_timeout", fastcc_timeout_test },
     { "bbr1", bbr1_test },
     { "bbr1_long", bbr1_long_test },
     { "l4s_reno", l4s_reno_test },
