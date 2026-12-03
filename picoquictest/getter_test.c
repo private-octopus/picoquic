@@ -282,12 +282,12 @@ int getter_test(void)
     picoquic_register_all_congestion_control_algorithms();
     if (ret == 0) {
         char const* alg_name[] = {
-            "reno", "cubic", "dcubic", "fast", "bbr", "prague", "bbr1", "wuovipfwds", NULL
+            "reno", "cubic", "dcubic", "fast", "bbr", "prague", "bbr1", "bbr1L", "wuovipfwds", NULL
         };
         picoquic_congestion_algorithm_t const* alg[] = {
             picoquic_newreno_algorithm, picoquic_cubic_algorithm, picoquic_dcubic_algorithm,
             picoquic_fastcc_algorithm, picoquic_bbr_algorithm, picoquic_prague_algorithm,
-            picoquic_bbr1_algorithm, NULL, NULL
+            picoquic_bbr1_algorithm, picoquic_bbr1L_algorithm, NULL, NULL
         };
         size_t nb_alg = sizeof(alg_name) / sizeof(char const*);
 

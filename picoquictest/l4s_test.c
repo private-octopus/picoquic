@@ -208,7 +208,8 @@ int l4s_bbr_test(void)
 
 int l4s_bbr1_test(void)
 {
-    picoquic_congestion_algorithm_t* ccalgo = picoquic_bbr1_algorithm;
+    /* Draft BBR1 ignores ECN, test the variant that reacts to it */
+    picoquic_congestion_algorithm_t* ccalgo = picoquic_bbr1L_algorithm;
 
     int ret = l4s_congestion_test(ccalgo, 1, 3600000, 150, 3000, 0, NULL, NULL);
 

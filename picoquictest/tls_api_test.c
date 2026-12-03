@@ -13602,7 +13602,7 @@ int red_bbr_test(void)
  */
 
 
-static int multi_segment_test_one(picoquic_congestion_algorithm_t* cc_algo, uint64_t target_time, size_t send_buffer_size)
+static int multi_segment_test_one(picoquic_congestion_algorithm_t* cc_algo, char const* cc_option, uint64_t target_time, size_t send_buffer_size)
 {
     uint64_t simulated_time = 0;
     uint64_t loss_mask = 0;
@@ -13625,7 +13625,7 @@ static int multi_segment_test_one(picoquic_congestion_algorithm_t* cc_algo, uint
         test_ctx->s_to_c_link->microsec_latency = latency_target;
         test_ctx->s_to_c_link->picosec_per_byte = picosec_per_byte;
         /* Set the CC algorithm to selected value */
-        picoquic_set_default_congestion_algorithm(test_ctx->qserver, cc_algo);
+        picoquic_set_default_congestion_algorithm_ex(test_ctx->qserver, cc_algo, cc_option);
         picoquic_set_qlog(test_ctx->qserver, ".");
         test_ctx->qserver->use_long_log = 1;
     }
@@ -13675,10 +13675,12 @@ int multi_segment_test(void)
         1280000,
         1050000
     };
+    /* bbr1 uses the Hystart startup at this 70 ms RTT */
+    char const* algo_option[6] = { NULL, NULL, NULL, NULL, NULL, "H" };
     int ret = 0;
 
     for (int i = 0; i < 6 && ret == 0; i++) {
-        ret = multi_segment_test_one(algo_list[i], algo_time[i], 65536);
+        ret = multi_segment_test_one(algo_list[i], algo_option[i], algo_time[i], 65536);
         if (ret != 0) {
             DBG_PRINTF("Multi segment test fails for CC=%s", algo_list[i]->congestion_algorithm_id);
         }

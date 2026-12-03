@@ -479,6 +479,7 @@ int bdp_option_test_one(bdp_test_option_enum bdp_test_option)
     uint64_t buffer_size = 2 * latency;
     picoquic_connection_id_t initial_cid = { {0xbd, 0x80, 0, 0, 0, 0, 0, 0}, 8 };
     picoquic_congestion_algorithm_t* ccalgo = picoquic_bbr_algorithm;
+    char const* cc_option = NULL;
     picoquic_tp_t server_parameters;
     picoquic_tp_t client_parameters;
 
@@ -568,9 +569,11 @@ int bdp_option_test_one(bdp_test_option_enum bdp_test_option)
             }
             else if (bdp_test_option == bdp_test_option_bbr1) {
                 ccalgo = picoquic_bbr1_algorithm;
+                /* The BDP seed of BBR1 applies to the Hystart startup */
+                cc_option = "H";
             }
-            picoquic_set_default_congestion_algorithm(test_ctx->qserver, ccalgo);
-            picoquic_set_congestion_algorithm(test_ctx->cnx_client, ccalgo);
+            picoquic_set_default_congestion_algorithm_ex(test_ctx->qserver, ccalgo, cc_option);
+            picoquic_set_congestion_algorithm_ex(test_ctx->cnx_client, ccalgo, cc_option);
             picoquic_set_default_bdp_frame_option(test_ctx->qclient, 1);
             picoquic_set_default_bdp_frame_option(test_ctx->qserver, 1);
             test_ctx->qserver->use_long_log = 1;
@@ -1104,7 +1107,7 @@ int picoquic_check_bytes_in_flight(char const * qlog_file, uint64_t* max_bytes_i
 }
 
 int cwin_max_test_one(
-    picoquic_congestion_algorithm_t* ccalgo, uint64_t cwin_limit, uint64_t max_completion_time)
+    picoquic_congestion_algorithm_t* ccalgo, char const* cc_option, uint64_t cwin_limit, uint64_t max_completion_time)
 {
     uint64_t simulated_time = 0;
     uint64_t latency = 300000;
@@ -1127,8 +1130,8 @@ int cwin_max_test_one(
     }
 
     if (ret == 0) {
-        picoquic_set_default_congestion_algorithm(test_ctx->qserver, ccalgo);
-        picoquic_set_congestion_algorithm(test_ctx->cnx_client, ccalgo);
+        picoquic_set_default_congestion_algorithm_ex(test_ctx->qserver, ccalgo, cc_option);
+        picoquic_set_congestion_algorithm_ex(test_ctx->cnx_client, ccalgo, cc_option);
         picoquic_set_cwin_max(test_ctx->qserver, 0x10000);
         picoquic_set_qlog(test_ctx->qserver, ".");
         test_ctx->qserver->use_long_log = 1;
@@ -1186,10 +1189,12 @@ int cwin_max_test(void)
         12100000,
         11000000
     };
+    /* bbr1 uses the Hystart startup at this 600 ms RTT */
+    char const* cc_options[] = { NULL, NULL, NULL, NULL, NULL, "H" };
     int ret = 0;
 
     for (size_t i = 0; i < sizeof(ccalgos) / sizeof(picoquic_congestion_algorithm_t*); i++) {
-        ret = cwin_max_test_one(ccalgos[i], 68000, max_completion_times[i]);
+        ret = cwin_max_test_one(ccalgos[i], cc_options[i], 68000, max_completion_times[i]);
         if (ret != 0) {
             DBG_PRINTF("CWIN Max test fails for <%s>", ccalgos[i]->congestion_algorithm_id);
             break;
@@ -1217,7 +1222,7 @@ int bbr1_seed_bdp_test(void)
     else {
         /* The wifi_shadow_rtt option exercises both the option-string parser and BBR1Inflight's
          * shadow-RTT floor (rt_prop stays well below it in this test). */
-        picoquic_set_congestion_algorithm_ex(cnx, picoquic_bbr1_algorithm, "T5000000");
+        picoquic_set_congestion_algorithm_ex(cnx, picoquic_bbr1_algorithm, "HT5000000");
 
         /* A large bandwidth_estimate on the first round pushes the computed pacing rate above
          * the send_quantum clamp in BBR1SetSendQuantum. */
@@ -2267,6 +2272,59 @@ static int cc_persistent_congestion_small_window_test_one(picoquic_congestion_al
     return ret;
 }
 
+/* Draft BBR1 RTO response: minimum cwnd on persistent congestion, prior cwnd restored
+ * when a packet sent after the RTO is acked. */
+int bbr1_rto_recovery_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    uint64_t current_time = 1000000;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t cwin_before = 4 * PICOQUIC_CWIN_INITIAL;
+        uint64_t rto_delivered = 100000;
+
+        picoquic_set_congestion_algorithm(cnx, picoquic_bbr1_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence = 100;
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_min = 20000;
+        path_x->cwin = cwin_before;
+        path_x->delivered = rto_delivered;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_persistent_congestion, 12, 0, current_time);
+        if (path_x->cwin != PICOQUIC_CWIN_MINIMUM) {
+            DBG_PRINTF("RTO: cwin %" PRIu64 ", expected minimum", path_x->cwin);
+            ret = -1;
+        }
+        /* ACK of a packet sent before the RTO: still in recovery */
+        path_x->delivered_last_packet = rto_delivered - 1200;
+        path_x->delivered += 1200;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, 0, 1200, current_time);
+        if (ret == 0 && path_x->cwin >= cwin_before) {
+            DBG_PRINTF("RTO: cwin %" PRIu64 " restored too early", path_x->cwin);
+            ret = -1;
+        }
+        /* ACK of a packet sent after the RTO: recovery ends */
+        path_x->delivered_last_packet = rto_delivered + 1200;
+        path_x->delivered += 1200;
+        current_time += 20000;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, 0, 1200, current_time);
+        if (ret == 0 && path_x->cwin < cwin_before) {
+            DBG_PRINTF("RTO: cwin %" PRIu64 " not restored to %" PRIu64, path_x->cwin, cwin_before);
+            ret = -1;
+        }
+    }
+
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
 int cc_persistent_congestion_test(void)
 {
     struct {
@@ -2281,6 +2339,7 @@ int cc_persistent_congestion_test(void)
         { picoquic_prague_algorithm, 1, 1, CC_PC_MIN_WINDOW },
         { picoquic_fastcc_algorithm, 0, 0, CC_PC_MIN_WINDOW },
         { picoquic_bbr1_algorithm, 0, 0, CC_PC_MIN_WINDOW },
+        { picoquic_bbr1L_algorithm, 0, 0, CC_PC_MIN_WINDOW },
         { picoquic_bbr_algorithm, 0, 0, CC_PC_RTO },
         { c4_algorithm, 0, 0, CC_PC_RESUME }
     };

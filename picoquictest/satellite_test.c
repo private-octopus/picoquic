@@ -49,7 +49,7 @@
  * in order to execut the test in reasonable time. There should be two test
  * variants: 0% loss, and 1 %loss.
  */
-static int satellite_test_one(picoquic_congestion_algorithm_t* ccalgo, size_t data_size, uint64_t max_completion_time,
+static int satellite_test_one_ex(picoquic_congestion_algorithm_t* ccalgo, char const* cc_option, size_t data_size, uint64_t max_completion_time,
     uint64_t mbps_up, uint64_t mbps_down, uint64_t jitter, int has_loss, int do_preemptive, int seed_bw, int low_flow, int flow_control)
 {
     uint64_t simulated_time = 0;
@@ -117,8 +117,8 @@ static int satellite_test_one(picoquic_congestion_algorithm_t* ccalgo, size_t da
     /* Simulate satellite links: 250 mbps, 300ms delay in each direction */
     /* Set the congestion algorithm to specified value. Also, request a packet trace */
     if (ret == 0) {
-        picoquic_set_default_congestion_algorithm(test_ctx->qserver, ccalgo);
-        picoquic_set_congestion_algorithm(test_ctx->cnx_client, ccalgo);
+        picoquic_set_default_congestion_algorithm_ex(test_ctx->qserver, ccalgo, cc_option);
+        picoquic_set_congestion_algorithm_ex(test_ctx->cnx_client, ccalgo, cc_option);
         picoquic_set_preemptive_repeat_policy(test_ctx->qserver, do_preemptive);
         picoquic_set_preemptive_repeat_per_cnx(test_ctx->cnx_client, do_preemptive);
 
@@ -202,6 +202,13 @@ static int satellite_test_one(picoquic_congestion_algorithm_t* ccalgo, size_t da
     return ret;
 }
 
+static int satellite_test_one(picoquic_congestion_algorithm_t* ccalgo, size_t data_size, uint64_t max_completion_time,
+    uint64_t mbps_up, uint64_t mbps_down, uint64_t jitter, int has_loss, int do_preemptive, int seed_bw, int low_flow, int flow_control)
+{
+    return satellite_test_one_ex(ccalgo, NULL, data_size, max_completion_time, mbps_up, mbps_down, jitter,
+        has_loss, do_preemptive, seed_bw, low_flow, flow_control);
+}
+
 int satellite_basic_test(void)
 {
     /* Should be less than 7 sec per draft etosat. */
@@ -221,7 +228,7 @@ int satellite_seeded_bbr1_test(void)
     /* Simulate remembering RTT and BW from previous connection */
     /* TODO test changed, app limited, verify. */
     /* return satellite_test_one(picoquic_bbr1_algorithm, 100000000, 5300000, 250, 3, 0, 0, 0, 1, 0, 0); */
-    return satellite_test_one(picoquic_bbr1_algorithm, 100000000, 5500000, 250, 3, 0, 0, 0, 1, 0, 0);
+    return satellite_test_one_ex(picoquic_bbr1_algorithm, "H", 100000000, 5500000, 250, 3, 0, 0, 0, 1, 0, 0);
 }
 
 int satellite_loss_test(void)
@@ -273,7 +280,7 @@ int satellite_small_up_test(void)
 int satellite_bbr1_test(void)
 {
     /* Should be less than 7 sec per draft etosat */
-    return satellite_test_one(picoquic_bbr1_algorithm, 100000000, 7000000, 250, 3, 0, 0, 0, 0, 0, 0);
+    return satellite_test_one_ex(picoquic_bbr1_algorithm, "HC", 100000000, 7000000, 250, 3, 0, 0, 0, 0, 0, 0);
 }
 
 int satellite_cubic_test(void)
