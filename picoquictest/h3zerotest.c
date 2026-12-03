@@ -5718,3 +5718,111 @@ int h3zero_wt_protocol_response_test(void)
     h3zero_release_header_parts(&parts);
     return ret;
 }
+
+/* Partial HEADERS frames hold buffers of their declared length (issue 2303).
+ * Check that the server counts them, releases them when the client resets the
+ * streams, and closes the connection with H3_EXCESSIVE_LOAD past the budget. */
+static int h3zero_frame_budget_send_partial(picoquic_cnx_t* cnx, uint64_t first_stream, int nb_streams)
+{
+    /* HEADERS frame of declared length 0x10000, and a single byte of content */
+    uint8_t partial_header[] = { h3zero_frame_header, 0x80, 0x01, 0x00, 0x00, 0x00 };
+    int ret = 0;
+
+    for (int i = 0; ret == 0 && i < nb_streams; i++) {
+        ret = picoquic_add_to_stream(cnx, first_stream + 4 * (uint64_t)i, partial_header, sizeof(partial_header), 0);
+    }
+    return ret;
+}
+
+static int h3zero_frame_budget_wait(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t* simulated_time,
+    uint64_t expected_held, int wait_for_close)
+{
+    int ret = 0;
+    int nb_trials = 0;
+    int is_done = 0;
+
+    while (ret == 0 && !is_done) {
+        int was_active = 0;
+        h3zero_callback_ctx_t* h3_ctx = (test_ctx->cnx_server == NULL) ? NULL :
+            (h3zero_callback_ctx_t*)picoquic_get_callback_context(test_ctx->cnx_server);
+
+        if (wait_for_close) {
+            is_done = picoquic_get_cnx_state(test_ctx->cnx_client) == picoquic_state_disconnected;
+        }
+        else {
+            is_done = h3_ctx != NULL && h3_ctx->frame_bytes_held == expected_held;
+        }
+        if (!is_done) {
+            if (++nb_trials > 10000) {
+                ret = -1;
+            }
+            else {
+                ret = tls_api_one_sim_round(test_ctx, simulated_time, 0, &was_active);
+            }
+        }
+    }
+    return ret;
+}
+
+int h3zero_frame_budget_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_demo_callback_ctx_t callback_ctx;
+    picoquic_connection_id_t initial_cid = { {0x68, 0xb0, 0xd9, 0xe7, 0, 0, 0, 0}, 8 };
+    int nb_within = (int)(H3ZERO_MAX_FRAME_BYTES_HELD / H3ZERO_MAX_FIELD_SECTION_SIZE);
+    int ret = picoquic_demo_client_initialize_context(&callback_ctx, NULL, 0, PICOHTTP_ALPN_H3_LATEST, 0, 0);
+
+    callback_ctx.out_dir = NULL;
+    callback_ctx.no_print = 1;
+    if (ret == 0) {
+        ret = tls_api_init_ctx_ex(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+            PICOQUIC_TEST_SNI, PICOHTTP_ALPN_H3_LATEST, &simulated_time, NULL, NULL, 0, 1, 0, &initial_cid);
+    }
+    if (ret == 0 && (test_ctx == NULL || test_ctx->cnx_client == NULL || test_ctx->qserver == NULL)) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        picoquic_set_alpn_select_fn_v2(test_ctx->qserver, picoquic_demo_server_callback_select_alpn);
+        picoquic_set_default_callback(test_ctx->qserver, h3zero_callback, NULL);
+        picoquic_set_callback(test_ctx->cnx_client, picoquic_demo_client_callback, &callback_ctx);
+        ret = picoquic_start_client_cnx(test_ctx->cnx_client);
+    }
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    /* Exactly the budget: the server holds it all, and keeps the connection */
+    if (ret == 0) {
+        ret = h3zero_frame_budget_send_partial(test_ctx->cnx_client, 0, nb_within);
+    }
+    if (ret == 0 && h3zero_frame_budget_wait(test_ctx, &simulated_time, H3ZERO_MAX_FRAME_BYTES_HELD, 0) != 0) {
+        DBG_PRINTF("%s", "Server does not hold the expected frame bytes");
+        ret = -1;
+    }
+    /* Reset by the client: the buffers are released */
+    for (int i = 0; ret == 0 && i < nb_within; i++) {
+        ret = picoquic_reset_stream(test_ctx->cnx_client, 4 * (uint64_t)i, 0);
+    }
+    if (ret == 0 && h3zero_frame_budget_wait(test_ctx, &simulated_time, 0, 0) != 0) {
+        DBG_PRINTF("%s", "Frame bytes not released after stream reset");
+        ret = -1;
+    }
+    /* One more than the budget: the server closes the connection */
+    if (ret == 0) {
+        ret = h3zero_frame_budget_send_partial(test_ctx->cnx_client, 4 * (uint64_t)nb_within, nb_within + 1);
+    }
+    if (ret == 0 && h3zero_frame_budget_wait(test_ctx, &simulated_time, 0, 1) != 0) {
+        DBG_PRINTF("%s", "Connection not closed past the budget");
+        ret = -1;
+    }
+    if (ret == 0 && picoquic_get_application_error(test_ctx->cnx_client) != H3ZERO_EXCESSIVE_LOAD) {
+        DBG_PRINTF("Expected H3_EXCESSIVE_LOAD, got 0x%" PRIx64, picoquic_get_application_error(test_ctx->cnx_client));
+        ret = -1;
+    }
+    picoquic_demo_client_delete_context(&callback_ctx);
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
