@@ -325,7 +325,8 @@ const uint8_t * picoquic_apply_reset_stream_frame(picoquic_cnx_t* cnx, const uin
             bytes = NULL;  /* error already signaled */
         }
     }
-    else if ((stream->fin_received || stream->reset_received) && final_offset != stream->fin_offset) {
+    /* A known final size cannot change, and cannot be below data already received (RFC 9000 4.5). */
+    else if ((stream->fin_received || stream->reset_received) ? final_offset != stream->fin_offset : final_offset < stream->fin_offset) {
         picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_FINAL_OFFSET_ERROR,
             picoquic_frame_type_reset_stream);
         bytes = NULL;
@@ -1453,7 +1454,7 @@ static int picoquic_stream_network_input(picoquic_cnx_t* cnx, uint64_t stream_id
         ret = picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION,
             picoquic_frame_type_stream_range_min);
     }
-    else if (stream->fin_received) {
+    else if (stream->fin_received || stream->reset_received) {
         if (fin != 0 ? stream->fin_offset != new_fin_offset : new_fin_offset > stream->fin_offset) {
             ret = picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_FINAL_OFFSET_ERROR, 0);
         }

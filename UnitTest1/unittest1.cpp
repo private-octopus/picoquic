@@ -621,6 +621,20 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(stream_fin_after_reset)
+        {
+            int ret = stream_fin_after_reset_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(stream_reset_below_received)
+        {
+            int ret = stream_reset_below_received_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(null_callback_setters)
         {
             int ret = null_callback_setters_test();
