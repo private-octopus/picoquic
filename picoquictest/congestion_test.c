@@ -2421,6 +2421,59 @@ int bbr1_rto_recovery_test(void)
     return ret;
 }
 
+/* After a spurious reset restore, Prague ignores losses of packets sent before the restore, even when detected
+ * more than one RTT later, but still reacts to losses of packets sent after it. */
+int prague_restore_loss_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    uint64_t current_time = 1000000;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t cwin_before = 4 * PICOQUIC_CWIN_INITIAL;
+
+        picoquic_set_congestion_algorithm(cnx, picoquic_prague_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence = 100;
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_min = 20000;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_reset, 0, 0, current_time);
+        path_x->pre_reset.is_valid = 1;
+        path_x->pre_reset.cwin = cwin_before;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_spurious_reset, 0, 0, current_time);
+        if (path_x->cwin != cwin_before) {
+            DBG_PRINTF("Restore: cwin %" PRIu64 ", expected %" PRIu64, path_x->cwin, cwin_before);
+            ret = -1;
+        }
+        /* Losses of packets sent before the restore, detected two RTT later */
+        current_time += 2 * path_x->smoothed_rtt;
+        for (uint64_t lost = 90; ret == 0 && lost < 93; lost++) {
+            cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_repeat, lost, 1200, current_time);
+        }
+        if (ret == 0 && path_x->cwin != cwin_before) {
+            DBG_PRINTF("Old losses: cwin %" PRIu64 ", expected %" PRIu64, path_x->cwin, cwin_before);
+            ret = -1;
+        }
+        /* Losses of packets sent after the restore */
+        for (uint64_t lost = 100; ret == 0 && lost < 103; lost++) {
+            cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_repeat, lost, 1200, current_time);
+        }
+        if (ret == 0 && path_x->cwin >= cwin_before) {
+            DBG_PRINTF("New losses: cwin %" PRIu64 " not reduced", path_x->cwin);
+            ret = -1;
+        }
+    }
+
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
 int cc_persistent_congestion_test(void)
 {
     struct {
