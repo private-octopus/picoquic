@@ -946,11 +946,6 @@ static void c4_enter_resuming(
     picoquic_path_t* path_x,
     c4_state_t* c4_state)
 {
-    if (c4_state->nominal_rate < c4_state->seed_rate) {
-        /* A congestion signal while resuming backs off from the seed, not from 0. */
-        c4_state->nominal_rate = c4_state->seed_rate;
-        c4_state->delay_threshold = c4_delay_threshold(c4_state);
-    }
     c4_state->alpha_1024_previous = c4_state->alpha_1024_current;
     c4_state->alpha_1024_current = C4_ALPHA_PUSH_200_0; /* Pro forma */
     c4_state->nb_era_resuming = 0;
@@ -1225,6 +1220,10 @@ static void c4_notify_congestion(
     }
     else
     {
+        if (c4_state->alg_state == c4_resuming && c4_state->nominal_rate < c4_state->seed_rate / 4) {
+            /* Safe retreat: the seed may be several times too high, but backing off from an unmeasured rate would drop it all */
+            c4_state->nominal_rate = c4_state->seed_rate / 4;
+        }
         if (c4_state->alg_state != c4_probing && c4_state->alg_state != c4_pushing) {
             c4_state->nominal_rate -= MULT1024(beta, c4_state->nominal_rate);
             if (c_mode == c4_congestion_loss) {

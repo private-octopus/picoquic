@@ -1592,8 +1592,8 @@ int c4_seed_delay_threshold_test(void)
     return ret;
 }
 
-/* A congestion signal while resuming backs off from the seeded rate, so the window keeps most
- * of the seed instead of falling to PICOQUIC_CWIN_INITIAL. */
+/* A congestion signal while resuming retreats to a quarter of the seeded rate before backing off,
+ * so the window neither falls to PICOQUIC_CWIN_INITIAL nor keeps the whole seed. */
 int c4_seed_backoff_test(void)
 {
     int ret = 0;
@@ -1621,8 +1621,8 @@ int c4_seed_backoff_test(void)
         cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement,
             &ack_state, simulated_time);
 
-        if (path_x->cwin < seeded_bdp / 2) {
-            DBG_PRINTF("c4 cwin fell to %" PRIu64 " after a delay signal while resuming, seed %" PRIu64,
+        if (path_x->cwin < seeded_bdp / 8 || path_x->cwin > seeded_bdp / 2) {
+            DBG_PRINTF("c4 cwin is %" PRIu64 " after a delay signal while resuming, seed %" PRIu64,
                 path_x->cwin, seeded_bdp);
             ret = -1;
         }
