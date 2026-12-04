@@ -56,6 +56,7 @@ extern "C" {
 #define H3ZERO_USER_AGENT_STRING "H3Zero/1.0"
 
 #define H3ZERO_MAX_FIELD_SECTION_SIZE 0x10000
+#define H3ZERO_MAX_FRAME_BYTES_HELD 0x100000 /* per connection, buffers of frames not yet fully received */
 #define H3ZERO_WEBTRANSPORT_H3_PROTOCOL "webtransport-h3"
 #define H3ZERO_WEBTRANSPORT_H3_PROTOCOL_OLD "webtransport"
 
@@ -304,6 +305,7 @@ typedef struct st_h3zero_data_stream_state_t {
     h3zero_header_parts_t trailer;
     uint64_t stream_type;
     uint8_t * current_frame;
+    size_t current_frame_size; /* bytes allocated for current_frame, counted in h3_ctx->frame_bytes_held */
     uint64_t current_frame_type;
     uint64_t current_frame_length;
     uint64_t current_frame_read;

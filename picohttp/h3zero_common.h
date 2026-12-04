@@ -165,6 +165,8 @@ extern "C" {
         h3zero_data_stream_state_t * stream_state, size_t * available_data, uint64_t * error_found);
 
     void h3zero_delete_data_stream_state(h3zero_data_stream_state_t * stream_state);
+    int h3zero_alloc_current_frame(h3zero_data_stream_state_t* stream_state, uint64_t* error_found);
+    void h3zero_free_current_frame(h3zero_data_stream_state_t* stream_state);
 
     void* picohttp_stream_node_value(picosplay_node_t* node);
     void h3zero_init_stream_tree(picosplay_tree_t* h3_stream_tree);
@@ -240,6 +242,8 @@ extern "C" {
         uint64_t remote_control_stream_id;
         /* Number of concurrent WT connections for the connection */
         int nb_wt_connections;
+        /* Bytes held in buffers of frames not yet fully received, see H3ZERO_MAX_FRAME_BYTES_HELD */
+        uint64_t frame_bytes_held;
         /* Flag  and variables used by clients*/
         unsigned int no_disk : 1;
         unsigned int no_print : 1;
