@@ -697,6 +697,7 @@ int fastcc_notify_test(void);
 int c4_notify_test(void);
 int c4_seed_resuming_test(void);
 int c4_seed_delay_threshold_test(void);
+int c4_seed_backoff_test(void);
 int prague_notify_test(void);
 int prague_ecn_recovery_test(void);
 int cubic_abe_test(void);
