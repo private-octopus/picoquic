@@ -142,6 +142,7 @@ typedef struct st_c4_state_t {
     unsigned int push_was_not_limited : 1;
     unsigned int use_seed_cwin : 1;
     unsigned int excess_ce_after_push : 1;
+    unsigned int recovery_takes_samples : 1; /* congestion while resuming: rate samples in recovery still measure the path */
     /* Handling of options. */
     char const* option_string;
     /* Rate model before the last reset, restored if the reset is spurious */
@@ -386,9 +387,13 @@ static void c4_apply_rate_and_cwin(
         }
     }
     else if (c4_state->alg_state == c4_resuming) {
-        /* Initial special case: seed cwin */
+        /* Seed cwin and rate, pushed by alpha in the second era */
         target_cwin = c4_state->seed_cwin;
         pacing_rate = c4_state->seed_rate;
+        if (c4_state->nb_era_resuming > 0) {
+            target_cwin = MULT1024(c4_state->alpha_1024_current, target_cwin);
+            pacing_rate = MULT1024(c4_state->alpha_1024_current, pacing_rate);
+        }
     }
     else {
         uint64_t delta_rtt_target = C4_RTT_MARGIN_DELAY;
@@ -407,6 +412,13 @@ static void c4_apply_rate_and_cwin(
         }
     }
 
+    /* Keep at least two packets per RTT, so the rate can recover after heavy marking */
+    if (target_cwin < PICOQUIC_CWIN_MINIMUM) {
+        target_cwin = PICOQUIC_CWIN_MINIMUM;
+    }
+    if (c4_state->nominal_max_rtt > 0 && pacing_rate < PICOQUIC_RATE_FROM_BYTES(PICOQUIC_CWIN_MINIMUM, c4_state->nominal_max_rtt)) {
+        pacing_rate = PICOQUIC_RATE_FROM_BYTES(PICOQUIC_CWIN_MINIMUM, c4_state->nominal_max_rtt);
+    }
     path_x->cwin = target_cwin;
     /* set the quantum to 4 milliseconds (OK, 4/1.024 ms, for simplicity) */
     quantum = MULT1024(4, pacing_rate);
@@ -750,8 +762,14 @@ static void c4_exit_recovery(
     }
 
     if (is_growing) {
-        if (!c4_state->excess_ce_after_push && c4_state->nb_era_resuming == 0) {
-            c4_state->probe_level++;
+        if (!c4_state->excess_ce_after_push) {
+            if (c4_state->nb_era_resuming == 0) {
+                c4_state->probe_level++;
+            }
+            else if (c4_state->probe_level <= C4_PROBE_LEVEL_DEFAULT) {
+                /* The seed was too low: reenter Initial if growth was fast, push otherwise */
+                c4_state->probe_level = (is_growing == c4_growing_fast) ? C4_PROBE_LEVEL_MAX + 1 : C4_PROBE_LEVEL_DEFAULT + 1;
+            }
         }
         c4_state->recent_congestions = 0;
         c4_state->previous_maximum_rate = c4_state->recent_maximum_rate;
@@ -790,6 +808,7 @@ static void c4_exit_recovery(
 
     }
     c4_state->nb_era_resuming = 0;
+    c4_state->recovery_takes_samples = 0;
     c4_state->recent_maximum_rate = 0;
     c4_growth_reset(c4_state);
     /* Reset the delay excess to avoid bounces of delay event */
@@ -923,18 +942,21 @@ static void c4_on_pushing_era_end(
 /* Handling of careful resume.
 * The application can set a "seed CWIN" and a "seed rate" based on
 * remembered values. When that happens, we can move to the "resuming"
-* phase. During that phase, the pacing rate is always set to the
-* "seed rate", and the path CWIN is always set to the "seed cwin".
+* phase. During the first era of that phase, the pacing rate is set to the
+* "seed rate", and the path CWIN is set to the "seed cwin". During the
+* second era, both are pushed 25% higher. C4 then enters recovery, during
+* which the packets of the second era are acknowledged.
 * 
-* We need to keep sending at the seed rate for one full RTT before we
-* can start receiving measurements, and the final validation of the
-* rate will only happen one RTT after that. We handle that by counting
-* the number of eras in the "resuming" state, and exiting to recovery
-* if the number of eras exceeds 2.
+* At the end of recovery, growth is measured against the seed rate:
+* - fast growth means that the seed was much too low, C4 reenters Initial;
+* - slow growth means that the seed was a bit too low, C4 enters pushing;
+* - otherwise, C4 enters cruising.
 * 
-* TODO: we may consider exiting directly to cruising mode if the
-* nominal_rate is within 97% (16/17th) of the target. This will
-* avoid the slowdown caused by recovery.
+* A congestion signal while resuming arrives before the packets sent at
+* the seed rate are all acknowledged, so the nominal rate underestimates
+* the path. In the recovery that follows, the rate samples of these
+* packets measure the bottleneck, and they update the nominal rate even
+* though congestion was notified.
 * 
 * The evaluation would fail if the endpoint is not sending at the
 * specified rate during the resuming phase. We protect against that
@@ -996,6 +1018,12 @@ static void c4_on_resuming_era_end(
         c4_enter_recovery(path_x, c4_state, c4_congestion_none);
     }
     else {
+        /* Probe above the seed, growth is measured against the seed rate */
+        c4_state->alpha_1024_current = C4_ALPHA_PUSH_25;
+        c4_growth_reset(c4_state);
+        if (c4_state->push_rate_old < c4_state->seed_rate) {
+            c4_state->push_rate_old = c4_state->seed_rate;
+        }
         c4_era_reset(path_x, c4_state);
     }
 }
@@ -1071,7 +1099,7 @@ void c4_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_a
 
         /* Assessment of rate limited status */
         if (rate_measurement > c4_state->nominal_rate &&
-            !(c4_state->alg_state == c4_recovery && c4_state->congestion_notified != 0)) {
+            !(c4_state->alg_state == c4_recovery && c4_state->congestion_notified != 0 && !c4_state->recovery_takes_samples)) {
             c4_state->push_was_not_limited = 1;
             c4_state->nominal_rate = rate_measurement;
             c4_state->delay_threshold = c4_delay_threshold(c4_state);
@@ -1220,11 +1248,11 @@ static void c4_notify_congestion(
     }
     else
     {
-        if (c4_state->alg_state == c4_resuming && c4_state->nominal_rate < c4_state->seed_rate / 4) {
-            /* Safe retreat: the seed may be several times too high, but backing off from an unmeasured rate would drop it all */
-            c4_state->nominal_rate = c4_state->seed_rate / 4;
+        if (c4_state->alg_state == c4_resuming) {
+            c4_state->recovery_takes_samples = 1;
         }
-        if (c4_state->alg_state != c4_probing && c4_state->alg_state != c4_pushing) {
+        if (c4_state->alg_state != c4_probing && c4_state->alg_state != c4_pushing &&
+            !(c4_state->alg_state == c4_resuming && c4_state->nb_era_resuming > 0)) {
             c4_state->nominal_rate -= MULT1024(beta, c4_state->nominal_rate);
             if (c_mode == c4_congestion_loss) {
                 c4_state->nominal_max_rtt -= MULT1024(beta, c4_state->nominal_max_rtt);
