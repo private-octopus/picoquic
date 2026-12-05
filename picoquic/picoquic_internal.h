@@ -1031,6 +1031,7 @@ typedef struct st_picoquic_tuple_t {
     unsigned int is_address_validated : 1; /* stays set after a later re-challenge */
     unsigned int is_nat_rebinding : 1; /* promoted before validation, may send data within the amplification limit */
     unsigned int challenge_failed : 1;
+    unsigned int is_server_rearmed : 1; /* the server challenged again after failure, with longer intervals */
     unsigned int response_required : 1;
     unsigned int to_preferred_address : 1;
 } picoquic_tuple_t;
@@ -1687,6 +1688,8 @@ int picoquic_find_incoming_path(picoquic_cnx_t* cnx, picoquic_packet_header* ph,
 void picoquic_promote_tuple_to_default(
     picoquic_path_t* path_x, picoquic_tuple_t* tuple, picoquic_tuple_t* previous_tuple, uint64_t current_time);
 void picoquic_promote_tuple_after_nat(picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time);
+void picoquic_rearm_failed_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time);
+void picoquic_server_rearm_failed_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time);
 /* Prepare packet containing only path control frames. */
 int picoquic_prepare_path_control_packet(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple,
     picoquic_packet_t* packet, uint64_t current_time, uint8_t* send_buffer, size_t send_buffer_max, size_t* send_length,
