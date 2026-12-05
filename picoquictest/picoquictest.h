@@ -700,6 +700,7 @@ int c4_seed_delay_threshold_test(void);
 int prague_notify_test(void);
 int prague_ecn_recovery_test(void);
 int cubic_abe_test(void);
+int bbr_ecn_ce_loss_test(void);
 int cc_algo_reset_test(void);
 int cc_common_slow_start_increase_test(void);
 int initial_race_test(void);
