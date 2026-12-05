@@ -1248,10 +1248,6 @@ static void c4_notify_congestion(
     }
     else
     {
-        if (c4_state->alg_state == c4_resuming && c4_state->nominal_rate < c4_state->seed_rate / 4) {
-            /* Safe retreat: the seed may be several times too high, but backing off from an unmeasured rate would drop it all */
-            c4_state->nominal_rate = c4_state->seed_rate / 4;
-        }
         if (c4_state->alg_state == c4_resuming) {
             c4_state->recovery_takes_samples = 1;
         }
