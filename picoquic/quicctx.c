@@ -2280,6 +2280,8 @@ void picoquic_set_tuple_challenge(picoquic_tuple_t * tuple, uint64_t current_tim
     }
     tuple->challenge_time = current_time;
     tuple->challenge_repeat_count = 0;
+    /* A new round of challenges starts with the normal timing and reserve */
+    tuple->is_server_rearmed = 0;
 }
 
 /* Set or renew challenge for a path */

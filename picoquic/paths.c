@@ -428,7 +428,6 @@ picoquic_tuple_t* picoquic_check_path_control_needed(picoquic_cnx_t* cnx, picoqu
     picoquic_tuple_t* tuple = path_x->first_tuple;
 
     while (tuple != NULL) {
-        picoquic_server_rearm_failed_tuple(cnx, path_x, tuple, current_time);
         if (tuple->p_remote_cnxid == NULL) {
             /* Nothing can be sent before the peer provides a CID for this path */
         }
@@ -698,6 +697,8 @@ void picoquic_select_next_path_tuple(picoquic_cnx_t* cnx, uint64_t current_time,
         if (path_index == 0 || cnx->cnx_state >= picoquic_state_ready) {
             /* Detect the challenges that just failed, before deciding to abandon the path */
             picoquic_check_tuple_challenge_expired(cnx->path[path_index], current_time);
+            /* Re-arm before the failed path is abandoned, multipath or not */
+            picoquic_server_rearm_failed_tuple(cnx, cnx->path[path_index], cnx->path[path_index]->first_tuple, current_time);
         }
 
         if (cnx->is_multipath_enabled && cnx->path[path_index]->first_tuple->challenge_failed && !cnx->path[path_index]->path_abandon_sent) {
@@ -1086,7 +1087,6 @@ void picoquic_rearm_failed_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, p
         picoquic_set_tuple_challenge(tuple, current_time, cnx->quic->use_constant_challenges);
         tuple->challenge_required = 1;
         tuple->challenge_failed = 0;
-        tuple->is_server_rearmed = 0;
     }
 }
 
