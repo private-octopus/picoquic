@@ -1509,6 +1509,13 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+
+        TEST_METHOD(retry_token_bad_rcid)
+        {
+            int ret = tls_retry_token_bad_rcid_test();
+
+            Assert::AreEqual(ret, 0);
+        }
         
         TEST_METHOD(test_two_connections)
         {
@@ -2039,6 +2046,20 @@ namespace UnitTest1
         TEST_METHOD(client_cert_verification_policy)
         {
             int ret = client_cert_verification_policy_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(verifier_refresh)
+        {
+            int ret = tls_verifier_refresh_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(sign_cert_unsupported_key)
+        {
+            int ret = tls_sign_cert_unsupported_key_test();
 
             Assert::AreEqual(ret, 0);
         }
