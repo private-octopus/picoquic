@@ -373,7 +373,7 @@ static int c4_seeded_one(uint64_t mbps, uint64_t latency, uint64_t seed_x4, uint
         /* The connection loop resets the buffer size, set it after the handshake */
         test_ctx->c_to_s_link->queue_delay_max = queue_delay;
         test_ctx->s_to_c_link->queue_delay_max = queue_delay;
-        test_ctx->stream0_target = nb_bytes;
+        test_ctx->stream0_target = (size_t)nb_bytes;
         start_time = simulated_time;
         ret = test_api_init_send_recv_scenario(test_ctx, NULL, 0);
     }
