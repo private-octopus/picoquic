@@ -36,6 +36,7 @@
 #include "picoquic_bbr.h"
 #include "picoquic_bbr1.h"
 #include "picoquic_prague.h"
+#include "picoquic_c4.h"
 
 
 /* This is similar to the long rtt test, but operating at a higher speed.
@@ -335,4 +336,103 @@ int satellite_preemptive_fc_test(void)
 {
     /* Should be less than 10 sec per draft etosat, but cubic is a bit slower */
     return satellite_test_one(picoquic_bbr_algorithm, 10000000, 20000000, 20, 2, 0, 1, 1, 0, 1, 0);
+}
+
+/* C4 transfer of nb_bytes on a symmetric link, seeded with seed_x4/4 times the BDP. */
+static int c4_seeded_one(uint64_t mbps, uint64_t latency, uint64_t seed_x4, uint64_t queue_delay, uint64_t nb_bytes,
+    uint64_t* completion, uint64_t* nb_losses)
+{
+    uint64_t simulated_time = 0;
+    uint64_t start_time = 0;
+    picoquic_connection_id_t initial_cid = { {0x5a, 0x4e, 0xc4, 0x02, 0, 0, 0, 0}, 8 };
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    int ret = tls_api_one_scenario_init_ex(&test_ctx, &simulated_time, PICOQUIC_INTERNAL_TEST_VERSION_1, NULL, NULL, &initial_cid);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        uint8_t* ip_addr;
+        uint8_t ip_addr_length;
+        uint64_t estimated_rtt = 2 * latency;
+        uint64_t seeded_bdp = PICOQUIC_BYTES_FROM_RATE(estimated_rtt, (125000ull * mbps)) * seed_x4 / 4;
+
+        picoquic_set_default_congestion_algorithm(test_ctx->qserver, c4_algorithm);
+        picoquic_set_congestion_algorithm(test_ctx->cnx_client, c4_algorithm);
+        test_ctx->c_to_s_link->microsec_latency = latency;
+        test_ctx->c_to_s_link->picosec_per_byte = (1000000ull * 8) / mbps;
+        test_ctx->s_to_c_link->microsec_latency = latency;
+        test_ctx->s_to_c_link->picosec_per_byte = (1000000ull * 8) / mbps;
+        test_ctx->stream0_flow_release = 1;
+        test_ctx->immediate_exit = 1;
+        picoquic_get_ip_addr((struct sockaddr*)&test_ctx->server_addr, &ip_addr, &ip_addr_length);
+        picoquic_seed_bandwidth(test_ctx->cnx_client, estimated_rtt, seeded_bdp, ip_addr, ip_addr_length);
+        ret = tls_api_one_scenario_body_connect(test_ctx, &simulated_time, 0, 0);
+    }
+    if (ret == 0) {
+        /* The connection loop resets the buffer size, set it after the handshake */
+        test_ctx->c_to_s_link->queue_delay_max = queue_delay;
+        test_ctx->s_to_c_link->queue_delay_max = queue_delay;
+        test_ctx->stream0_target = (size_t)nb_bytes;
+        start_time = simulated_time;
+        ret = test_api_init_send_recv_scenario(test_ctx, NULL, 0);
+    }
+    if (ret == 0) {
+        ret = tls_api_data_sending_loop(test_ctx, &test_ctx->loss_mask_default, &simulated_time, 0);
+    }
+    if (ret == 0 && !test_ctx->test_finished) {
+        DBG_PRINTF("%s", "Transfer did not complete");
+        ret = -1;
+    }
+    if (ret == 0) {
+        *completion = simulated_time - start_time;
+        *nb_losses = test_ctx->cnx_client->nb_retransmission_total;
+    }
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+/* Seeded with 1.25 times the BDP, the first delay signal comes before the seed rate is measured,
+ * C4 must take the bottleneck rate from the samples acked in recovery: master takes 9.9 s. */
+int satellite_c4_overseeded_test(void)
+{
+    uint64_t completion = 0;
+    uint64_t nb_losses = 0;
+    int ret = c4_seeded_one(50, 300000, 5, 600000, 30000000, &completion, &nb_losses);
+
+    if (ret == 0 && completion > 7000000) {
+        DBG_PRINTF("Transfer takes %" PRIu64 " us, more than 7 s, %" PRIu64 " losses", completion, nb_losses);
+        ret = -1;
+    }
+    return ret;
+}
+
+/* Seeded with a quarter of the BDP, C4 must reenter Initial after resuming: master takes 12.2 s. */
+int satellite_c4_underseeded_test(void)
+{
+    uint64_t completion = 0;
+    uint64_t nb_losses = 0;
+    int ret = c4_seeded_one(50, 300000, 1, 600000, 30000000, &completion, &nb_losses);
+
+    if (ret == 0 && completion > 9500000) {
+        DBG_PRINTF("Transfer takes %" PRIu64 " us, more than 9.5 s, %" PRIu64 " losses", completion, nb_losses);
+        ret = -1;
+    }
+    return ret;
+}
+
+/* Same on a 20 Mbps link with a 40 ms RTT: master takes 9.2 s. */
+int c4_underseeded_test(void)
+{
+    uint64_t completion = 0;
+    uint64_t nb_losses = 0;
+    int ret = c4_seeded_one(20, 20000, 1, 20000, 5000000, &completion, &nb_losses);
+
+    if (ret == 0 && completion > 3000000) {
+        DBG_PRINTF("Transfer takes %" PRIu64 " us, more than 3 s, %" PRIu64 " losses", completion, nb_losses);
+        ret = -1;
+    }
+    return ret;
 }

@@ -1597,6 +1597,46 @@ int c4_seed_delay_threshold_test(void)
     return ret;
 }
 
+/* Congestion while resuming, before any rate sample, must neither keep the whole seed nor stall the sender. */
+int c4_seed_backoff_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+    uint64_t seeded_bdp = 200000;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+
+        picoquic_set_congestion_algorithm(cnx, c4_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+
+        ack_state.nb_bytes_acknowledged = seeded_bdp;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_seed_cwin,
+            &ack_state, simulated_time);
+
+        memset(&ack_state, 0, sizeof(ack_state));
+        ack_state.rtt_measurement = 2 * path_x->smoothed_rtt;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement,
+            &ack_state, simulated_time);
+
+        if (path_x->cwin < PICOQUIC_CWIN_MINIMUM || path_x->cwin > seeded_bdp / 2 ||
+            path_x->pacing.packet_time_microsec > path_x->smoothed_rtt / 2) {
+            DBG_PRINTF("c4 cwin is %" PRIu64 ", packet time %" PRIu64 " us after a delay signal while resuming, seed %" PRIu64,
+                path_x->cwin, path_x->pacing.packet_time_microsec, seeded_bdp);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 /* Exercise two prague paths that no other test reaches: the per-path packet context used in
  * multipath mode (picoquic_prague_get_pkt_ctx's alternate branch), and an explicit reset
  * notification (e.g. sent on PMTU blackhole recovery). */
@@ -1781,6 +1821,113 @@ int cubic_abe_test(void)
     for (size_t i = 0; ret == 0 && i < sizeof(abe_cases) / sizeof(abe_cases[0]); i++) {
         ret = cubic_abe_test_one(abe_cases[i].option_string, abe_cases[i].event, abe_cases[i].expected_beta);
     }
+
+    return ret;
+}
+
+/* BBR sends ECT(0), so CE marks count as losses (RFC 3168). An ACK reporting
+ * CE on more than 2% of packets must put BBR in recovery, cutting cwin to the
+ * bytes in transit; 1% must not.
+ */
+static int bbr_ecn_ce_loss_one(uint64_t nb_ce, int expect_cut)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 10000000;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t in_transit = 20 * path_x->send_mtu;
+        uint64_t cwin_before = 100 * path_x->send_mtu;
+
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_variant = 1000;
+        path_x->rtt_min = 20000;
+        picoquic_set_congestion_algorithm(cnx, picoquic_bbr_algorithm);
+        path_x->cwin = cwin_before;
+        path_x->bytes_in_transit = in_transit;
+        path_x->ecn_ect0_total_remote += 100 - nb_ce;
+        path_x->ecn_ce_total_remote += nb_ce;
+        simulated_time += 20000;
+        ack_state.nb_bytes_acknowledged = path_x->send_mtu;
+        ack_state.inflight_prior = in_transit;
+        ack_state.rtt_measurement = 20000;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
+            &ack_state, simulated_time);
+
+        if ((path_x->cwin <= in_transit + path_x->send_mtu) != expect_cut) {
+            DBG_PRINTF("BBR with %" PRIu64 "%% CE, cwin %" PRIu64 " -> %" PRIu64 ", in transit %" PRIu64,
+                nb_ce, cwin_before, path_x->cwin, in_transit);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+int bbr_ecn_ce_loss_test(void)
+{
+    int ret = bbr_ecn_ce_loss_one(10, 1);
+
+    if (ret == 0) {
+        ret = bbr_ecn_ce_loss_one(1, 0);
+    }
+
+    return ret;
+}
+
+/* A CC reset re-initializes BBR on a path whose ECN counters keep their totals: the first ACK
+ * after the reset must not count the CE marks reported before it, or BBR cuts cwin on old marks.
+ */
+int bbr_ecn_ce_reset_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 10000000;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t in_transit = 20 * path_x->send_mtu;
+        uint64_t cwin_before = 100 * path_x->send_mtu;
+
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_variant = 1000;
+        path_x->rtt_min = 20000;
+        picoquic_set_congestion_algorithm(cnx, picoquic_bbr_algorithm);
+        /* History before the reset: 10% CE */
+        path_x->ecn_ect0_total_remote += 900;
+        path_x->ecn_ce_total_remote += 100;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_reset,
+            &ack_state, simulated_time);
+        /* First ACK after the reset, without any new CE mark */
+        path_x->cwin = cwin_before;
+        path_x->bytes_in_transit = in_transit;
+        path_x->ecn_ect0_total_remote += 100;
+        simulated_time += 20000;
+        ack_state.nb_bytes_acknowledged = path_x->send_mtu;
+        ack_state.inflight_prior = in_transit;
+        ack_state.rtt_measurement = 20000;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
+            &ack_state, simulated_time);
+
+        if (path_x->cwin <= in_transit + path_x->send_mtu) {
+            DBG_PRINTF("BBR cut cwin on CE marks from before the reset, cwin %" PRIu64 " -> %" PRIu64,
+                cwin_before, path_x->cwin);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
 
     return ret;
 }

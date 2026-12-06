@@ -4066,6 +4066,16 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+        TEST_METHOD(c4_seed_backoff) {
+            int ret = c4_seed_backoff_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_underseeded) {
+            int ret = c4_underseeded_test();
+
+            Assert::AreEqual(ret, 0);
+        }
         TEST_METHOD(prague_notify) {
             int ret = prague_notify_test();
 
@@ -4078,6 +4088,16 @@ namespace UnitTest1
         }
         TEST_METHOD(cubic_abe) {
             int ret = cubic_abe_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(bbr_ecn_ce_loss) {
+            int ret = bbr_ecn_ce_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(bbr_ecn_ce_reset) {
+            int ret = bbr_ecn_ce_reset_test();
 
             Assert::AreEqual(ret, 0);
         }
