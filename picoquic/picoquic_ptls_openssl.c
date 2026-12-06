@@ -225,7 +225,21 @@ ptls_iovec_t* picoquic_openssl_get_certs_from_file(char const * file_name, size_
         int is_failed = 0;
         memset(chain, 0, sizeof(ptls_iovec_t) * max_count);
         /* Load cert and convert to DER */
-        while (!is_failed && *count < max_count && (cert = PEM_read_bio_X509(bio_key, NULL, NULL, NULL)) != NULL) {
+        while (!is_failed && *count < max_count) {
+            ERR_set_mark();
+            cert = PEM_read_bio_X509(bio_key, NULL, NULL, NULL);
+            if (cert == NULL) {
+                unsigned long err = ERR_peek_last_error();
+                if (ERR_GET_LIB(err) == ERR_LIB_PEM && ERR_GET_REASON(err) == PEM_R_NO_START_LINE) {
+                    ERR_pop_to_mark();
+                }
+                else {
+                    ERR_clear_last_mark();
+                    is_failed = 1;
+                }
+                break;
+            }
+            ERR_clear_last_mark();
             int length = i2d_X509(cert, NULL);
             unsigned char* cert_der = (length > 0) ? (unsigned char*)malloc(length) : NULL;
             unsigned char* tmp = cert_der;
@@ -240,7 +254,7 @@ ptls_iovec_t* picoquic_openssl_get_certs_from_file(char const * file_name, size_
             X509_free(cert);
         }
         if (is_failed) {
-            /* Never return a partial chain */
+            /* Never return a chain after a read or conversion error. */
             for (size_t i = 0; i < *count; i++) {
                 free(chain[i].base);
             }
