@@ -52,6 +52,8 @@
 #define C4_ECN_SHIFT_G 4 /* g = 1/2^4, gain parameter for alpha EWMA */
 
 #define C4_PROBE_LEVEL_MAX 3
+#define C4_LOSS_THRESHOLD 0.02 /* Loss rate that signals congestion, at any data rate */
+#define C4_LOSS_MIN_PACKETS 64 /* Floor of loss rate denominator, so one loss stays under 2% */
 #define C4_PROBE_LEVEL_DEFAULT 1
 
 #define C4_ALPHA_PUSH_12_5 1152 /* 112.5 % */
@@ -130,8 +132,11 @@ typedef struct st_c4_state_t {
     uint64_t delay_threshold;
     uint64_t recent_delay_excess;
 
-    uint64_t last_lost_packet_number; /* Used for computation of loss rate. Init to 0 */
-    double smoothed_drop_rate; /* Average packet loss rate */
+    uint64_t loss_window_seq; /* Sequence number at start of current loss window era */
+    uint64_t nb_lost_era; /* Packets lost in current loss window era */
+    uint64_t nb_lost_prev_era; /* Packets lost in previous loss window era */
+    uint64_t nb_sent_prev_era; /* Packets sent in previous loss window era */
+    double smoothed_drop_rate; /* Loss rate over the current and previous eras */
 
     uint64_t ecn_alpha; /* average marking rate */
     uint64_t ecn_ect1; /* running total of ect1 marks */
@@ -286,35 +291,38 @@ uint64_t c4_ecn_threshold(c4_state_t* c4_state)
     return ecn_threshold;
 }
 
-/* Compute the loss rate threshold for declaring a congestion event
-*/
-double c4_loss_threshold(c4_state_t* c4_state)
+/* Compute the loss rate over the current and previous eras */
+void c4_update_loss_rate(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
-    uint64_t sensitivity = c4_sensitivity_1024(c4_state);
-    double fraction = ((double)sensitivity) / 1024.0;
-    double loss_threshold = 0.02 + 0.50 * (1-fraction);
+    uint64_t next_seq = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
+    uint64_t nb_sent = c4_state->nb_sent_prev_era + next_seq - c4_state->loss_window_seq;
 
-    return loss_threshold;
+    c4_state->nb_lost_era++;
+    if (nb_sent < C4_LOSS_MIN_PACKETS) {
+        nb_sent = C4_LOSS_MIN_PACKETS;
+    }
+    c4_state->smoothed_drop_rate = ((double)(c4_state->nb_lost_era + c4_state->nb_lost_prev_era)) / ((double)nb_sent);
 }
 
-/* Compute the loss rate */
-void c4_update_loss_rate(c4_state_t * c4_state, uint64_t lost_packet_number)
+/* Shift the loss window by one era */
+static void c4_loss_window_roll(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
-    uint64_t next_number = c4_state->last_lost_packet_number;
+    uint64_t next_seq = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
 
-    if (lost_packet_number > next_number) {
-        if (next_number + PICOQUIC_SMOOTHED_LOSS_SCOPE < lost_packet_number) {
-            next_number = lost_packet_number - PICOQUIC_SMOOTHED_LOSS_SCOPE;
-        }
+    c4_state->nb_lost_prev_era = c4_state->nb_lost_era;
+    c4_state->nb_sent_prev_era = next_seq - c4_state->loss_window_seq;
+    c4_state->nb_lost_era = 0;
+    c4_state->loss_window_seq = next_seq;
+}
 
-        while (next_number < lost_packet_number) {
-            c4_state->smoothed_drop_rate *= (1.0 - PICOQUIC_SMOOTHED_LOSS_FACTOR);
-            next_number++;
-        }
-
-        c4_state->smoothed_drop_rate += (1.0 - c4_state->smoothed_drop_rate) * PICOQUIC_SMOOTHED_LOSS_FACTOR;
-        c4_state->last_lost_packet_number = lost_packet_number;
-    }
+/* Forget past losses, e.g., after a rate change */
+static void c4_loss_window_clear(picoquic_path_t* path_x, c4_state_t* c4_state)
+{
+    c4_state->nb_lost_era = 0;
+    c4_state->nb_lost_prev_era = 0;
+    c4_state->nb_sent_prev_era = 0;
+    c4_state->loss_window_seq = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
+    c4_state->smoothed_drop_rate = 0;
 }
 
 /* Compute the ECN alpha
@@ -493,6 +501,7 @@ static void c4_era_reset(
     c4_state->era_sequence = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
     c4_state->era_max_rtt = 0;
     c4_state->era_min_rtt = UINT64_MAX;
+    c4_loss_window_roll(path_x, c4_state);
     c4_state->alpha_1024_previous = c4_state->alpha_1024_current;
     c4_update_ecn_alpha(path_x, c4_state);
 }
@@ -511,6 +520,7 @@ static void c4_enter_initial(picoquic_path_t* path_x, c4_state_t* c4_state)
     c4_state->probe_level = C4_PROBE_LEVEL_DEFAULT;
     c4_state->alpha_1024_current = C4_ALPHA_INITIAL;
     c4_state->nb_packets_in_startup = 0;
+    c4_loss_window_clear(path_x, c4_state);
     c4_era_reset(path_x, c4_state);
     c4_state->nb_eras_no_increase = 0;
     c4_state->ecn_alpha = 0;
@@ -816,7 +826,7 @@ static void c4_exit_recovery(
     /* Reset the smoothed drop rate at the end of recovery.
     * so that the next measurements reflect the new parameters.
     */
-    c4_state->smoothed_drop_rate = 0;
+    c4_loss_window_clear(path_x, c4_state);
     /* Reset the ecn_alpha */
     c4_state->ecn_alpha = 0;
 
@@ -990,7 +1000,7 @@ static void c4_on_persistent_congestion(
         c4_state->seed_rate = c4_state->nominal_rate;
         c4_state->seed_cwin = PICOQUIC_BYTES_FROM_RATE(c4_state->nominal_max_rtt, c4_state->nominal_rate);
         c4_state->backlog_1024 = 0;
-        c4_state->smoothed_drop_rate = 0;
+        c4_loss_window_clear(path_x, c4_state);
         c4_state->recent_delay_excess = 0;
         c4_state->ecn_alpha = 0;
         c4_enter_resuming(path_x, c4_state);
@@ -1402,9 +1412,9 @@ void c4_notify(
                 /* Do not worry about loss of packets sent before entering recovery */
                 break;
             }
-            c4_update_loss_rate(c4_state, ack_state->lost_packet_number);
+            c4_update_loss_rate(path_x, c4_state);
 
-            if (c4_state->smoothed_drop_rate > c4_loss_threshold(c4_state)) {
+            if (c4_state->smoothed_drop_rate > C4_LOSS_THRESHOLD) {
                 if (c4_state->alg_state == c4_initial) {
                     c4_initial_handle_loss(path_x, c4_state);
                 }

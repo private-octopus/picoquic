@@ -3428,6 +3428,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(cc_ns_c4_sparse_loss)
+        {
+            int ret = cc_ns_c4_sparse_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(cc_ns_bad_scenario)
         {
             int ret = cc_ns_bad_scenario_test();

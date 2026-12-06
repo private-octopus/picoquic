@@ -284,6 +284,7 @@ static const picoquic_test_def_t test_table[] = {
     { "cc_ns_satellite", cc_ns_satellite_test },
     { "cc_ns_media", cc_ns_media_test },
     { "cc_ns_media_repeat", cc_ns_media_repeat_test },
+    { "cc_ns_c4_sparse_loss", cc_ns_c4_sparse_loss_test },
     { "cc_ns_bad_scenario", cc_ns_bad_scenario_test },
     { "cc_ns_no_connections", cc_ns_no_connections_test },
     { "cc_ns_bad_link_scenario", cc_ns_bad_link_scenario_test },

@@ -483,6 +483,7 @@ int cc_ns_bbr_inflight_hi_test(void);
 int cc_ns_satellite_test(void);
 int cc_ns_media_test(void);
 int cc_ns_media_repeat_test(void);
+int cc_ns_c4_sparse_loss_test(void);
 int cc_ns_bad_scenario_test(void);
 int cc_ns_no_connections_test(void);
 int cc_ns_bad_link_scenario_test(void);
