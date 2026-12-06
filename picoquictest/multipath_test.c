@@ -546,7 +546,8 @@ static int migration_amplification_test_one(int is_client_silent, int is_client_
             /* The server connection was deleted after its timeout */
             test_ctx->cnx_server = NULL;
         }
-        else if (victim_tuple->challenge_failed) {
+        else if (victim_tuple->challenge_failed || victim_tuple->is_server_rearmed) {
+            /* The server re-arm only follows a failure */
             is_victim_failed = 1;
         }
         nb_rounds++;
@@ -613,8 +614,9 @@ int migration_spoof_return_test(void)
 
 /* NAT rebinding during a download, then an outage that loses the first PATH_RESPONSE.
  * Data sent under the amplification limit must leave room for the challenge repeats. */
-static int migration_rebinding_outage_test_one(uint64_t outage_delay, uint64_t outage_duration, uint8_t cid_id)
+static int migration_rebinding_outage_test_one(uint64_t rebind_after, uint64_t outage_delay, uint64_t outage_duration, uint8_t cid_id, int is_multipath)
 {
+    picoquic_tp_t server_parameters;
     uint64_t simulated_time = 0;
     uint64_t loss_mask = 0;
     picoquic_test_tls_api_ctx_t* test_ctx = NULL;
@@ -624,19 +626,29 @@ static int migration_rebinding_outage_test_one(uint64_t outage_delay, uint64_t o
 
     initial_cid.id[2] = cid_id;
     ret = tls_api_init_ctx_ex(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
-        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, &initial_cid);
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, is_multipath, 0, &initial_cid);
 
     if (ret == 0 && test_ctx == NULL) {
         ret = -1;
     }
+    if (ret == 0 && is_multipath) {
+        multipath_init_params(&server_parameters, 0);
+        picoquic_set_default_tp(test_ctx->qserver, &server_parameters);
+        test_ctx->cnx_client->local_parameters.initial_max_path_id = 3;
+        ret = picoquic_start_client_cnx(test_ctx->cnx_client);
+    }
     if (ret == 0) {
         ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0 && is_multipath && !test_ctx->cnx_server->is_multipath_enabled) {
+        DBG_PRINTF("%s", "Multipath not negotiated");
+        ret = -1;
     }
     if (ret == 0) {
         ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_amplification, sizeof(test_scenario_amplification));
     }
     while (ret == 0 && nb_rounds < 100000 && test_ctx->cnx_server != NULL &&
-        test_ctx->cnx_server->path[0]->bytes_sent < 100000) {
+        test_ctx->cnx_server->path[0]->bytes_sent < rebind_after) {
         int was_active = 0;
         ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
         nb_rounds++;
@@ -676,15 +688,38 @@ static int migration_rebinding_outage_test_one(uint64_t outage_delay, uint64_t o
 int migration_rebinding_outage_test(void)
 {
     const uint64_t delays[] = { 2000, 20000, 60000 };
-    const uint64_t durations[] = { 30000, 300000 };
+    /* 1.5 s outlasts all challenge repeats: the failed tuple must be challenged again when the client resumes */
+    const uint64_t durations[] = { 30000, 300000, 1500000 };
+    const size_t nb_durations = sizeof(durations) / sizeof(durations[0]);
     int ret = 0;
 
     for (size_t i = 0; ret == 0 && i < sizeof(delays) / sizeof(delays[0]); i++) {
-        for (size_t j = 0; ret == 0 && j < sizeof(durations) / sizeof(durations[0]); j++) {
-            ret = migration_rebinding_outage_test_one(delays[i], durations[j], (uint8_t)(i * 2 + j));
+        for (size_t j = 0; ret == 0 && j < nb_durations; j++) {
+            ret = migration_rebinding_outage_test_one(100000, delays[i], durations[j], (uint8_t)(i * nb_durations + j), 0);
             if (ret != 0) {
                 DBG_PRINTF("Outage of %" PRIu64 " us after %" PRIu64 " us fails", durations[j], delays[i]);
             }
+        }
+    }
+    /* Late in the download the client only receives: the server must challenge the failed tuple again */
+    if (ret == 0) {
+        ret = migration_rebinding_outage_test_one(500000, 20000, 5000000, 0x20, 0);
+        if (ret != 0) {
+            DBG_PRINTF("%s", "Outage of 5 s after rebinding at 500 KB fails");
+        }
+    }
+    /* The server re-arm round also fails during 3 s: only the client packets after the outage restart the challenges */
+    if (ret == 0) {
+        ret = migration_rebinding_outage_test_one(100000, 20000, 3000000, 0x21, 0);
+        if (ret != 0) {
+            DBG_PRINTF("%s", "Outage of 3 s after rebinding at 100 KB fails");
+        }
+    }
+    /* With multipath and a single path, the failed path must be re-armed rather than abandoned */
+    for (size_t i = 0; ret == 0 && i < sizeof(delays) / sizeof(delays[0]); i++) {
+        ret = migration_rebinding_outage_test_one(100000, delays[i], 1500000, (uint8_t)(0x30 + i), 1);
+        if (ret != 0) {
+            DBG_PRINTF("Multipath outage of 1.5 s after %" PRIu64 " us fails", delays[i]);
         }
     }
     return ret;
