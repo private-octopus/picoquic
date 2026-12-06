@@ -416,11 +416,6 @@ static size_t picoquic_retransmit_needed_packet(picoquic_cnx_t* cnx, picoquic_pa
             /* if the packet did not require an acknowledgement, it can be safely
              * removed from the queue, and processing will move to the next packet.
              */
-
-            /* If ack only packets are lost, bundle a ping next time an ACK is sent on that path */
-            if (old_p->send_path != NULL && cnx->is_multipath_enabled) {
-                old_p->send_path->is_ack_lost = 1;
-            }
             /* The peer does not ACK this packet, so its timeout is not a loss: do not count it or notify the CC */
             picoquic_dequeue_retransmit_packet(cnx, pkt_ctx, old_p, 1, 0);
             length = 0;
@@ -863,11 +858,6 @@ static picoquic_packet_t* picoquic_process_lost_packet(picoquic_cnx_t* cnx, pico
         *length = 0;
     }
 
-    /* If ack only packets are lost, bundle a ping next time an ACK is sent on that path */
-    if (old_p->send_path != NULL && cnx->is_multipath_enabled) {
-        old_p->send_path->is_ack_lost = 1;
-    }
-
     if (ret != 0) {
         DBG_PRINTF("Copy before retransmit returns %d\n", ret);
     }
@@ -916,7 +906,8 @@ static void picoquic_count_and_notify_loss(
         cnx->nb_retransmission_total++;
     }
 
-    if (picoquic_is_packet_after_cc_reset(old_p)) {
+    /* The peer need not ACK a non ack-eliciting packet, so its loss is not a congestion signal */
+    if (picoquic_is_packet_after_cc_reset(old_p) && picoquic_is_packet_ack_eliciting(old_p)) {
         old_p->send_path->nb_losses_found++;
         if (timer_based_retransmit == 0) {
             if (old_p->send_path->nb_loss_ranges_found == 0 ||
@@ -1027,11 +1018,6 @@ static void picoquic_retransmit_path_packet_queue(picoquic_cnx_t* cnx,
             NULL, 0, &packet_is_pure_ack, &do_not_detect_spurious, 1, &length,
             &add_to_data_repeat_queue)) != 0) {
             DBG_PRINTF("Copy before retransmit returns %d\n", ret);
-        }
-
-        /* If ack only packets are lost, bundle a ping next time an ACK is sent on that path */
-        if (old_p->send_path != NULL && cnx->is_multipath_enabled) {
-            old_p->send_path->is_ack_lost = 1;
         }
 
         /* Update the number of bytes in transit and remove old packet from queue */

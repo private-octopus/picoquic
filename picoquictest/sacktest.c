@@ -1647,3 +1647,136 @@ int persistent_congestion_test(void)
     }
     return ret;
 }
+
+/* Stub CC algorithm counting loss notifications. */
+static uint64_t ack_only_loss_test_lost_number;
+static int ack_only_loss_test_nb_notify;
+
+static void ack_only_loss_test_notify(picoquic_cnx_t* UNUSED(cnx), picoquic_path_t* UNUSED(path_x),
+    picoquic_congestion_notification_t notification, picoquic_per_ack_state_t* ack_state, uint64_t UNUSED(current_time))
+{
+#ifdef _WINDOWS
+    UNREFERENCED_PARAMETER(cnx);
+    UNREFERENCED_PARAMETER(path_x);
+    UNREFERENCED_PARAMETER(current_time);
+#endif
+    if ((notification == picoquic_congestion_notification_repeat ||
+        notification == picoquic_congestion_notification_timeout) && ack_state != NULL) {
+        ack_only_loss_test_lost_number = ack_state->lost_packet_number;
+        ack_only_loss_test_nb_notify++;
+    }
+}
+
+static picoquic_congestion_algorithm_t ack_only_loss_test_alg = {
+    "ack_only_loss_test", 0xfd, 0, NULL, ack_only_loss_test_notify, NULL, NULL
+};
+
+/* The peer need not ACK an ACK only packet: its loss is not counted or notified to the CC, an ACK eliciting loss is. */
+int ack_only_loss_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_packet_t* packet = NULL;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+        picoquic_congestion_algorithm_t const* saved_alg = cnx->congestion_alg;
+        const uint64_t sent = PERSISTENT_CONGESTION_TEST_P_SENT;
+        uint64_t next_wake_time = UINT64_MAX;
+        size_t header_length = 0;
+
+        cnx->congestion_alg = &ack_only_loss_test_alg;
+        cnx->cnx_state = picoquic_state_ready;
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_variant = 5000;
+        ack_only_loss_test_nb_notify = 0;
+        ack_only_loss_test_lost_number = 0;
+        /* Both packets are 3 or more below the highest acked number, so both are declared lost. */
+        if (persistent_congestion_test_queue(cnx, 10, 0, sent) != 0 ||
+            persistent_congestion_test_queue(cnx, 11, 1, sent + 1000) != 0 ||
+            (packet = picoquic_create_packet(quic)) == NULL) {
+            ret = -1;
+        }
+        else {
+            pkt_ctx->highest_acknowledged = 20;
+            pkt_ctx->latest_time_acknowledged = sent + 10000;
+            pkt_ctx->send_sequence = 21;
+            (void)picoquic_retransmit_needed(cnx, picoquic_packet_context_application, path_x, sent + 50000,
+                &next_wake_time, packet, PICOQUIC_MAX_PACKET_SIZE, &header_length);
+            if (pkt_ctx->pending_first != NULL) {
+                DBG_PRINTF("%s", "Lost packets are still queued");
+                ret = -1;
+            }
+            else if (ack_only_loss_test_nb_notify != 1 || ack_only_loss_test_lost_number != 11) {
+                DBG_PRINTF("Expected 1 notification for packet 11, got %d, lost number %" PRIu64,
+                    ack_only_loss_test_nb_notify, ack_only_loss_test_lost_number);
+                ret = -1;
+            }
+            else if (path_x->nb_losses_found != 1 || path_x->total_bytes_lost != 40) {
+                DBG_PRINTF("Expected 1 loss of 40 bytes, got %" PRIu64 " losses, %" PRIu64 " bytes",
+                    path_x->nb_losses_found, path_x->total_bytes_lost);
+                ret = -1;
+            }
+        }
+        if (packet != NULL) {
+            picoquic_recycle_packet(quic, packet);
+        }
+        /* The stub has no delete function. */
+        cnx->congestion_alg = saved_alg;
+    }
+
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
+/* When only ACKs are sent, every second ACK only packet becomes a probe, at most once per RTT. */
+int ack_probe_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        const uint64_t rtt = 20000;
+        const uint64_t interval = 4 * rtt;
+        const uint64_t t0 = 1000000;
+        struct {
+            uint64_t time;
+            int is_ack_eliciting; /* Kind of packet sent at that time, after the check */
+            int expected;
+        } steps[] = {
+            { t0, 1, 0 }, /* Data packet */
+            { t0 + 1000, 0, 0 }, /* First ACK only packet: no probe */
+            { t0 + 2000, 0, 0 }, /* Second, but within 4 RTT of the data packet */
+            { t0 + interval - 1, 0, 0 }, /* Just before the 4 RTT interval */
+            { t0 + interval, 1, 1 }, /* 4 RTT after: probe, sent as ack-eliciting */
+            { t0 + interval + 1000, 0, 0 }, /* First ACK only after the probe */
+            { t0 + 2 * interval + 1000, 0, 1 }, /* Second, more than 4 RTT later: probe due, but sent as ACK only */
+            { t0 + 2 * interval + 2000, 0, 1 } /* Still due until an ack-eliciting packet is sent */
+        };
+
+        path_x->smoothed_rtt = rtt;
+        for (size_t i = 0; ret == 0 && i < sizeof(steps) / sizeof(steps[0]); i++) {
+            int needed = picoquic_is_ack_probe_needed(path_x, steps[i].time);
+            if (needed != steps[i].expected) {
+                DBG_PRINTF("Step %zu: probe needed %d, expected %d", i, needed, steps[i].expected);
+                ret = -1;
+            }
+            picoquic_update_ack_probe_state(path_x, steps[i].is_ack_eliciting, steps[i].time);
+        }
+    }
+
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}

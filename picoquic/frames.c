@@ -3281,7 +3281,6 @@ static picoquic_packet_t* picoquic_find_acked_packet(picoquic_packet_context_t* 
 
         pkt_ctx->highest_acknowledged = largest;
         pkt_ctx->highest_acknowledged_time = current_time;
-        pkt_ctx->ack_of_ack_requested = 0;
         *is_new_ack = 1;
 
         while (packet != NULL && packet->packet_next != NULL && packet->sequence_number < largest) {
@@ -3929,11 +3928,6 @@ static int picoquic_process_ack_range(
                     break;
                 }
 
-                if (old_path != NULL) {
-                    /* Reset the flags tracking loss of ack only packets and corresponding ping */
-                    old_path->is_ack_lost = 0;
-                    old_path->is_ack_expected = 0;
-                }
                 if (picoquic_is_packet_after_cc_reset(p)) {
                     old_path->delivered += p->length;
                     /* Track timer for the packet */

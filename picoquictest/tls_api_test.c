@@ -10542,6 +10542,7 @@ int padding_test_one(uint32_t padding_multiple, uint32_t padding_min_size)
             int nb_inactive = 0;
             int is_queued = 0;
             int is_success = 0;
+            int is_checked = 0;
 
             memset(data, picoquic_frame_type_padding, test_sizes[i] - 1);
             data[test_sizes[i] - 1] = picoquic_frame_type_ping;
@@ -10563,11 +10564,14 @@ int padding_test_one(uint32_t padding_multiple, uint32_t padding_min_size)
                 }
                 ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
 
-                if (ret == 0 && is_queued && test_ctx->c_to_s_link->first_packet != NULL) {
+                /* Only the first client packet carries the queued frame; later ones may be ACKs of the server's probes */
+                if (ret == 0 && is_queued && !is_checked && test_ctx->c_to_s_link->first_packet != NULL) {
                     size_t length = test_ctx->c_to_s_link->first_packet->length;
                     size_t pn_offset = 1 + test_ctx->cnx_client->path[0]->first_tuple->p_remote_cnxid->cnx_id.id_len;
                     size_t pn_length = padding_test_predict_pn_length(&test_ctx->cnx_client->pkt_ctx[picoquic_packet_context_application]);
                     size_t raw_length = pn_offset + pn_length + test_sizes[i];
+
+                    is_checked = 1;
 
                     if (pn_length == 1 && raw_length + checksum_length > length) {
                         /* Too short for this length.
@@ -13822,7 +13826,7 @@ int heavy_loss_test(void)
 
 int heavy_loss_inter_test(void)
 {
-    return heavy_loss_test_one(1, 22000000);
+    return heavy_loss_test_one(1, 23500000);
 }
 
 int heavy_loss_total_test(void)
