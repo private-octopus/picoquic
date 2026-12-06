@@ -123,7 +123,9 @@ static int set_openssl_sign_certificate_from_key(EVP_PKEY* pkey, ptls_context_t*
     }
     else {
         ret = ptls_openssl_init_sign_certificate(signer, pkey);
-        ctx->sign_certificate = &signer->super;
+        if (ret == 0) {
+            ctx->sign_certificate = &signer->super;
+        }
     }
 
     if (pkey != NULL) {
@@ -220,16 +222,45 @@ ptls_iovec_t* picoquic_openssl_get_certs_from_file(char const * file_name, size_
     *count = 0;
     if (chain != NULL) {
         X509* cert = NULL;
+        int is_failed = 0;
         memset(chain, 0, sizeof(ptls_iovec_t) * max_count);
         /* Load cert and convert to DER */
-        while (*count < max_count && (cert = PEM_read_bio_X509(bio_key, NULL, NULL, NULL)) != NULL) {
+        while (!is_failed && *count < max_count) {
+            ERR_set_mark();
+            cert = PEM_read_bio_X509(bio_key, NULL, NULL, NULL);
+            if (cert == NULL) {
+                unsigned long err = ERR_peek_last_error();
+                if (ERR_GET_LIB(err) == ERR_LIB_PEM && ERR_GET_REASON(err) == PEM_R_NO_START_LINE) {
+                    ERR_pop_to_mark();
+                }
+                else {
+                    ERR_clear_last_mark();
+                    is_failed = 1;
+                }
+                break;
+            }
+            ERR_clear_last_mark();
             int length = i2d_X509(cert, NULL);
-            unsigned char* cert_der = (unsigned char*)malloc(length);
+            unsigned char* cert_der = (length > 0) ? (unsigned char*)malloc(length) : NULL;
             unsigned char* tmp = cert_der;
-            i2d_X509(cert, &tmp);
+            if (cert_der == NULL || i2d_X509(cert, &tmp) != length || tmp != cert_der + length) {
+                free(cert_der);
+                is_failed = 1;
+            }
+            else {
+                chain[*count] = ptls_iovec_init(cert_der, length);
+                *count += 1;
+            }
             X509_free(cert);
-            chain[*count] = ptls_iovec_init(cert_der, length);
-            *count += 1;
+        }
+        if (is_failed) {
+            /* Never return a chain after a read or conversion error. */
+            for (size_t i = 0; i < *count; i++) {
+                free(chain[i].base);
+            }
+            free(chain);
+            chain = NULL;
+            *count = 0;
         }
     }
     BIO_free(bio_key);
@@ -284,7 +315,7 @@ ptls_verify_certificate_t* picoquic_openssl_get_certificate_verifier(char const*
         is_cert_store_not_empty);
 
     if (verifier == NULL) {
-        free_certificate_verifier_fn = NULL;
+        *free_certificate_verifier_fn = NULL;
     }
     else {
         verify_cert = &verifier->super;
@@ -299,25 +330,29 @@ ptls_verify_certificate_t* picoquic_openssl_get_certificate_verifier(char const*
 
 int picoquic_openssl_set_tls_root_certificates(ptls_context_t* ctx, ptls_iovec_t* certs, size_t count)
 {
+    int ret = 0;
     ptls_openssl_verify_certificate_t* verify_ctx = (ptls_openssl_verify_certificate_t*)ctx->verify_certificate;
 
-    for (size_t i = 0; i < count; ++i) {
+    if (verify_ctx == NULL || verify_ctx->cert_store == NULL) {
+        ret = -1;
+    }
+
+    for (size_t i = 0; ret == 0 && i < count; ++i) {
         uint8_t* cert_i_base = certs[i].base;
         X509* cert = d2i_X509(NULL, (const uint8_t**)&cert_i_base, (long)certs[i].len);
 
         if (cert == NULL) {
-            return -1;
+            ret = -1;
         }
-
-        if (X509_STORE_add_cert(verify_ctx->cert_store, cert) == 0) {
+        else {
+            if (X509_STORE_add_cert(verify_ctx->cert_store, cert) == 0) {
+                ret = -2;
+            }
             X509_free(cert);
-            return -2;
         }
-
-        X509_free(cert);
     }
 
-    return 0;
+    return ret;
 }
 
 /* Explain OPENSSL errors */

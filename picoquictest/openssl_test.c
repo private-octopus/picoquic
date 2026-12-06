@@ -51,13 +51,15 @@ ptls_iovec_t* picoquic_openssl_get_certs_from_file(char const* file_name, size_t
 #define TEST_CERT1 "certs\\tests\\cert.pem"
 #define TEST_CERT2 "certs\\tests\\chain.pem"
 #define TEST_CERT3 "certs\\tests\\fullchain.pem"
+#define TEST_CERT_BAD "certs\\tests\\malformed-chain.pem"
 #else
 #define TEST_CERT1 "certs/tests/cert.pem"
 #define TEST_CERT2 "certs/tests/chain.pem"
 #define TEST_CERT3 "certs/tests/fullchain.pem"
+#define TEST_CERT_BAD "certs/tests/malformed-chain.pem"
 #endif
 
-static int openssl_cert_test_one(char const * cert_file_name, int expected_count)
+static int openssl_cert_test_one(char const * cert_file_name, int expected_count, int expect_null)
 {
     /* Nothing to do, as the module is not loaded. */
     int ret = 0;
@@ -69,17 +71,12 @@ static int openssl_cert_test_one(char const * cert_file_name, int expected_count
     if (ret == 0) {
         ptls_iovec_t* certs_vec = picoquic_openssl_get_certs_from_file(cert_file_path, &count);
 
-        if ((int)count != expected_count) {
-            DBG_PRINTF("Expected %d certs for %s, got=%d", expected_count, cert_file_path, count);
+        if ((int)count != expected_count || (certs_vec == NULL) != expect_null) {
+            DBG_PRINTF("Unexpected certificate result for %s, count=%d, null=%d",
+                cert_file_path, (int)count, certs_vec == NULL);
             ret = -1;
         }
-        if (certs_vec == NULL) {
-            if (count > 0) {
-                DBG_PRINTF("No certificate vector for %s, count=%d", cert_file_path, count);
-                ret = -1;
-            }
-        }
-        else {
+        if (certs_vec != NULL) {
             for (size_t i = 0; i < count; i++) {
                 free(certs_vec[i].base);
                 certs_vec[i] = ptls_iovec_init(NULL, 0);
@@ -87,7 +84,7 @@ static int openssl_cert_test_one(char const * cert_file_name, int expected_count
             free(certs_vec);
         }
     }
-    return 0;
+    return ret;
 }
 
 
@@ -96,9 +93,10 @@ int openssl_cert_test(void)
     /* Nothing to do, as the module is not loaded. */
     int ret = 0;
 
-    if (openssl_cert_test_one(TEST_CERT1, 1) != 0 ||
-        openssl_cert_test_one(TEST_CERT2, 1) != 0 ||
-        openssl_cert_test_one(TEST_CERT3, 2) != 0) {
+    if (openssl_cert_test_one(TEST_CERT1, 1, 0) != 0 ||
+        openssl_cert_test_one(TEST_CERT2, 1, 0) != 0 ||
+        openssl_cert_test_one(TEST_CERT3, 2, 0) != 0 ||
+        openssl_cert_test_one(TEST_CERT_BAD, 0, 1) != 0) {
         ret = -1;
     }
     return ret;

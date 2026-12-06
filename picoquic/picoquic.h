@@ -799,14 +799,17 @@ int picoquic_refresh_tls_certificate(picoquic_quic_t* quic,
  */
 int picoquic_set_tls_root_certificates(picoquic_quic_t* quic, ptls_iovec_t* certs, size_t count);
 
-/* Tell the TLS stack to not attempt verifying certificates */
+/* Tell the TLS stack to not attempt verifying certificates.
+ * This is also the explicit opt-in to connect when a given root file failed to load. */
 void picoquic_set_null_verifier(picoquic_quic_t* quic);
 
 /* Set the policy applied when a client connection has no root certificate store to verify
- * against (no cert_root_file_name given to picoquic_create, or it failed to load). By
- * default (is_strict = 0) verification is silently disabled (fail open), preserved for
- * applications -- e.g. test setups -- that rely on it. With is_strict != 0,
- * picoquic_start_client_cnx refuses the connection instead of proceeding unverified. */
+ * against. If a cert_root_file_name was given to picoquic_create but did not load,
+ * picoquic_start_client_cnx always refuses the connection, unless picoquic_set_null_verifier
+ * was called. If no root file was given, by default (is_strict = 0) verification is
+ * silently disabled (fail open), preserved for applications -- e.g. test setups -- that
+ * rely on it. With is_strict != 0, picoquic_start_client_cnx refuses the connection
+ * instead of proceeding unverified. */
 void picoquic_set_client_cert_verification_policy(picoquic_quic_t* quic, int is_strict);
 
 /* Set the TLS private key(DER format) for the QUIC context. The caller is responsible for cleaning up the pointer. */

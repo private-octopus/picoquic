@@ -1211,6 +1211,8 @@ int picoquic_set_low_memory_mode(picoquic_quic_t* UNUSED(quic), int UNUSED(low_m
 void picoquic_set_null_verifier(picoquic_quic_t* quic) {
     PICOQUIC_THREAD_CHECK(quic);
     picoquic_dispose_verify_certificate_callback(quic);
+    /* Explicit opt-in to no verification, even if a root file failed to load */
+    quic->is_cert_root_file_failed = 0;
 }
 
 void picoquic_set_client_cert_verification_policy(picoquic_quic_t* quic, int is_strict) {
@@ -4396,6 +4398,10 @@ int picoquic_start_client_cnx(picoquic_cnx_t * cnx)
     if (!cnx->quic->is_cert_store_not_empty) {
         if (cnx->quic->is_cert_verification_strict) {
             picoquic_log_app_message(cnx, "No root crt list specified, and strict verification was requested -- refusing connection.\n");
+            return -1;
+        }
+        else if (cnx->quic->is_cert_root_file_failed) {
+            picoquic_log_app_message(cnx, "Root crt file could not be loaded -- refusing connection.\n");
             return -1;
         }
         else {

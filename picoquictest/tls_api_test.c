@@ -4162,6 +4162,53 @@ int tls_retry_token_valid_test(void)
     return ret;
 }
 
+/* A retry token submitted with the wrong rcid must not be registered as used */
+int tls_retry_token_bad_rcid_test(void)
+{
+    int ret = 0;
+    int is_new_token = 0;
+    struct sockaddr_in addr1;
+    picoquic_connection_id_t rcid = { { 1,1,1,1,1,1,1,1}, 8 };
+    picoquic_connection_id_t bad_rcid = { { 2,2,2,2,2,2,2,2,2}, 9 };
+    picoquic_connection_id_t odcid = { { 3,3,3,3,3,3,3,3}, 8 };
+    picoquic_connection_id_t odcid_found;
+    uint64_t current_time = 10000000000ull;
+    uint8_t token_buffer[128];
+    size_t token_size = 0;
+    picoquic_quic_t* quic = picoquic_create(8, NULL, NULL, NULL, PICOQUIC_TEST_ALPN, NULL, NULL, NULL, NULL, NULL,
+        current_time, NULL, NULL, test_ticket_encrypt_key, sizeof(test_ticket_encrypt_key));
+
+    if (quic == NULL) {
+        ret = -1;
+    }
+    else {
+        picoquic_set_test_address(&addr1, 0x01010101, 1234);
+        if (picoquic_prepare_retry_token(quic, (struct sockaddr*)&addr1, current_time, &odcid,
+            &rcid, 1, token_buffer, sizeof(token_buffer), &token_size) != 0) {
+            DBG_PRINTF("%s", "Cannot prepare the retry token");
+            ret = -1;
+        }
+        else if (picoquic_verify_retry_token(quic, (struct sockaddr*)&addr1, current_time, &is_new_token,
+            &odcid_found, &bad_rcid, 2, token_buffer, token_size, 1) == 0) {
+            DBG_PRINTF("%s", "Token accepted with the wrong rcid");
+            ret = -1;
+        }
+        else if (picoquic_verify_retry_token(quic, (struct sockaddr*)&addr1, current_time, &is_new_token,
+            &odcid_found, &rcid, 2, token_buffer, token_size, 1) != 0) {
+            DBG_PRINTF("%s", "Token rejected after an attempt with the wrong rcid");
+            ret = -1;
+        }
+        else if (picoquic_verify_retry_token(quic, (struct sockaddr*)&addr1, current_time, &is_new_token,
+            &odcid_found, &rcid, 2, token_buffer, token_size, 1) == 0) {
+            DBG_PRINTF("%s", "Token replay not detected");
+            ret = -1;
+        }
+        picoquic_free(quic);
+    }
+
+    return ret;
+}
+
 int tls_api_retry_test_one(int large_client_hello)
 {
     uint64_t simulated_time = 0;
@@ -5852,6 +5899,227 @@ int client_cert_verification_policy_test(void)
             }
             else if (cnx->cnx_state != picoquic_state_client_init) {
                 DBG_PRINTF("Strict policy unexpectedly changed the connection state to %d", cnx->cnx_state);
+                ret = -1;
+            }
+            picoquic_free(quic);
+        }
+    }
+
+    /* Default policy, but a root file was given and did not load: refuse instead of proceeding unverified. */
+    if (ret == 0) {
+        uint64_t simulated_time = 0;
+        picoquic_quic_t* quic = picoquic_create(8, NULL, NULL, "no-such-dir/no-such-root.crt", NULL, NULL,
+            NULL, NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
+
+        if (quic == NULL) {
+            DBG_PRINTF("%s", "Cannot create QUIC context");
+            ret = -1;
+        }
+        else {
+            picoquic_cnx_t* cnx = picoquic_create_cnx(quic, picoquic_null_connection_id, picoquic_null_connection_id,
+                NULL, 0, 0, PICOQUIC_TEST_SNI, "test", 1);
+            if (cnx == NULL) {
+                DBG_PRINTF("%s", "Cannot create client cnx");
+                ret = -1;
+            }
+            else if (picoquic_start_client_cnx(cnx) == 0) {
+                DBG_PRINTF("%s", "Missing root file did not refuse to start the connection");
+                ret = -1;
+            }
+            picoquic_free(quic);
+        }
+    }
+
+    return ret;
+}
+
+typedef struct st_verifier_ref_test_ctx_t {
+    ptls_verify_certificate_t super;
+    int free_count;
+} verifier_ref_test_ctx_t;
+
+static void verifier_ref_test_free(ptls_verify_certificate_t* verifier)
+{
+    ((verifier_ref_test_ctx_t*)verifier)->free_count++;
+}
+
+static int verifier_ref_test_add_roots(picoquic_quic_t* quic, int* add_ret)
+{
+    int ret = 0;
+    char root_file[512];
+    size_t count = 0;
+    ptls_iovec_t* chain = NULL;
+
+    if (picoquic_get_input_path(root_file, sizeof(root_file), picoquic_solution_dir, PICOQUIC_TEST_FILE_CERT_STORE) != 0 ||
+        (chain = picoquic_get_certs_from_file(root_file, &count)) == NULL || count == 0) {
+        DBG_PRINTF("%s", "Cannot load the test root certificates");
+        ret = -1;
+    }
+    else {
+        *add_ret = picoquic_set_tls_root_certificates(quic, chain, count);
+    }
+    if (chain != NULL) {
+        for (size_t i = 0; i < count; i++) {
+            free(chain[i].base);
+        }
+        free(chain);
+    }
+
+    return ret;
+}
+
+/* The verifier must survive certificate refresh, and roots can only be added to a provider verifier */
+int tls_verifier_refresh_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    char cert_file[512];
+    char key_file[512];
+    picoquic_quic_t* quic = NULL;
+
+    if (picoquic_get_input_path(cert_file, sizeof(cert_file), picoquic_solution_dir, PICOQUIC_TEST_FILE_SERVER_CERT) != 0 ||
+        picoquic_get_input_path(key_file, sizeof(key_file), picoquic_solution_dir, PICOQUIC_TEST_FILE_SERVER_KEY) != 0) {
+        DBG_PRINTF("%s", "Cannot set the certificate file names");
+        ret = -1;
+    }
+
+    /* Custom verifier with a free function: kept on refresh, freed exactly once, never used as a store */
+    if (ret == 0) {
+        verifier_ref_test_ctx_t custom;
+        int add_ret = 0;
+
+        memset(&custom, 0, sizeof(custom));
+
+        quic = picoquic_create(8, cert_file, key_file, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
+            NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
+        if (quic == NULL) {
+            DBG_PRINTF("%s", "Cannot create QUIC context");
+            ret = -1;
+        }
+        else {
+            picoquic_set_verify_certificate_callback(quic, &custom.super, verifier_ref_test_free);
+            if (picoquic_refresh_tls_certificate(quic, cert_file, key_file) != 0) {
+                DBG_PRINTF("%s", "Certificate refresh fails");
+                ret = -1;
+            }
+            else if (((ptls_context_t*)quic->tls_master_ctx)->verify_certificate != &custom.super) {
+                DBG_PRINTF("%s", "Custom verifier replaced by certificate refresh");
+                ret = -1;
+            }
+            else if (custom.free_count != 0) {
+                DBG_PRINTF("%s", "Custom verifier freed by certificate refresh");
+                ret = -1;
+            }
+            else if ((ret = verifier_ref_test_add_roots(quic, &add_ret)) == 0 && add_ret == 0) {
+                DBG_PRINTF("%s", "Roots added to a custom verifier");
+                ret = -1;
+            }
+            picoquic_free(quic);
+            if (ret == 0 && custom.free_count != 1) {
+                DBG_PRINTF("Custom verifier freed %d times", custom.free_count);
+                ret = -1;
+            }
+        }
+    }
+
+    /* Roots added in memory are kept on refresh */
+    if (ret == 0) {
+        int add_ret = -1;
+
+        quic = picoquic_create(8, cert_file, key_file, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
+            NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
+        if (quic == NULL) {
+            DBG_PRINTF("%s", "Cannot create QUIC context");
+            ret = -1;
+        }
+        else {
+            ptls_verify_certificate_t* verifier = NULL;
+
+            if ((ret = verifier_ref_test_add_roots(quic, &add_ret)) == 0 && add_ret != 0) {
+                DBG_PRINTF("Cannot add roots, ret = %d", add_ret);
+                ret = -1;
+            }
+            else if (ret == 0) {
+                verifier = ((ptls_context_t*)quic->tls_master_ctx)->verify_certificate;
+                if (picoquic_refresh_tls_certificate(quic, cert_file, key_file) != 0) {
+                    DBG_PRINTF("%s", "Certificate refresh fails");
+                    ret = -1;
+                }
+                else if (((ptls_context_t*)quic->tls_master_ctx)->verify_certificate != verifier ||
+                    !quic->is_cert_store_not_empty) {
+                    DBG_PRINTF("%s", "Verifier with added roots replaced by certificate refresh");
+                    ret = -1;
+                }
+            }
+            picoquic_free(quic);
+        }
+    }
+
+    /* Roots added after the null verifier was installed restore verification */
+    if (ret == 0) {
+        int add_ret = -1;
+
+        quic = picoquic_create(8, NULL, NULL, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
+            NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
+        if (quic == NULL) {
+            DBG_PRINTF("%s", "Cannot create QUIC context");
+            ret = -1;
+        }
+        else {
+            picoquic_set_null_verifier(quic);
+            if ((ret = verifier_ref_test_add_roots(quic, &add_ret)) == 0 && add_ret != 0) {
+                DBG_PRINTF("Cannot add roots after the null verifier, ret = %d", add_ret);
+                ret = -1;
+            }
+            else if (ret == 0 && (((ptls_context_t*)quic->tls_master_ctx)->verify_certificate == NULL ||
+                !quic->is_cert_store_not_empty)) {
+                DBG_PRINTF("%s", "Verification not restored by adding roots");
+                ret = -1;
+            }
+            picoquic_free(quic);
+        }
+    }
+
+    return ret;
+}
+
+/* A key type unknown to the signer must fail cleanly, without leaving a freed signer in the context */
+int tls_sign_cert_unsupported_key_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    char cert_file[512];
+    char key_file[512];
+    char bad_key_file[512];
+    picoquic_quic_t* quic = NULL;
+
+    if (picoquic_get_input_path(cert_file, sizeof(cert_file), picoquic_solution_dir, PICOQUIC_TEST_FILE_SERVER_CERT) != 0 ||
+        picoquic_get_input_path(key_file, sizeof(key_file), picoquic_solution_dir, PICOQUIC_TEST_FILE_SERVER_KEY) != 0 ||
+        picoquic_get_input_path(bad_key_file, sizeof(bad_key_file), picoquic_solution_dir, PICOQUIC_TEST_FILE_SERVER_KEY_UNSUPPORTED) != 0) {
+        DBG_PRINTF("%s", "Cannot set the certificate file names");
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        quic = picoquic_create(8, cert_file, bad_key_file, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
+            NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
+        if (quic != NULL) {
+            DBG_PRINTF("%s", "Context created with an unsupported key type");
+            picoquic_free(quic);
+            ret = -1;
+        }
+    }
+
+    if (ret == 0) {
+        quic = picoquic_create(8, cert_file, key_file, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
+            NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
+        if (quic == NULL) {
+            DBG_PRINTF("%s", "Cannot create QUIC context");
+            ret = -1;
+        }
+        else {
+            if (picoquic_refresh_tls_certificate(quic, cert_file, bad_key_file) == 0) {
+                DBG_PRINTF("%s", "Refresh accepted an unsupported key type");
                 ret = -1;
             }
             picoquic_free(quic);
