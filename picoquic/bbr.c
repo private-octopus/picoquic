@@ -614,6 +614,10 @@ static void BBROnInit(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, 
     memset(bbr_state, 0, sizeof(picoquic_bbr_state_t));
     bbr_state->option_string = option_string;
     bbr_state->inflight_hi = UINT64_MAX;
+    /* The path keeps its ECN totals across a CC reset: count only the marks reported after it */
+    bbr_state->ecn_ect0_last_round = path_x->ecn_ect0_total_remote;
+    bbr_state->ecn_ect1_last_round = path_x->ecn_ect1_total_remote;
+    bbr_state->ecn_ce_last_round = path_x->ecn_ce_total_remote;
     bbr_state->ecn_ce_last_ack = path_x->ecn_ce_total_remote;
 
     /* Support for the experimental options */

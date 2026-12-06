@@ -729,6 +729,7 @@ static const picoquic_test_def_t test_table[] = {
     { "prague_ecn_recovery", prague_ecn_recovery_test },
     { "cubic_abe", cubic_abe_test },
     { "bbr_ecn_ce_loss", bbr_ecn_ce_loss_test },
+    { "bbr_ecn_ce_reset", bbr_ecn_ce_reset_test },
     { "cc_algo_reset", cc_algo_reset_test },
     { "cc_common_slow_start_increase", cc_common_slow_start_increase_test },
     { "initial_race", initial_race_test },
