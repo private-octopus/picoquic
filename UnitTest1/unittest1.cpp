@@ -4077,6 +4077,16 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+        TEST_METHOD(bbr_ecn_ce_loss) {
+            int ret = bbr_ecn_ce_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(bbr_ecn_ce_reset) {
+            int ret = bbr_ecn_ce_reset_test();
+
+            Assert::AreEqual(ret, 0);
+        }
         TEST_METHOD(cc_algo_reset) {
             int ret = cc_algo_reset_test();
 
