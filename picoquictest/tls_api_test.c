@@ -7735,6 +7735,77 @@ int migration_test_scenario(test_api_stream_desc_t * scenario, size_t size_of_sc
     return ret;
 }
 
+/* A client probe has no anti-amplification limit, so the datagram with its PATH_CHALLENGE
+ * is padded to at least 1200 bytes (RFC 9000 section 8.2.1). */
+int migration_probe_padding_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    struct sockaddr_in new_addr;
+    int is_probe_sent = 0;
+    int ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, NULL, 8, 0, 0, 0);
+
+    memset(&new_addr, 0, sizeof(new_addr));
+    if (ret == 0 && test_ctx == NULL) {
+        ret = PICOQUIC_ERROR_MEMORY;
+    }
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0) {
+        ret = tls_api_synch_to_empty_loop(test_ctx, &simulated_time, 2048, 1, 1);
+    }
+    if (ret == 0) {
+        new_addr = test_ctx->client_addr;
+        new_addr.sin_port += 23;
+        ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*)&test_ctx->server_addr,
+            (struct sockaddr*)&new_addr, simulated_time);
+    }
+    for (int i = 0; ret == 0 && !is_probe_sent && i < 16; i++) {
+        uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
+        size_t length = 0;
+        struct sockaddr_storage addr_to = { 0 };
+        struct sockaddr_storage addr_from = { 0 };
+        int if_index = 0;
+
+        ret = picoquic_prepare_packet_ex(test_ctx->cnx_client, simulated_time, buffer, sizeof(buffer), &length,
+            &addr_to, &addr_from, &if_index, NULL);
+        if (ret == 0 && length > 0 &&
+            picoquic_compare_addr((struct sockaddr*)&addr_from, (struct sockaddr*)&new_addr) == 0) {
+            picoquic_tuple_t* tuple = test_ctx->cnx_client->path[0]->first_tuple;
+
+            is_probe_sent = 1;
+            while (tuple != NULL && picoquic_compare_addr((struct sockaddr*)&tuple->local_addr, (struct sockaddr*)&new_addr) != 0) {
+                tuple = tuple->next_tuple;
+            }
+            if (tuple == NULL || tuple == test_ctx->cnx_client->path[0]->first_tuple || tuple->challenge_repeat_count == 0) {
+                DBG_PRINTF("%s", "The datagram from the new address holds no PATH_CHALLENGE");
+                ret = -1;
+            }
+            else if (length < PICOQUIC_ENFORCED_INITIAL_MTU) {
+                DBG_PRINTF("Probe of %d bytes, below %d", (int)length, PICOQUIC_ENFORCED_INITIAL_MTU);
+                ret = -1;
+            }
+        }
+        else if (ret == 0 && length == 0) {
+            uint64_t next_time = picoquic_get_next_wake_time(test_ctx->qclient, simulated_time);
+            simulated_time = (next_time > simulated_time) ? next_time : simulated_time + 1000;
+        }
+    }
+    if (ret == 0 && !is_probe_sent) {
+        DBG_PRINTF("%s", "The client sent no probe from the new address");
+        ret = -1;
+    }
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+        test_ctx = NULL;
+    }
+
+    return ret;
+}
+
 /* A tuple gets its local CID from the first packet that reaches it, so promoting it never
  * leaves path[0] without one, even inside the packet that carries the PATH_RESPONSE. */
 int migration_tuple_local_cid_test(void)
