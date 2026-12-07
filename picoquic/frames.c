@@ -4828,7 +4828,8 @@ void picoquic_update_max_stream_ID_local(picoquic_cnx_t* cnx, picoquic_stream_he
 {
     if (cnx->client_mode != IS_CLIENT_STREAM_ID(stream->stream_id) && !stream->max_stream_updated) {
         /* This is a remotely initiated stream */
-        if (stream->consumed_offset >= stream->fin_offset && (stream->fin_received || stream->reset_received)) {
+        if ((stream->fin_received && stream->consumed_offset >= stream->fin_offset) ||
+            (stream->reset_received && stream->consumed_offset >= stream->reset_offset)) {
             /* Receive is complete */
             if (IS_BIDIR_STREAM_ID(stream->stream_id)) {
                 if (stream->fin_sent || stream->reset_sent)
