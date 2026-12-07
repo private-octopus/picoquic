@@ -3088,15 +3088,17 @@ int stream_fin_below_received_test(void)
     return ret;
 }
 
-static int stream_fin_after_reset_direct_cb(picoquic_cnx_t* cnx, uint64_t stream_id, int fin,
-    const uint8_t* bytes, uint64_t offset, size_t length, void* direct_receive_ctx)
+static int stream_fin_after_reset_direct_cb(picoquic_cnx_t* UNUSED(cnx), uint64_t UNUSED(stream_id), int fin,
+    const uint8_t* UNUSED(bytes), uint64_t UNUSED(offset), size_t UNUSED(length), void* UNUSED(direct_receive_ctx))
 {
+#ifdef _WINDOWS
     UNREFERENCED_PARAMETER(cnx);
     UNREFERENCED_PARAMETER(stream_id);
     UNREFERENCED_PARAMETER(bytes);
     UNREFERENCED_PARAMETER(offset);
     UNREFERENCED_PARAMETER(length);
     UNREFERENCED_PARAMETER(direct_receive_ctx);
+#endif
     return (fin) ? PICOQUIC_STREAM_RECEIVE_COMPLETE : 0;
 }
 
