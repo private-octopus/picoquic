@@ -3277,3 +3277,126 @@ int reset_stream_credit_test(void)
     }
     return ret;
 }
+
+/* Connection flow control credit for streams that the peer resets: all bytes up to the final size count
+ * as received once the reset is signalled, so that MAX_DATA keeps growing when data was lost. */
+#define RESET_DATA_CREDIT_LIMIT 0x10000
+#define RESET_DATA_CREDIT_SIZE 20000
+
+static int reset_data_credit_check(picoquic_cnx_t* cnx, uint64_t nb_bytes, char const* step)
+{
+    int ret = 0;
+
+    if (cnx->data_received != nb_bytes) {
+        DBG_PRINTF("%s: %" PRIu64 " bytes counted, expected %" PRIu64, step, cnx->data_received, nb_bytes);
+        ret = -1;
+    }
+    return ret;
+}
+
+/* Each stream uses more than a quarter of the limit, so the next packet must carry a MAX_DATA frame. */
+static int reset_data_credit_check_max(picoquic_cnx_t* cnx, uint64_t nb_bytes, char const* step, uint64_t* simulated_time)
+{
+    int ret = reset_data_credit_check(cnx, nb_bytes, step);
+
+    if (ret == 0 && (ret = stream_data_nodes_prepare(cnx, 1, simulated_time)) == 0 &&
+        cnx->maxdata_local != nb_bytes + RESET_DATA_CREDIT_LIMIT) {
+        DBG_PRINTF("%s: MAX_DATA %" PRIu64 ", expected %" PRIu64, step, cnx->maxdata_local, nb_bytes + RESET_DATA_CREDIT_LIMIT);
+        ret = -1;
+    }
+    return ret;
+}
+
+int reset_data_credit_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t nb_bytes = 0;
+    reset_after_fin_ctx_t cb_ctx;
+    int ret = tls_api_init_ctx(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0);
+
+    memset(&cb_ctx, 0, sizeof(cb_ctx));
+    if (ret == 0) {
+        picoquic_set_max_data_control(test_ctx->qserver, RESET_DATA_CREDIT_LIMIT);
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0 && (cnx = test_ctx->cnx_server) == NULL) {
+        ret = -1;
+    }
+    /* MAX_DATA is only sent in the ready state. */
+    for (int i = 0; ret == 0 && cnx->cnx_state != picoquic_state_ready; i++) {
+        int was_active = 0;
+        if (i >= 100) {
+            DBG_PRINTF("Server not ready, state %d", cnx->cnx_state);
+            ret = -1;
+        }
+        else {
+            ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
+        }
+    }
+    if (ret == 0) {
+        picoquic_set_callback(cnx, reset_after_fin_callback, &cb_ctx);
+        cnx->is_reset_stream_at_enabled = 1;
+        ret = reset_data_credit_check(cnx, 0, "Start");
+    }
+    /* Stream 2: the end of the data is missing. */
+    if (ret == 0 && (ret = reset_after_fin_stream(cnx, 2, 0, 10, 0, simulated_time)) == 0 &&
+        (ret = reset_after_fin_reset(cnx, 2, RESET_DATA_CREDIT_SIZE, simulated_time)) == 0) {
+        nb_bytes += RESET_DATA_CREDIT_SIZE;
+        ret = reset_data_credit_check_max(cnx, nb_bytes, "End missing", &simulated_time);
+    }
+    /* Stream 6: there is a gap before the data. */
+    if (ret == 0 && (ret = reset_after_fin_stream(cnx, 6, 10, 10, 0, simulated_time)) == 0 &&
+        (ret = reset_after_fin_reset(cnx, 6, RESET_DATA_CREDIT_SIZE, simulated_time)) == 0) {
+        nb_bytes += RESET_DATA_CREDIT_SIZE;
+        ret = reset_data_credit_check_max(cnx, nb_bytes, "Start missing", &simulated_time);
+    }
+    /* Stream 10: no data was received. A repeated reset is not counted again. */
+    if (ret == 0 && (ret = reset_after_fin_reset(cnx, 10, RESET_DATA_CREDIT_SIZE, simulated_time)) == 0 &&
+        (ret = reset_after_fin_reset(cnx, 10, RESET_DATA_CREDIT_SIZE, simulated_time)) == 0) {
+        nb_bytes += RESET_DATA_CREDIT_SIZE;
+        ret = reset_data_credit_check_max(cnx, nb_bytes, "No data", &simulated_time);
+    }
+    /* Stream 14: RESET_STREAM_AT: the missing bytes are counted once the reliable size is received. */
+    if (ret == 0 && (ret = reset_credit_reset_at(cnx, 14, RESET_DATA_CREDIT_SIZE, 10, simulated_time)) == 0 &&
+        (ret = reset_data_credit_check(cnx, nb_bytes, "Reliable data missing")) == 0 &&
+        (ret = reset_after_fin_stream(cnx, 14, 0, 10, 0, simulated_time)) == 0) {
+        nb_bytes += RESET_DATA_CREDIT_SIZE;
+        ret = reset_data_credit_check_max(cnx, nb_bytes, "Reliable data received", &simulated_time);
+    }
+    /* Stream 0: our side is open, so the stream remains. Data that fills the gap after the reset is not counted again. */
+    if (ret == 0 && (ret = reset_after_fin_stream(cnx, 0, 10, 10, 0, simulated_time)) == 0 &&
+        (ret = reset_after_fin_reset(cnx, 0, RESET_DATA_CREDIT_SIZE, simulated_time)) == 0) {
+        nb_bytes += RESET_DATA_CREDIT_SIZE;
+        if ((ret = reset_data_credit_check_max(cnx, nb_bytes, "Bidir", &simulated_time)) == 0 &&
+            (ret = reset_after_fin_stream(cnx, 0, 0, 10, 0, simulated_time)) == 0) {
+            ret = reset_data_credit_check(cnx, nb_bytes, "Bidir, late data");
+        }
+    }
+    /* Stream 4: discarded by the application before the reset. */
+    if (ret == 0 && (ret = reset_after_fin_stream(cnx, 4, 0, 10, 0, simulated_time)) == 0 &&
+        (ret = picoquic_discard_stream(cnx, 4, 0)) == 0 &&
+        (ret = reset_after_fin_reset(cnx, 4, RESET_DATA_CREDIT_SIZE, simulated_time)) == 0) {
+        nb_bytes += RESET_DATA_CREDIT_SIZE;
+        ret = reset_data_credit_check_max(cnx, nb_bytes, "Discarded", &simulated_time);
+    }
+    /* Stream 8: all the data and the FIN were received: the reset adds nothing. */
+    if (ret == 0 && (ret = reset_after_fin_stream(cnx, 8, 0, 10, 1, simulated_time)) == 0 &&
+        (ret = reset_after_fin_reset(cnx, 8, 10, simulated_time)) == 0) {
+        nb_bytes += 10;
+        ret = reset_data_credit_check(cnx, nb_bytes, "All received, then reset");
+    }
+    /* Nothing is outstanding: the bytes used by the peer are the bytes counted. */
+    if (ret == 0 && cnx->offset_received != nb_bytes) {
+        DBG_PRINTF("%" PRIu64 " bytes used, expected %" PRIu64, cnx->offset_received, nb_bytes);
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
