@@ -580,6 +580,7 @@ typedef struct st_picoquic_quic_t {
     unsigned int server_busy : 1;
     unsigned int is_cert_store_not_empty : 1;
     unsigned int is_cert_verification_strict : 1; /* refuse client cnx instead of fail-open if no root cert store is configured */
+    unsigned int is_cert_root_file_failed : 1; /* a root cert file was given but did not load */
     unsigned int use_long_log : 1;
     unsigned int should_close_log : 1;
     unsigned int enable_sslkeylog : 1; /* Enable the SSLKEYLOG feature */
@@ -651,7 +652,7 @@ typedef struct st_picoquic_quic_t {
     void ** retry_integrity_verify_ctx;
 
     struct st_ptls_verify_certificate_t * verify_certificate_callback;
-    picoquic_free_verify_certificate_ctx free_verify_certificate_callback_fn;
+    struct st_picoquic_verifier_ref_t* verifier_ref; /* verifier owner, if the master context has no reference */
 
     picoquic_tp_t default_tp;
 
