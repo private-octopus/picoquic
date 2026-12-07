@@ -1637,6 +1637,56 @@ int c4_seed_backoff_test(void)
     return ret;
 }
 
+/* A slow C4 flow gets small ACKs: 2 CE marks among 4 packets must not count as a 50% marking rate and cut the rate */
+int c4_ecn_small_ack_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+        uint64_t state = 0;
+        uint64_t param = 0;
+        uint64_t state_before = 0;
+
+        picoquic_set_congestion_algorithm(cnx, c4_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+        ack_state.nb_bytes_acknowledged = 200000;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_seed_cwin,
+            &ack_state, simulated_time);
+        pkt_ctx->highest_acknowledged = 1000;
+        memset(&ack_state, 0, sizeof(ack_state));
+        /* Two era ends while resuming, then one in recovery: C4 is cruising */
+        for (int i = 0; i < 3; i++) {
+            simulated_time += 20000;
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
+                &ack_state, simulated_time);
+        }
+        cnx->congestion_alg->alg_observe(path_x, &state_before, &param);
+        pkt_ctx->ecn_ect1_total_remote += 2;
+        pkt_ctx->ecn_ce_total_remote += 2;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_ecn_ec,
+            &ack_state, simulated_time);
+        cnx->congestion_alg->alg_observe(path_x, &state, &param);
+        /* A congestion signal moves C4 from cruising (2) to recovery (1) */
+        if (state_before != 2 || state != 2) {
+            DBG_PRINTF("c4 state %" PRIu64 " -> %" PRIu64 " on 2 CE marks among 4 packets, expected cruising (2) throughout",
+                state_before, state);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 /* Exercise two prague paths that no other test reaches: the per-path packet context used in
  * multipath mode (picoquic_prague_get_pkt_ctx's alternate branch), and an explicit reset
  * notification (e.g. sent on PMTU blackhole recovery). */

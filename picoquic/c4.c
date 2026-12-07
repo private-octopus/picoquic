@@ -141,7 +141,6 @@ typedef struct st_c4_state_t {
     uint64_t ecn_alpha; /* average marking rate */
     uint64_t ecn_ect1; /* running total of ect1 marks */
     uint64_t ecn_ce; /* running total of ce marks */
-    uint64_t ecn_threshold; /* Congestion notified if ecn_alpha > ecn_threshold */
 
     unsigned int congestion_notified : 1;
     unsigned int push_was_not_limited : 1;
@@ -224,71 +223,45 @@ void c4_logger(picoquic_path_t* path_x, uint64_t rate_measurement, c4_state_t* c
 #define C4_LOGGER(path_x, rate_measurement, c4_state, ack_state, beta, congestion_mode)
 #endif
 
-/* The sensitivity function provides a value from 0 to 1
-* indicating how sensitive this flow is to congestion event.
-* The idea is that flow consuming lots of resource should react
-* faster than flow that consume little, leading eventually
-* to good sharing of resource.
-* 
-* The sensitivity will be directly translated into a packet
-* loss detection threshold. We want that threshold to be very
-* high at low data rates (lower than 50kB/s), about 2% at
-* high data rate (matching the sensitivity of BBR), and 
-* about 5% at intermediate rates (1MBps), with slopes
-* in between. We assume that the loss threshold is computed as:
-*
-* Threshold = 2% + (1-sensitivity)*50%
-* 
-* This gives us the curve points:
-* - 0 to 50kB/s: 0
-* - 1MB/s: (1-0.03/0.5) = 0.94, approximate to 963/1024
-* - 10MB/s: 1
-*/
+/* Sensitivity, 0 to 1024, grows with the log of the nominal rate: flows that use more react more */
+#define C4_SENSITIVITY_RATE_MIN 64000 /* 512 kb/s, sensitivity 0 */
+#define C4_SENSITIVITY_RATE_MAX 12500000 /* 100 Mb/s, sensitivity 1024 */
+#define C4_DELAY_THRESHOLD_1024 64 /* Delay threshold, 1/16th of nominal max RTT */
+#define C4_ECN_THRESHOLD_1024 96 /* CE marking rate that signals congestion, 9.4% */
+#define C4_ECN_MIN_SAMPLE 16 /* ECN counts needed to update alpha: small ACKs of slow flows would over-weight a single mark */
+
+/* Log2 of x times 16, with linear interpolation between powers of 2 */
+static uint64_t c4_log2_16(uint64_t x)
+{
+    uint64_t n = 0;
+    while ((x >> n) > 1) {
+        n++;
+    }
+    return 16 * n + ((x << 4) >> n) - 16;
+}
 
 static uint64_t c4_sensitivity_1024(c4_state_t* c4_state)
 {
-    uint64_t sensitivity = 1024;
-    if (c4_state->nominal_rate < 50000) {
-        sensitivity = 0;
-    }
-    else if (c4_state->nominal_rate > 10000000) {
+    uint64_t sensitivity = 0;
+    if (c4_state->nominal_rate >= C4_SENSITIVITY_RATE_MAX) {
         sensitivity = 1024;
     }
-    else if (c4_state->nominal_rate < 1000000) {
-        sensitivity = (c4_state->nominal_rate - 50000) * 963 / 950000;
-    }
-    else {
-        sensitivity = 963 + ((c4_state->nominal_rate - 1000000) * 61 / 9000000);
+    else if (c4_state->nominal_rate > C4_SENSITIVITY_RATE_MIN) {
+        uint64_t log_min = c4_log2_16(C4_SENSITIVITY_RATE_MIN);
+        uint64_t log_max = c4_log2_16(C4_SENSITIVITY_RATE_MAX);
+        sensitivity = (c4_log2_16(c4_state->nominal_rate) - log_min) * 1024 / (log_max - log_min);
     }
     return sensitivity;
 }
 
-/* Compute the delay threshold for declaring congestion,
-* as the min of RTT/8 and c4_DELAY_THRESHOLD_MAX (25 ms) 
- */
-
+/* Delay threshold for declaring congestion: RTT/16, at most C4_DELAY_THRESHOLD_MAX (25 ms) */
 uint64_t c4_delay_threshold(c4_state_t* c4_state)
 {
-    uint64_t sensitivity = c4_sensitivity_1024(c4_state);
-    uint64_t fraction = 64 + MULT1024(1024 - sensitivity, 196);
-    uint64_t delay = MULT1024(fraction, c4_state->nominal_max_rtt);
+    uint64_t delay = MULT1024(C4_DELAY_THRESHOLD_1024, c4_state->nominal_max_rtt);
     if (delay > C4_DELAY_THRESHOLD_MAX) {
         delay = C4_DELAY_THRESHOLD_MAX;
     }
     return delay;
-}
-
-/* Compute the ECNmarking threshold for declaring a congestion event.
-* The marking threshold should be large if the sensitivity is small --
-* maybe 25%, and smaller if the sensitivity is large -- maybe 12.5%.
-*/
-uint64_t c4_ecn_threshold(c4_state_t* c4_state)
-{
-    uint64_t sensitivity = c4_sensitivity_1024(c4_state);
-
-    uint64_t ecn_threshold = 192 - MULT1024(sensitivity, 96);
-
-    return ecn_threshold;
 }
 
 /* Compute the loss rate over the current and previous eras */
@@ -337,10 +310,9 @@ static void c4_update_ecn_alpha(picoquic_path_t* path_x, c4_state_t* c4_state)
     int64_t delta_ect1 = pkt_ctx->ecn_ect1_total_remote - c4_state->ecn_ect1;
     int64_t delta_ce = pkt_ctx->ecn_ce_total_remote - c4_state->ecn_ce;
 
-    c4_state->ecn_ect1 = pkt_ctx->ecn_ect1_total_remote;
-    c4_state->ecn_ce = pkt_ctx->ecn_ce_total_remote;
-
-    if (delta_ce > 0 || delta_ect1 > 0) {
+    if (delta_ce + delta_ect1 >= C4_ECN_MIN_SAMPLE) {
+        c4_state->ecn_ect1 = pkt_ctx->ecn_ect1_total_remote;
+        c4_state->ecn_ce = pkt_ctx->ecn_ce_total_remote;
         frac = (delta_ce * 1024) / (delta_ce + delta_ect1);
 
         if (frac > c4_state->ecn_alpha && frac >= 512) {
@@ -1206,19 +1178,9 @@ static void c4_notify_congestion(
     uint64_t beta = C4_BETA_LOSS_1024;
     c4_state->congestion_notified = 1;
 
-    if (c_mode == c4_congestion_loss) {
-        /* Make amount of slow down function of sensitivity,
-        * for better fairness between C4 connections.
-        */
-        beta = (C4_BETA_LOSS_1024 + MULT1024(c4_sensitivity_1024(c4_state), C4_BETA_LOSS_1024))/2;
-    }
-    else if (c_mode == c4_congestion_ecn) {
-        /* Apply proportional reduction.
-         * The threshold value is a function of sensitivity, and thus the reduction
-         * incorporates a sensitivity factor. There is no obvious need for
-         * additional sensitivity related factors.
-         */
-        beta = (c4_state->ecn_alpha - c4_state->ecn_threshold) * 1024 / c4_state->ecn_threshold;
+    if (c_mode == c4_congestion_ecn) {
+        /* Apply proportional reduction. */
+        beta = (c4_state->ecn_alpha - C4_ECN_THRESHOLD_1024) * 1024 / C4_ECN_THRESHOLD_1024;
         if (beta > C4_BETA_LOSS_1024) {
             /* capping beta to the standard 1/4th. */
             beta = C4_BETA_LOSS_1024;
@@ -1240,7 +1202,8 @@ static void c4_notify_congestion(
         /* Clear the excess delay to avoid spurious delay measurements */
         c4_state->recent_delay_excess = 0;
     }
-
+    /* Scale the back-off by (1 + sensitivity)/2, so faster flows give back more: fairness between C4 flows */
+    beta = (beta + MULT1024(c4_sensitivity_1024(c4_state), beta)) / 2;
 
     if (c4_state->alg_state == c4_recovery) {
         if (c4_state->alpha_1024_current == C4_ALPHA_RECOVER_1024) {
@@ -1392,9 +1355,8 @@ void c4_notify(
             break;
         case picoquic_congestion_notification_ecn_ec:
             /* TODO: ECN is special? Implement the prague logic */
-            c4_state->ecn_threshold = c4_ecn_threshold(c4_state);
             c4_update_ecn_alpha(path_x, c4_state);
-            if (c4_state->ecn_alpha > c4_state->ecn_threshold) {
+            if (c4_state->ecn_alpha > C4_ECN_THRESHOLD_1024) {
                 if (c4_state->alg_state == c4_initial) {
                     if (c4_state->recent_delay_excess > 0
                         && c4_state->nb_eras_no_increase > 1
