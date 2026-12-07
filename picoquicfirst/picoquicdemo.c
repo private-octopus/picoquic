@@ -249,6 +249,7 @@ int demoserver_post_callback(picoquic_cnx_t* UNUSED(cnx),
         }
         break;
     case picohttp_callback_reset: /* stream is abandoned */
+    case picohttp_callback_free: /* stream is deleted */
         stream_ctx->path_callback = NULL;
         stream_ctx->path_callback_ctx = NULL;
 
