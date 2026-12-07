@@ -1639,6 +1639,8 @@ typedef struct st_picoquic_ack_frame_data_t {
     unsigned int is_set; /* At least one packet sent after the last CC reset was acked */
     unsigned int is_new_ack; /* The largest packet acked by the frame was not acked before */
     uint64_t data_acked;
+    uint64_t nb_acked_after_reset; /* Packets of the acked path sent after the last CC reset, newly acked */
+    uint64_t nb_acked_before_reset; /* Packets of the acked path sent before the last CC reset, newly acked */
     uint64_t previous_highest_acked; /* Highest number acked before this frame */
     unsigned int is_previous_set; /* The frame advanced a known highest ack */
     int nb_gaps; /* Gaps recorded, most recent first */

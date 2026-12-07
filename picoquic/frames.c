@@ -3162,6 +3162,7 @@ void picoquic_record_ack_packet_data(picoquic_ack_frame_data_t* ack_data, picoqu
             ack_data->rs_is_path_limited = 1;
         }
         ack_data->data_acked += acked_packet->length;
+        ack_data->nb_acked_after_reset++;
     }
 }
 
@@ -3950,6 +3951,9 @@ static int picoquic_process_ack_range(
                         old_path->mtu_probe_sent = 0;
                     }
                 }
+                else if (old_path != NULL && old_path == ack_data->acked_path) {
+                    ack_data->nb_acked_before_reset++;
+                }
 
                 /* If the packet contained an ACK frame, perform the ACK of ACK pruning logic.
                  * Record stream data as acknowledged, signal datagram frames as acknowledged.
@@ -4151,12 +4155,27 @@ const uint8_t* picoquic_decode_ack_frame(picoquic_cnx_t* cnx, const uint8_t* byt
             delta_ce = ecnx3[2] - pkt_ctx->ecn_ce_total_remote;
             pkt_ctx->ecn_ce_total_remote = ecnx3[2];
         }
+        if (!is_ecn_after_cc_reset) {
+            /* Path totals feed congestion control: skip marks on packets sent before the last CC reset */
+            delta_ect0 = 0;
+            delta_ect1 = 0;
+            delta_ce = 0;
+        }
+        else if (ack_data.nb_acked_before_reset > 0) {
+            /* The frame also acks packets sent before the reset: charge at most one mark per newly acked later packet */
+            uint64_t nb_eligible = ack_data.nb_acked_after_reset;
+            delta_ce = (delta_ce > nb_eligible) ? nb_eligible : delta_ce;
+            nb_eligible -= delta_ce;
+            delta_ect0 = (delta_ect0 > nb_eligible) ? nb_eligible : delta_ect0;
+            nb_eligible -= delta_ect0;
+            delta_ect1 = (delta_ect1 > nb_eligible) ? nb_eligible : delta_ect1;
+        }
         if (pc == picoquic_packet_context_application && ecn_ack_path != NULL) {
             ecn_ack_path->ecn_ect0_total_remote += delta_ect0;
             ecn_ack_path->ecn_ect1_total_remote += delta_ect1;
             ecn_ack_path->ecn_ce_total_remote += delta_ce;
         }
-        if (delta_ce > 0 && cnx->congestion_alg != NULL && is_ecn_after_cc_reset) {
+        if (delta_ce > 0 && cnx->congestion_alg != NULL) {
             picoquic_per_ack_state_t ack_state = { 0 };
             ack_state.pc = pc;
             ack_state.lost_packet_number = largest_in_path;
