@@ -260,6 +260,7 @@ typedef struct st_picoquic_bbr_state_t {
     unsigned int loss_in_round : 1;
     unsigned int loss_round_start : 1;
     unsigned int startup_inflight_too_high_in_round : 1;
+    unsigned int startup_ce_in_round : 1;
     uint64_t startup_loss_ranges_in_round;
     uint64_t loss_round_delivered;
 
@@ -1225,7 +1226,7 @@ static int IsInflightTooHigh(picoquic_bbr_state_t* bbr_state, picoquic_path_t * 
         is_too_high = 1;
     }
     else {
-        /* BBR sends ECT(0): CE marks count as losses (RFC 3168), one MTU each, in a single test */
+        /* BBR sends ECT(0): CE marks count as losses (RFC 3168), one MTU each since ECN counts carry no packet size */
         uint64_t rs_delivered = path_x->delivered - rs->delivered;
         uint64_t lost_or_ce = rs->ecn_ce * path_x->send_mtu;
         if (rs_delivered > bbr_state->recovery_delivered) {
@@ -2042,8 +2043,11 @@ static void BBRCheckStartupHighLoss(picoquic_bbr_state_t* bbr_state, picoquic_pa
 
     If these criteria are all met, then BBRCheckStartupHighLoss() sets BBR.filled_pipe = true, which will cause exit Startup and enters Drain
     */
-    /* ECN counts cannot tell adjacent marks from scattered ones: count an ACK reporting new CE as one range */
-    bbr_state->startup_loss_ranges_in_round += rs->newly_lost_ranges + ((rs->newly_ce > 0) ? 1 : 0);
+    /* ECN counts cannot tell adjacent marks from scattered ones: CE marks count as one range per round, however ACKs group them */
+    bbr_state->startup_loss_ranges_in_round += rs->newly_lost_ranges;
+    if (rs->newly_ce > 0) {
+        bbr_state->startup_ce_in_round = 1;
+    }
     if (IsInflightTooHigh(bbr_state, path_x, rs)) {
         bbr_state->startup_inflight_too_high_in_round = 1;
     }
@@ -2051,10 +2055,11 @@ static void BBRCheckStartupHighLoss(picoquic_bbr_state_t* bbr_state, picoquic_pa
         return;
     }
     if (bbr_state->startup_inflight_too_high_in_round &&
-        bbr_state->startup_loss_ranges_in_round >= BBRStartupFullLossCnt) {
+        bbr_state->startup_loss_ranges_in_round + bbr_state->startup_ce_in_round >= BBRStartupFullLossCnt) {
         bbr_state->filled_pipe = 1;
     }
     bbr_state->startup_inflight_too_high_in_round = 0;
+    bbr_state->startup_ce_in_round = 0;
     bbr_state->startup_loss_ranges_in_round = 0;
 }
 

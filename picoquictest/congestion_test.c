@@ -1933,7 +1933,7 @@ int bbr_ecn_ce_reset_test(void)
 }
 
 /* CE marks and losses add up against the 2% threshold: 2 CE + 2 lost packets cut, either one alone does not */
-static int bbr_ecn_ce_mixed_one(uint64_t nb_ce, uint64_t nb_lost, int expect_cut)
+static int bbr_ecn_ce_mixed_one(uint64_t nb_ce, uint64_t lost_bytes, int expect_cut)
 {
     int ret = 0;
     picoquic_quic_t* quic = NULL;
@@ -1962,13 +1962,13 @@ static int bbr_ecn_ce_mixed_one(uint64_t nb_ce, uint64_t nb_lost, int expect_cut
         ack_state.nb_bytes_acknowledged = path_x->send_mtu;
         ack_state.inflight_prior = in_transit;
         ack_state.rtt_measurement = 20000;
-        ack_state.nb_bytes_lost_since_packet_sent = nb_lost * path_x->send_mtu;
+        ack_state.nb_bytes_lost_since_packet_sent = lost_bytes;
         cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
             &ack_state, simulated_time);
 
         if ((path_x->cwin <= in_transit + path_x->send_mtu) != expect_cut) {
-            DBG_PRINTF("BBR with %" PRIu64 " CE and %" PRIu64 " lost, cwin %" PRIu64 " -> %" PRIu64 ", expected cut %d",
-                nb_ce, nb_lost, cwin_before, path_x->cwin, expect_cut);
+            DBG_PRINTF("BBR with %" PRIu64 " CE and %" PRIu64 " bytes lost, cwin %" PRIu64 " -> %" PRIu64 ", expected cut %d",
+                nb_ce, lost_bytes, cwin_before, path_x->cwin, expect_cut);
             ret = -1;
         }
     }
@@ -1979,20 +1979,27 @@ static int bbr_ecn_ce_mixed_one(uint64_t nb_ce, uint64_t nb_lost, int expect_cut
 
 int bbr_ecn_ce_mixed_test(void)
 {
-    int ret = bbr_ecn_ce_mixed_one(2, 2, 1);
+    int ret = bbr_ecn_ce_mixed_one(2, 2 * PICOQUIC_MAX_PACKET_SIZE, 1);
 
     if (ret == 0) {
         ret = bbr_ecn_ce_mixed_one(2, 0, 0);
     }
     if (ret == 0) {
-        ret = bbr_ecn_ce_mixed_one(0, 2, 0);
+        ret = bbr_ecn_ce_mixed_one(0, 2 * PICOQUIC_MAX_PACKET_SIZE, 0);
+    }
+    /* Expected divergence: ECN counts carry no packet size, so 4 marks count as 4 MTU even on 100-byte packets */
+    if (ret == 0) {
+        ret = bbr_ecn_ce_mixed_one(4, 0, 1);
+    }
+    if (ret == 0) {
+        ret = bbr_ecn_ce_mixed_one(0, 400, 0);
     }
 
     return ret;
 }
 
-/* Six CE marks in one ACK are not six discontiguous loss ranges: BBR stays in Startup */
-int bbr_ecn_ce_startup_test(void)
+/* Report six CE marks within one Startup round in nb_acks ACKs, then end the round; return the BBR state */
+static int bbr_ecn_ce_startup_one(uint64_t nb_acks, uint64_t* final_state)
 {
     int ret = 0;
     picoquic_quic_t* quic = NULL;
@@ -2005,30 +2012,60 @@ int bbr_ecn_ce_startup_test(void)
     }
     else {
         picoquic_path_t* path_x = cnx->path[0];
-        uint64_t state = 0;
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
         uint64_t param = 0;
+        uint64_t nb_ce_per_ack = 6 / nb_acks;
 
         path_x->smoothed_rtt = 20000;
         path_x->rtt_variant = 1000;
         path_x->rtt_min = 20000;
         picoquic_set_congestion_algorithm(cnx, picoquic_bbr_algorithm);
-        path_x->bytes_in_transit = 100 * path_x->send_mtu;
-        path_x->delivered = 100 * path_x->send_mtu;
-        path_x->ecn_ect0_total_remote += 94;
-        path_x->ecn_ce_total_remote += 6;
-        simulated_time += 20000;
-        ack_state.nb_bytes_acknowledged = 100 * path_x->send_mtu;
+        ack_state.nb_bytes_acknowledged = path_x->send_mtu;
         ack_state.inflight_prior = 100 * path_x->send_mtu;
         ack_state.rtt_measurement = 20000;
-        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
-            &ack_state, simulated_time);
-        cnx->congestion_alg->alg_observe(path_x, &state, &param);
-        if ((state & 0xff) != 0) {
-            DBG_PRINTF("BBR left Startup on 6 CE marks out of 100, state %" PRIu64, state & 0xff);
-            ret = -1;
+        path_x->bytes_in_transit = 100 * path_x->send_mtu;
+        /* The first ACK starts a round that ends when packet 100 is acked */
+        pkt_ctx->send_sequence = 100;
+        pkt_ctx->highest_acknowledged = 0;
+        for (uint64_t i = 0; i <= nb_acks + 1; i++) {
+            if (i > 0 && i <= nb_acks) {
+                /* Packets 1 to 89 are not marked, packets 90 to 95 are */
+                pkt_ctx->highest_acknowledged = 89 + i * nb_ce_per_ack;
+                path_x->ecn_ect0_total_remote += (i == 1) ? 89 : 0;
+                path_x->ecn_ce_total_remote += nb_ce_per_ack;
+            }
+            else if (i > nb_acks) {
+                pkt_ctx->highest_acknowledged = 100;
+                path_x->ecn_ect0_total_remote += 5;
+            }
+            path_x->delivered += path_x->send_mtu;
+            simulated_time += 1000;
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
+                &ack_state, simulated_time);
         }
+        cnx->congestion_alg->alg_observe(path_x, final_state, &param);
+        *final_state &= 0xff;
     }
     picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Six adjacent CE marks are not six discontiguous loss ranges: BBR stays in Startup, whether one ACK or six report them */
+int bbr_ecn_ce_startup_test(void)
+{
+    uint64_t state_one_ack = 0;
+    uint64_t state_six_acks = 0;
+    int ret = bbr_ecn_ce_startup_one(1, &state_one_ack);
+
+    if (ret == 0) {
+        ret = bbr_ecn_ce_startup_one(6, &state_six_acks);
+    }
+    if (ret == 0 && (state_one_ack != 0 || state_six_acks != 0)) {
+        DBG_PRINTF("BBR state after 6 CE marks in one round: %" PRIu64 " with one ACK, %" PRIu64 " with six, expected Startup (0)",
+            state_one_ack, state_six_acks);
+        ret = -1;
+    }
 
     return ret;
 }
