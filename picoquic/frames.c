@@ -4151,7 +4151,8 @@ const uint8_t* picoquic_decode_ack_frame(picoquic_cnx_t* cnx, const uint8_t* byt
             delta_ce = ecnx3[2] - pkt_ctx->ecn_ce_total_remote;
             pkt_ctx->ecn_ce_total_remote = ecnx3[2];
         }
-        if (pc == picoquic_packet_context_application && ecn_ack_path != NULL) {
+        /* Path totals feed congestion control: skip marks on packets sent before the last CC reset */
+        if (pc == picoquic_packet_context_application && ecn_ack_path != NULL && is_ecn_after_cc_reset) {
             ecn_ack_path->ecn_ect0_total_remote += delta_ect0;
             ecn_ack_path->ecn_ect1_total_remote += delta_ect1;
             ecn_ack_path->ecn_ce_total_remote += delta_ce;

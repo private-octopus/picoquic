@@ -1219,24 +1219,22 @@ static void BBRUpdateACKAggregation(picoquic_bbr_state_t* bbr_state, picoquic_pa
 */
 static int IsInflightTooHigh(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, bbr_per_ack_state_t* rs)
 {
+    int is_too_high = 0;
+
     if (rs->ecn_alpha > BBRExcessiveEcnCE) {
-        return 1;
-    }
-    else if (rs->ecn_frac > BBRLossThresh && rs->ecn_ce > 3) {
-        /* BBR sends ECT(0): CE marks count as losses (RFC 3168) */
-        return 1;
+        is_too_high = 1;
     }
     else {
+        /* BBR sends ECT(0): CE marks count as losses (RFC 3168), one MTU each, in a single test */
         uint64_t rs_delivered = path_x->delivered - rs->delivered;
-        if (rs_delivered > bbr_state->recovery_delivered &&
-            rs->lost > (uint64_t)(((double)rs->tx_in_flight) * BBRLossThresh) &&
-            rs->lost > 3 * path_x->send_mtu) {
-            return 1;
+        uint64_t lost_or_ce = rs->ecn_ce * path_x->send_mtu;
+        if (rs_delivered > bbr_state->recovery_delivered) {
+            lost_or_ce += rs->lost;
         }
-        else {
-            return 0;
-        }
+        is_too_high = (lost_or_ce > (uint64_t)(((double)rs->tx_in_flight) * BBRLossThresh) &&
+            lost_or_ce > 3 * path_x->send_mtu);
     }
+    return is_too_high;
 }
 
 static void BBRHandleInflightTooHigh(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, bbr_per_ack_state_t* rs, uint64_t current_time)
@@ -2044,7 +2042,8 @@ static void BBRCheckStartupHighLoss(picoquic_bbr_state_t* bbr_state, picoquic_pa
 
     If these criteria are all met, then BBRCheckStartupHighLoss() sets BBR.filled_pipe = true, which will cause exit Startup and enters Drain
     */
-    bbr_state->startup_loss_ranges_in_round += rs->newly_lost_ranges + rs->newly_ce;
+    /* ECN counts cannot tell adjacent marks from scattered ones: count an ACK reporting new CE as one range */
+    bbr_state->startup_loss_ranges_in_round += rs->newly_lost_ranges + ((rs->newly_ce > 0) ? 1 : 0);
     if (IsInflightTooHigh(bbr_state, path_x, rs)) {
         bbr_state->startup_inflight_too_high_in_round = 1;
     }
@@ -2191,8 +2190,14 @@ void BBRCheckStartupLongRtt(picoquic_bbr_state_t* bbr_state, picoquic_path_t* pa
         BBRExitStartupLongRtt(bbr_state, path_x, current_time);
     }
     else {
-        int excessive_loss = picoquic_cc_hystart_loss_volume_test(&bbr_state->rtt_filter, picoquic_congestion_notification_repeat,
-            rs->newly_acked, rs->newly_lost);
+        /* CE marked packets count as lost bytes, one MTU each, moved out of the acked bytes */
+        uint64_t ce_bytes = rs->newly_ce * path_x->send_mtu;
+        int excessive_loss;
+        if (ce_bytes > rs->newly_acked) {
+            ce_bytes = rs->newly_acked;
+        }
+        excessive_loss = picoquic_cc_hystart_loss_volume_test(&bbr_state->rtt_filter, picoquic_congestion_notification_repeat,
+            rs->newly_acked - ce_bytes, rs->newly_lost + ce_bytes);
         if (excessive_loss) {
             BBRExitStartupLongRtt(bbr_state, path_x, current_time);
         }

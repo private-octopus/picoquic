@@ -826,6 +826,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(ack_ecn_reset)
+        {
+            int ret = ack_ecn_reset_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(ack_of_ack)
         {
             int ret = ack_of_ack_test();
@@ -4100,6 +4107,21 @@ namespace UnitTest1
         }
         TEST_METHOD(bbr_ecn_ce_loss) {
             int ret = bbr_ecn_ce_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(bbr_ecn_ce_mixed) {
+            int ret = bbr_ecn_ce_mixed_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(bbr_ecn_ce_long_rtt) {
+            int ret = bbr_ecn_ce_long_rtt_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(bbr_ecn_ce_startup) {
+            int ret = bbr_ecn_ce_startup_test();
 
             Assert::AreEqual(ret, 0);
         }
