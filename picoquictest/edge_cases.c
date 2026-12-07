@@ -3162,3 +3162,118 @@ int reset_after_fin_received_test(void)
     }
     return ret;
 }
+
+/* Stream credit for streams that the peer resets: the stream counts towards MAX_STREAMS once the data
+ * that the reset guarantees has been received, even if other data was lost. */
+static int reset_credit_reset_at(picoquic_cnx_t* cnx, uint64_t stream_id, uint64_t final_size, uint64_t reliable_size, uint64_t simulated_time)
+{
+    int ret = 0;
+    uint8_t frame[32];
+    uint8_t* bytes = frame;
+    uint8_t* bytes_max = frame + sizeof(frame);
+
+    if ((bytes = picoquic_frames_varint_encode(bytes, bytes_max, picoquic_frame_type_reset_stream_at)) == NULL ||
+        (bytes = picoquic_frames_varint_encode(bytes, bytes_max, stream_id)) == NULL ||
+        (bytes = picoquic_frames_varint_encode(bytes, bytes_max, 0x17)) == NULL ||
+        (bytes = picoquic_frames_varint_encode(bytes, bytes_max, final_size)) == NULL ||
+        (bytes = picoquic_frames_varint_encode(bytes, bytes_max, reliable_size)) == NULL) {
+        ret = -1;
+    }
+    else {
+        ret = reset_after_fin_decode(cnx, frame, bytes - frame, simulated_time);
+    }
+    return ret;
+}
+
+static int reset_credit_check(picoquic_cnx_t* cnx, uint64_t nb_unidir, uint64_t nb_bidir, char const* step)
+{
+    int ret = 0;
+
+    if (cnx->max_streams_unidir_local_computed != nb_unidir || cnx->max_streams_bidir_local_computed != nb_bidir) {
+        DBG_PRINTF("%s: %" PRIu64 " unidir, %" PRIu64 " bidir streams counted, expected %" PRIu64 ", %" PRIu64, step,
+            cnx->max_streams_unidir_local_computed, cnx->max_streams_bidir_local_computed, nb_unidir, nb_bidir);
+        ret = -1;
+    }
+    return ret;
+}
+
+int reset_stream_credit_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_stream_head_t* stream = NULL;
+    uint64_t uni = 0;
+    uint64_t bidi = 0;
+    reset_after_fin_ctx_t cb_ctx;
+    int ret = tls_api_init_ctx(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0);
+
+    memset(&cb_ctx, 0, sizeof(cb_ctx));
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0 && (cnx = test_ctx->cnx_server) == NULL) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        picoquic_set_callback(cnx, reset_after_fin_callback, &cb_ctx);
+        cnx->is_reset_stream_at_enabled = 1;
+        uni = cnx->max_streams_unidir_local_computed;
+        bidi = cnx->max_streams_bidir_local_computed;
+    }
+    /* Stream 2: the end of the data is missing. */
+    if (ret == 0 && (ret = reset_after_fin_stream(cnx, 2, 0, 10, 0, simulated_time)) == 0 &&
+        (ret = reset_after_fin_reset(cnx, 2, 20, simulated_time)) == 0) {
+        ret = reset_credit_check(cnx, ++uni, bidi, "End missing");
+    }
+    /* Stream 6: there is a gap before the data. */
+    if (ret == 0 && (ret = reset_after_fin_stream(cnx, 6, 10, 10, 0, simulated_time)) == 0 &&
+        (ret = reset_after_fin_reset(cnx, 6, 20, simulated_time)) == 0) {
+        ret = reset_credit_check(cnx, ++uni, bidi, "Start missing");
+    }
+    /* Stream 10: no data was received. A repeated reset is not counted again. */
+    if (ret == 0 && (ret = reset_after_fin_reset(cnx, 10, 20, simulated_time)) == 0 &&
+        (ret = reset_after_fin_reset(cnx, 10, 20, simulated_time)) == 0) {
+        ret = reset_credit_check(cnx, ++uni, bidi, "No data");
+    }
+    /* Stream 14: FIN received after a gap: not counted until the reset. */
+    if (ret == 0 && (ret = reset_after_fin_stream(cnx, 14, 10, 5, 0, simulated_time)) == 0 &&
+        (ret = reset_after_fin_stream(cnx, 14, 15, 5, 1, simulated_time)) == 0 &&
+        (ret = reset_credit_check(cnx, uni, bidi, "FIN after a gap")) == 0 &&
+        (ret = reset_after_fin_reset(cnx, 14, 20, simulated_time)) == 0) {
+        ret = reset_credit_check(cnx, ++uni, bidi, "FIN after a gap, then reset");
+    }
+    /* Stream 18: all the data and the FIN were received: the reset is not counted again. */
+    if (ret == 0 && (ret = reset_after_fin_stream(cnx, 18, 0, 10, 1, simulated_time)) == 0 &&
+        (ret = reset_credit_check(cnx, ++uni, bidi, "All received")) == 0 &&
+        (ret = reset_after_fin_reset(cnx, 18, 10, simulated_time)) == 0) {
+        ret = reset_credit_check(cnx, uni, bidi, "All received, then reset");
+    }
+    /* Stream 22: RESET_STREAM_AT: not counted before the reliable size is received. */
+    if (ret == 0 && (ret = reset_credit_reset_at(cnx, 22, 20, 10, simulated_time)) == 0 &&
+        (ret = reset_credit_check(cnx, uni, bidi, "Reliable data missing")) == 0 &&
+        (ret = reset_after_fin_stream(cnx, 22, 0, 10, 0, simulated_time)) == 0) {
+        ret = reset_credit_check(cnx, ++uni, bidi, "Reliable data received");
+    }
+    /* Stream 0: a bidirectional stream is not counted before our side is finished. */
+    if (ret == 0 && (ret = reset_after_fin_stream(cnx, 0, 0, 10, 0, simulated_time)) == 0 &&
+        (ret = reset_after_fin_reset(cnx, 0, 20, simulated_time)) == 0 &&
+        (ret = reset_credit_check(cnx, uni, bidi, "Bidir, sending side open")) == 0) {
+        if ((stream = picoquic_find_stream(cnx, 0)) == NULL) {
+            ret = -1;
+        }
+        else {
+            stream->fin_requested = 1;
+            stream->fin_sent = 1;
+            (void)picoquic_delete_stream_if_closed(cnx, stream);
+            ret = reset_credit_check(cnx, uni, ++bidi, "Bidir, sending side finished");
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
