@@ -199,6 +199,8 @@ static const picoquic_test_def_t test_table[] = {
     { "signal_stream_reset", signal_stream_reset_test },
     { "stream_fin_after_reset", stream_fin_after_reset_test },
     { "stream_reset_below_received", stream_reset_below_received_test },
+    { "stream_fin_below_received", stream_fin_below_received_test },
+    { "stream_fin_after_reset_direct", stream_fin_after_reset_direct_test },
     { "null_callback_setters", null_callback_setters_test },
     { "logger", logger_test },
     { "binlog", binlog_test },

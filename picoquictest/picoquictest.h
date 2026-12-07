@@ -260,6 +260,8 @@ int flow_control_check_stream_offset_test(void);
 int signal_stream_reset_test(void);
 int stream_fin_after_reset_test(void);
 int stream_reset_below_received_test(void);
+int stream_fin_below_received_test(void);
+int stream_fin_after_reset_direct_test(void);
 int null_callback_setters_test(void);
 int stress_test(void);
 int cnx_stress_unit_test(void);

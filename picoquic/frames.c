@@ -1459,6 +1459,10 @@ static int picoquic_stream_network_input(picoquic_cnx_t* cnx, uint64_t stream_id
             ret = picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_FINAL_OFFSET_ERROR, 0);
         }
     }
+    else if (fin && new_fin_offset < stream->fin_offset) {
+        /* The final size cannot be below data already received (RFC 9000 4.5) */
+        ret = picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_FINAL_OFFSET_ERROR, 0);
+    }
     else {
         if (fin) {
             stream->fin_received = 1;
@@ -1480,7 +1484,8 @@ static int picoquic_stream_network_input(picoquic_cnx_t* cnx, uint64_t stream_id
     if (ret == 0) {
         if (stream->direct_receive_fn != NULL) {
             ret = stream->direct_receive_fn(cnx, stream_id, fin, bytes, offset, length, stream->direct_receive_ctx);
-            if (ret == PICOQUIC_STREAM_RECEIVE_COMPLETE && stream->fin_received) {
+            /* After a reset, a FIN with the same final size is accepted without setting fin_received */
+            if (ret == PICOQUIC_STREAM_RECEIVE_COMPLETE && (stream->fin_received || (fin && stream->reset_received))) {
                 stream->fin_signalled = 1;
                 ret = 0;
             }
