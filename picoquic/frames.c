@@ -1304,23 +1304,17 @@ static void picoquic_stream_data_chunk_callback(picoquic_cnx_t* cnx, picoquic_st
         cnx->data_received += data_length;
     }
 
-    if (stream->reset_received && !stream->reset_signalled && stream->consumed_offset >= stream->reset_offset) {
-        /* This chunk completes the reliable part: it goes before the reset. */
-        if (call_back_needed) {
-            picoquic_stream_data_deliver(cnx, stream, bytes, data_length, fin_now);
-        }
-        picoquic_signal_stream_reset(cnx, stream);
+    if (stream->consumed_offset >= stream->fin_offset && stream->fin_received && !stream->fin_signalled) {
+        fin_now = picoquic_callback_stream_fin;
+        stream->fin_signalled = 1;
+        call_back_needed = 1;
     }
-    else {
-        if (stream->consumed_offset >= stream->fin_offset && stream->fin_received && !stream->fin_signalled) {
-            fin_now = picoquic_callback_stream_fin;
-            stream->fin_signalled = 1;
-            call_back_needed = 1;
-        }
-
-        if (call_back_needed) {
-            picoquic_stream_data_deliver(cnx, stream, bytes, data_length, fin_now);
-        }
+    /* A chunk that completes the reliable part goes before the reset; if it ends the stream, the reset is processed but not passed to the application. */
+    if (call_back_needed) {
+        picoquic_stream_data_deliver(cnx, stream, bytes, data_length, fin_now);
+    }
+    if (stream->reset_received && !stream->reset_signalled && stream->consumed_offset >= stream->reset_offset) {
+        picoquic_signal_stream_reset(cnx, stream);
     }
 }
 
