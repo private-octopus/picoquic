@@ -1280,6 +1280,18 @@ int picoquic_parse_stream_header(const uint8_t* bytes, size_t bytes_max,
     return ret;
 }
 
+static void picoquic_stream_data_deliver(picoquic_cnx_t* cnx, picoquic_stream_head_t* stream,
+    const uint8_t* bytes, size_t data_length, picoquic_call_back_event_t event)
+{
+    if (!stream->stop_sending_requested && !stream->is_discarded &&
+        cnx->callback_fn(cnx, stream->stream_id, (uint8_t*)bytes, data_length, event,
+            cnx->callback_ctx, stream->app_stream_ctx) != 0) {
+        picoquic_log_app_message(cnx, "Data callback (%d, l=%zu) on stream %" PRIu64 " returns error 0x%x",
+            event, data_length, stream->stream_id, PICOQUIC_TRANSPORT_INTERNAL_ERROR);
+        picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR, 0);
+    }
+}
+
 static void picoquic_stream_data_chunk_callback(picoquic_cnx_t* cnx, picoquic_stream_head_t* stream,
     const uint8_t * bytes, size_t data_length)
 {
@@ -1290,6 +1302,10 @@ static void picoquic_stream_data_chunk_callback(picoquic_cnx_t* cnx, picoquic_st
     cnx->data_received += data_length;
 
     if (stream->reset_received && !stream->reset_signalled && stream->consumed_offset >= stream->reset_offset) {
+        /* This chunk completes the reliable part: it goes before the reset. */
+        if (call_back_needed) {
+            picoquic_stream_data_deliver(cnx, stream, bytes, data_length, fin_now);
+        }
         picoquic_signal_stream_reset(cnx, stream);
     }
     else {
@@ -1299,12 +1315,8 @@ static void picoquic_stream_data_chunk_callback(picoquic_cnx_t* cnx, picoquic_st
             call_back_needed = 1;
         }
 
-        if (call_back_needed && !stream->stop_sending_requested && !stream->is_discarded &&
-            cnx->callback_fn(cnx, stream->stream_id, (uint8_t*)bytes, data_length, fin_now,
-                cnx->callback_ctx, stream->app_stream_ctx) != 0) {
-            picoquic_log_app_message(cnx, "Data callback (%d, l=%zu) on stream %" PRIu64 " returns error 0x%x",
-                fin_now, data_length, stream->stream_id, PICOQUIC_TRANSPORT_INTERNAL_ERROR);
-            picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR, 0);
+        if (call_back_needed) {
+            picoquic_stream_data_deliver(cnx, stream, bytes, data_length, fin_now);
         }
     }
 }
