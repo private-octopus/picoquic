@@ -173,7 +173,7 @@ defines the following callback events:
         picohttp_callback_reset, /* Stream has been abandoned by peer. */
         picohttp_callback_stop_sending, /* Peer asking to reset the stream. */
         picohttp_callback_deregister, /* Context has been deregistered */
-        picohttp_callback_free,
+        picohttp_callback_free, /* Stream context is being deleted: last event, sent at most once. */
         picohttp_callback_drain /* Peer initiated graceful WebTransport drain. */
 ~~~
 
@@ -183,8 +183,22 @@ web transport, it is currently used to process HTTP Post requests. That's
 why the list includes the `get` and `post` events, which are not used by
 web transport.
 
+The `picohttp_callback_free` event is sent at most once per stream context,
+when the stream is fully closed, when the application deletes the stream context,
+or when the HTTP3 context is deleted. It is not sent for the streams of a
+deregistered session: the application must release the state of these streams
+when processing `picohttp_callback_deregister`.
+
+HTTP applications should use HTTP APIs such as `h3zero_reset_stream` or
+`h3zero_stop_sending` instead of the QUIC transport APIs `picoquic_reset_stream`,
+`picoquic_stop_sending` and `picoquic_discard_stream`, because the transport
+functions remove the link between the stream and its context.
+If they are used, `picohttp_callback_free` is only sent when the
+HTTP3 context is deleted. For similar reasons, web transport applications
+should use web transport API such as `picowt_reset_stream`.
+
 An example of callback implementation is provided in `wt_baton_callback`
-in `wt_baton.c`._
+in `wt_baton.c`.
 
 ### WT Protocol negotiation
 

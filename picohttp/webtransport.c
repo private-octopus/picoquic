@@ -180,6 +180,7 @@ int picowt_reset_stream(picoquic_cnx_t* cnx, h3zero_stream_ctx_t * stream_ctx, u
             reliable_size = 2 + picoquic_frames_varint_encode_length(stream_ctx->ps.stream_state.control_stream_id);
         }
         ret = picoquic_reset_stream_at(cnx, stream_ctx->stream_id, local_stream_error, reliable_size);
+        (void)picoquic_set_app_stream_ctx(cnx, stream_ctx->stream_id, stream_ctx);
         stream_ctx->ps.stream_state.is_fin_sent = 1;
     }
 

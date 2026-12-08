@@ -1211,6 +1211,8 @@ int picoquic_set_low_memory_mode(picoquic_quic_t* UNUSED(quic), int UNUSED(low_m
 void picoquic_set_null_verifier(picoquic_quic_t* quic) {
     PICOQUIC_THREAD_CHECK(quic);
     picoquic_dispose_verify_certificate_callback(quic);
+    /* Explicit opt-in to no verification, even if a root file failed to load */
+    quic->is_cert_root_file_failed = 0;
 }
 
 void picoquic_set_client_cert_verification_policy(picoquic_quic_t* quic, int is_strict) {
@@ -2280,6 +2282,8 @@ void picoquic_set_tuple_challenge(picoquic_tuple_t * tuple, uint64_t current_tim
     }
     tuple->challenge_time = current_time;
     tuple->challenge_repeat_count = 0;
+    /* A new round of challenges starts with the normal timing and reserve */
+    tuple->is_server_rearmed = 0;
 }
 
 /* Set or renew challenge for a path */
@@ -2600,17 +2604,40 @@ int picoquic_probe_new_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, struc
     struct sockaddr const* addr_local, int if_index, uint64_t current_time, int to_preferred_address)
 {
     int ret;
+    picoquic_tuple_t* existing = NULL;
     PICOQUIC_THREAD_CHECK(cnx->quic);
     ret = picoquic_verify_proposed_tuple(cnx, &addr_peer, &addr_local, &if_index);
 
-    /* TODO: check whether that tuple already exists */
-
-    /* Verify that a CID is available */
     if (ret == 0) {
+        existing = path_x->first_tuple;
+        /* The local address is NULL if the caller gave none, and no path has an address of that family */
+        while (existing != NULL && (picoquic_compare_addr(addr_peer, (struct sockaddr*)&existing->peer_addr) != 0 ||
+            ((addr_local == NULL) ? existing->local_addr.ss_family != 0 :
+                picoquic_compare_addr(addr_local, (struct sockaddr*)&existing->local_addr) != 0))) {
+            existing = existing->next_tuple;
+        }
+    }
+
+    if (existing == path_x->first_tuple && existing != NULL) {
+        /* Probing the addresses of the first tuple restarts the path challenge, unless one is in progress */
+        picoquic_set_path_challenge(cnx, picoquic_find_path_by_unique_id(cnx, path_x->unique_path_id), current_time);
+    }
+    else if (existing != NULL) {
+        /* Probing the addresses of another tuple restarts its challenge, unless one is in progress */
+        if (!existing->challenge_required || existing->challenge_verified || existing->challenge_failed) {
+            picoquic_set_tuple_challenge(existing, current_time, cnx->quic->use_constant_challenges);
+            existing->challenge_required = 1;
+            existing->challenge_verified = 0;
+            existing->challenge_failed = 0;
+        }
+        existing->to_preferred_address |= to_preferred_address;
+    }
+    else if (ret == 0) {
+        /* Verify that a CID is available */
         ret = picoquic_check_cid_for_new_tuple(cnx, path_x->unique_path_id);
     }
 
-    if (ret == 0) {
+    if (ret == 0 && existing == NULL) {
         picoquic_tuple_t * tuple = picoquic_create_tuple(path_x, addr_local, addr_peer, if_index);
         if (tuple == NULL) {
             ret = PICOQUIC_ERROR_MEMORY;
@@ -4373,6 +4400,10 @@ int picoquic_start_client_cnx(picoquic_cnx_t * cnx)
             picoquic_log_app_message(cnx, "No root crt list specified, and strict verification was requested -- refusing connection.\n");
             return -1;
         }
+        else if (cnx->quic->is_cert_root_file_failed) {
+            picoquic_log_app_message(cnx, "Root crt file could not be loaded -- refusing connection.\n");
+            return -1;
+        }
         else {
             /* The open SSL certifier always fails if no certificate is stored, so we just use a NULL verifier */
             picoquic_log_app_message(cnx, "No root crt list specified -- certificate will not be verified.\n");
@@ -4446,7 +4477,9 @@ unsigned long picoquic_get_local_if_index(picoquic_cnx_t* cnx)
 picoquic_connection_id_t picoquic_get_local_cnxid(picoquic_cnx_t* cnx)
 {
     PICOQUIC_THREAD_CHECK(cnx->quic);
-    return cnx->path[0]->first_tuple->p_local_cnxid->cnx_id;
+    /* The local CID is NULL after the peer retires it, until a packet arrives on a live CID */
+    return (cnx->path[0]->first_tuple->p_local_cnxid == NULL) ? picoquic_null_connection_id :
+        cnx->path[0]->first_tuple->p_local_cnxid->cnx_id;
 }
 
 picoquic_connection_id_t picoquic_get_remote_cnxid(picoquic_cnx_t* cnx)
@@ -4464,13 +4497,13 @@ picoquic_connection_id_t picoquic_get_initial_cnxid(picoquic_cnx_t* cnx)
 picoquic_connection_id_t picoquic_get_client_cnxid(picoquic_cnx_t* cnx)
 {
     PICOQUIC_THREAD_CHECK(cnx->quic);
-    return (cnx->client_mode)?cnx->path[0]->first_tuple->p_local_cnxid->cnx_id : cnx->path[0]->first_tuple->p_remote_cnxid->cnx_id;
+    return (cnx->client_mode)? picoquic_get_local_cnxid(cnx) : cnx->path[0]->first_tuple->p_remote_cnxid->cnx_id;
 }
 
 picoquic_connection_id_t picoquic_get_server_cnxid(picoquic_cnx_t* cnx)
 {
     PICOQUIC_THREAD_CHECK(cnx->quic);
-    return (cnx->client_mode) ? cnx->path[0]->first_tuple->p_remote_cnxid->cnx_id : cnx->path[0]->first_tuple->p_local_cnxid->cnx_id;
+    return (cnx->client_mode) ? cnx->path[0]->first_tuple->p_remote_cnxid->cnx_id : picoquic_get_local_cnxid(cnx);
 }
 
 picoquic_connection_id_t picoquic_get_logging_cnxid(picoquic_cnx_t* cnx)

@@ -479,6 +479,7 @@ int bdp_option_test_one(bdp_test_option_enum bdp_test_option)
     uint64_t buffer_size = 2 * latency;
     picoquic_connection_id_t initial_cid = { {0xbd, 0x80, 0, 0, 0, 0, 0, 0}, 8 };
     picoquic_congestion_algorithm_t* ccalgo = picoquic_bbr_algorithm;
+    char const* cc_option = NULL;
     picoquic_tp_t server_parameters;
     picoquic_tp_t client_parameters;
 
@@ -568,9 +569,11 @@ int bdp_option_test_one(bdp_test_option_enum bdp_test_option)
             }
             else if (bdp_test_option == bdp_test_option_bbr1) {
                 ccalgo = picoquic_bbr1_algorithm;
+                /* The BDP seed of BBR1 applies to the Hystart startup */
+                cc_option = "H";
             }
-            picoquic_set_default_congestion_algorithm(test_ctx->qserver, ccalgo);
-            picoquic_set_congestion_algorithm(test_ctx->cnx_client, ccalgo);
+            picoquic_set_default_congestion_algorithm_ex(test_ctx->qserver, ccalgo, cc_option);
+            picoquic_set_congestion_algorithm_ex(test_ctx->cnx_client, ccalgo, cc_option);
             picoquic_set_default_bdp_frame_option(test_ctx->qclient, 1);
             picoquic_set_default_bdp_frame_option(test_ctx->qserver, 1);
             test_ctx->qserver->use_long_log = 1;
@@ -1104,7 +1107,7 @@ int picoquic_check_bytes_in_flight(char const * qlog_file, uint64_t* max_bytes_i
 }
 
 int cwin_max_test_one(
-    picoquic_congestion_algorithm_t* ccalgo, uint64_t cwin_limit, uint64_t max_completion_time)
+    picoquic_congestion_algorithm_t* ccalgo, char const* cc_option, uint64_t cwin_limit, uint64_t max_completion_time)
 {
     uint64_t simulated_time = 0;
     uint64_t latency = 300000;
@@ -1127,8 +1130,8 @@ int cwin_max_test_one(
     }
 
     if (ret == 0) {
-        picoquic_set_default_congestion_algorithm(test_ctx->qserver, ccalgo);
-        picoquic_set_congestion_algorithm(test_ctx->cnx_client, ccalgo);
+        picoquic_set_default_congestion_algorithm_ex(test_ctx->qserver, ccalgo, cc_option);
+        picoquic_set_congestion_algorithm_ex(test_ctx->cnx_client, ccalgo, cc_option);
         picoquic_set_cwin_max(test_ctx->qserver, 0x10000);
         picoquic_set_qlog(test_ctx->qserver, ".");
         test_ctx->qserver->use_long_log = 1;
@@ -1186,10 +1189,12 @@ int cwin_max_test(void)
         12100000,
         11000000
     };
+    /* bbr1 uses the Hystart startup at this 600 ms RTT */
+    char const* cc_options[] = { NULL, NULL, NULL, NULL, NULL, "H" };
     int ret = 0;
 
     for (size_t i = 0; i < sizeof(ccalgos) / sizeof(picoquic_congestion_algorithm_t*); i++) {
-        ret = cwin_max_test_one(ccalgos[i], 68000, max_completion_times[i]);
+        ret = cwin_max_test_one(ccalgos[i], cc_options[i], 68000, max_completion_times[i]);
         if (ret != 0) {
             DBG_PRINTF("CWIN Max test fails for <%s>", ccalgos[i]->congestion_algorithm_id);
             break;
@@ -1217,7 +1222,7 @@ int bbr1_seed_bdp_test(void)
     else {
         /* The wifi_shadow_rtt option exercises both the option-string parser and BBR1Inflight's
          * shadow-RTT floor (rt_prop stays well below it in this test). */
-        picoquic_set_congestion_algorithm_ex(cnx, picoquic_bbr1_algorithm, "T5000000");
+        picoquic_set_congestion_algorithm_ex(cnx, picoquic_bbr1_algorithm, "HT5000000");
 
         /* A large bandwidth_estimate on the first round pushes the computed pacing rate above
          * the send_quantum clamp in BBR1SetSendQuantum. */
@@ -1553,6 +1558,85 @@ int c4_seed_resuming_test(void)
     return ret;
 }
 
+/* A seed while nominal_max_rtt equals smoothed_rtt, as right after c4_enter_initial, must still
+ * set delay_threshold: the first delay-based congestion signal divides by it. */
+int c4_seed_delay_threshold_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+
+        picoquic_set_congestion_algorithm(cnx, c4_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+
+        ack_state.nb_bytes_acknowledged = 200000;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_seed_cwin,
+            &ack_state, simulated_time);
+
+        /* An RTT above nominal_max_rtt while resuming signals delay congestion. */
+        memset(&ack_state, 0, sizeof(ack_state));
+        ack_state.rtt_measurement = 2 * path_x->smoothed_rtt;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement,
+            &ack_state, simulated_time);
+
+        if (path_x->cwin == 0) {
+            DBG_PRINTF("%s", "c4 cwin is 0 after a delay signal while resuming");
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Congestion while resuming, before any rate sample, must neither keep the whole seed nor stall the sender. */
+int c4_seed_backoff_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+    uint64_t seeded_bdp = 200000;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+
+        picoquic_set_congestion_algorithm(cnx, c4_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+
+        ack_state.nb_bytes_acknowledged = seeded_bdp;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_seed_cwin,
+            &ack_state, simulated_time);
+
+        memset(&ack_state, 0, sizeof(ack_state));
+        ack_state.rtt_measurement = 2 * path_x->smoothed_rtt;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement,
+            &ack_state, simulated_time);
+
+        if (path_x->cwin < PICOQUIC_CWIN_MINIMUM || path_x->cwin > seeded_bdp / 2 ||
+            path_x->pacing.packet_time_microsec > path_x->smoothed_rtt / 2) {
+            DBG_PRINTF("c4 cwin is %" PRIu64 ", packet time %" PRIu64 " us after a delay signal while resuming, seed %" PRIu64,
+                path_x->cwin, path_x->pacing.packet_time_microsec, seeded_bdp);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 /* Exercise two prague paths that no other test reaches: the per-path packet context used in
  * multipath mode (picoquic_prague_get_pkt_ctx's alternate branch), and an explicit reset
  * notification (e.g. sent on PMTU blackhole recovery). */
@@ -1736,6 +1820,317 @@ int cubic_abe_test(void)
 
     for (size_t i = 0; ret == 0 && i < sizeof(abe_cases) / sizeof(abe_cases[0]); i++) {
         ret = cubic_abe_test_one(abe_cases[i].option_string, abe_cases[i].event, abe_cases[i].expected_beta);
+    }
+
+    return ret;
+}
+
+/* BBR sends ECT(0), so CE marks count as losses (RFC 3168). An ACK reporting
+ * CE on more than 2% of packets must put BBR in recovery, cutting cwin to the
+ * bytes in transit; 1% must not.
+ */
+static int bbr_ecn_ce_loss_one(uint64_t nb_ce, int expect_cut)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 10000000;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t in_transit = 20 * path_x->send_mtu;
+        uint64_t cwin_before = 100 * path_x->send_mtu;
+
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_variant = 1000;
+        path_x->rtt_min = 20000;
+        picoquic_set_congestion_algorithm(cnx, picoquic_bbr_algorithm);
+        path_x->cwin = cwin_before;
+        path_x->bytes_in_transit = in_transit;
+        path_x->ecn_ect0_total_remote += 100 - nb_ce;
+        path_x->ecn_ce_total_remote += nb_ce;
+        simulated_time += 20000;
+        ack_state.nb_bytes_acknowledged = path_x->send_mtu;
+        ack_state.inflight_prior = in_transit;
+        ack_state.rtt_measurement = 20000;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
+            &ack_state, simulated_time);
+
+        if ((path_x->cwin <= in_transit + path_x->send_mtu) != expect_cut) {
+            DBG_PRINTF("BBR with %" PRIu64 "%% CE, cwin %" PRIu64 " -> %" PRIu64 ", in transit %" PRIu64,
+                nb_ce, cwin_before, path_x->cwin, in_transit);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+int bbr_ecn_ce_loss_test(void)
+{
+    int ret = bbr_ecn_ce_loss_one(10, 1);
+
+    if (ret == 0) {
+        ret = bbr_ecn_ce_loss_one(1, 0);
+    }
+
+    return ret;
+}
+
+/* A CC reset re-initializes BBR on a path whose ECN counters keep their totals: the first ACK
+ * after the reset must not count the CE marks reported before it, or BBR cuts cwin on old marks.
+ */
+int bbr_ecn_ce_reset_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 10000000;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t in_transit = 20 * path_x->send_mtu;
+        uint64_t cwin_before = 100 * path_x->send_mtu;
+
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_variant = 1000;
+        path_x->rtt_min = 20000;
+        picoquic_set_congestion_algorithm(cnx, picoquic_bbr_algorithm);
+        /* History before the reset: 10% CE */
+        path_x->ecn_ect0_total_remote += 900;
+        path_x->ecn_ce_total_remote += 100;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_reset,
+            &ack_state, simulated_time);
+        /* First ACK after the reset, without any new CE mark */
+        path_x->cwin = cwin_before;
+        path_x->bytes_in_transit = in_transit;
+        path_x->ecn_ect0_total_remote += 100;
+        simulated_time += 20000;
+        ack_state.nb_bytes_acknowledged = path_x->send_mtu;
+        ack_state.inflight_prior = in_transit;
+        ack_state.rtt_measurement = 20000;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
+            &ack_state, simulated_time);
+
+        if (path_x->cwin <= in_transit + path_x->send_mtu) {
+            DBG_PRINTF("BBR cut cwin on CE marks from before the reset, cwin %" PRIu64 " -> %" PRIu64,
+                cwin_before, path_x->cwin);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* CE marks and losses add up against the 2% threshold: 2 CE + 2 lost packets cut, either one alone does not */
+static int bbr_ecn_ce_mixed_one(uint64_t nb_ce, uint64_t lost_bytes, int expect_cut)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 10000000;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t in_transit = 20 * path_x->send_mtu;
+        uint64_t cwin_before = 100 * path_x->send_mtu;
+
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_variant = 1000;
+        path_x->rtt_min = 20000;
+        picoquic_set_congestion_algorithm(cnx, picoquic_bbr_algorithm);
+        path_x->cwin = cwin_before;
+        path_x->bytes_in_transit = in_transit;
+        path_x->delivered = 100 * path_x->send_mtu;
+        path_x->ecn_ect0_total_remote += 100 - nb_ce;
+        path_x->ecn_ce_total_remote += nb_ce;
+        simulated_time += 20000;
+        ack_state.nb_bytes_acknowledged = path_x->send_mtu;
+        ack_state.inflight_prior = in_transit;
+        ack_state.rtt_measurement = 20000;
+        ack_state.nb_bytes_lost_since_packet_sent = lost_bytes;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
+            &ack_state, simulated_time);
+
+        if ((path_x->cwin <= in_transit + path_x->send_mtu) != expect_cut) {
+            DBG_PRINTF("BBR with %" PRIu64 " CE and %" PRIu64 " bytes lost, cwin %" PRIu64 " -> %" PRIu64 ", expected cut %d",
+                nb_ce, lost_bytes, cwin_before, path_x->cwin, expect_cut);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+int bbr_ecn_ce_mixed_test(void)
+{
+    int ret = bbr_ecn_ce_mixed_one(2, 2 * PICOQUIC_MAX_PACKET_SIZE, 1);
+
+    if (ret == 0) {
+        ret = bbr_ecn_ce_mixed_one(2, 0, 0);
+    }
+    if (ret == 0) {
+        ret = bbr_ecn_ce_mixed_one(0, 2 * PICOQUIC_MAX_PACKET_SIZE, 0);
+    }
+    /* Expected divergence: ECN counts carry no packet size, so 4 marks count as 4 MTU even on 100-byte packets */
+    if (ret == 0) {
+        ret = bbr_ecn_ce_mixed_one(4, 0, 1);
+    }
+    if (ret == 0) {
+        ret = bbr_ecn_ce_mixed_one(0, 400, 0);
+    }
+
+    return ret;
+}
+
+/* Report six CE marks within one Startup round in nb_acks ACKs, then end the round; return the BBR state */
+static int bbr_ecn_ce_startup_one(uint64_t nb_acks, uint64_t* final_state)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 10000000;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+        uint64_t param = 0;
+        uint64_t nb_ce_per_ack = 6 / nb_acks;
+
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_variant = 1000;
+        path_x->rtt_min = 20000;
+        picoquic_set_congestion_algorithm(cnx, picoquic_bbr_algorithm);
+        ack_state.nb_bytes_acknowledged = path_x->send_mtu;
+        ack_state.inflight_prior = 100 * path_x->send_mtu;
+        ack_state.rtt_measurement = 20000;
+        path_x->bytes_in_transit = 100 * path_x->send_mtu;
+        /* The first ACK starts a round that ends when packet 100 is acked */
+        pkt_ctx->send_sequence = 100;
+        pkt_ctx->highest_acknowledged = 0;
+        for (uint64_t i = 0; i <= nb_acks + 1; i++) {
+            if (i > 0 && i <= nb_acks) {
+                /* Packets 1 to 89 are not marked, packets 90 to 95 are */
+                pkt_ctx->highest_acknowledged = 89 + i * nb_ce_per_ack;
+                path_x->ecn_ect0_total_remote += (i == 1) ? 89 : 0;
+                path_x->ecn_ce_total_remote += nb_ce_per_ack;
+            }
+            else if (i > nb_acks) {
+                pkt_ctx->highest_acknowledged = 100;
+                path_x->ecn_ect0_total_remote += 5;
+            }
+            path_x->delivered += path_x->send_mtu;
+            simulated_time += 1000;
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
+                &ack_state, simulated_time);
+        }
+        cnx->congestion_alg->alg_observe(path_x, final_state, &param);
+        *final_state &= 0xff;
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Six adjacent CE marks are not six discontiguous loss ranges: BBR stays in Startup, whether one ACK or six report them */
+int bbr_ecn_ce_startup_test(void)
+{
+    uint64_t state_one_ack = 0;
+    uint64_t state_six_acks = 0;
+    int ret = bbr_ecn_ce_startup_one(1, &state_one_ack);
+
+    if (ret == 0) {
+        ret = bbr_ecn_ce_startup_one(6, &state_six_acks);
+    }
+    if (ret == 0 && (state_one_ack != 0 || state_six_acks != 0)) {
+        DBG_PRINTF("BBR state after 6 CE marks in one round: %" PRIu64 " with one ACK, %" PRIu64 " with six, expected Startup (0)",
+            state_one_ack, state_six_acks);
+        ret = -1;
+    }
+
+    return ret;
+}
+
+/* Run 40 ACKs of 50 packets with nb_ce CE marks each in long-RTT Startup, return the BBR state after the first and last ACK */
+static int bbr_ecn_ce_long_rtt_one(uint64_t nb_ce, uint64_t* first_state, uint64_t* last_state)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 10000000;
+    picoquic_per_ack_state_t ack_state = { 0 };
+    const uint64_t rtt = 300000;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t state = 0;
+        uint64_t param = 0;
+
+        path_x->smoothed_rtt = rtt;
+        path_x->rtt_variant = 1000;
+        path_x->rtt_min = rtt;
+        picoquic_set_congestion_algorithm(cnx, picoquic_bbr_algorithm);
+        ack_state.nb_bytes_acknowledged = 50 * path_x->send_mtu;
+        ack_state.inflight_prior = 100 * path_x->send_mtu;
+        ack_state.rtt_measurement = rtt;
+        for (int i = 0; i < 40; i++) {
+            path_x->bytes_in_transit = 100 * path_x->send_mtu;
+            path_x->ecn_ect0_total_remote += 50 - nb_ce;
+            path_x->ecn_ce_total_remote += nb_ce;
+            path_x->delivered += 50 * path_x->send_mtu;
+            simulated_time += 10000;
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
+                &ack_state, simulated_time);
+            cnx->congestion_alg->alg_observe(path_x, &state, &param);
+            if (i == 0) {
+                *first_state = state & 0xff;
+            }
+        }
+        *last_state = state & 0xff;
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* In long-RTT Startup, an 18% CE rate ends Startup like an 18% loss rate does; no CE keeps it */
+int bbr_ecn_ce_long_rtt_test(void)
+{
+    uint64_t first_clean = 0;
+    uint64_t last_clean = 0;
+    uint64_t first_ce = 0;
+    uint64_t last_ce = 0;
+    int ret = bbr_ecn_ce_long_rtt_one(0, &first_clean, &last_clean);
+
+    if (ret == 0) {
+        ret = bbr_ecn_ce_long_rtt_one(9, &first_ce, &last_ce);
+    }
+    if (ret == 0 && (first_clean != last_clean || last_ce == last_clean)) {
+        DBG_PRINTF("BBR long RTT startup, no CE state %" PRIu64 " -> %" PRIu64 ", 18%% CE state %" PRIu64 " -> %" PRIu64,
+            first_clean, last_clean, first_ce, last_ce);
+        ret = -1;
     }
 
     return ret;
@@ -2228,6 +2623,115 @@ static int cc_persistent_congestion_small_window_test_one(picoquic_congestion_al
     return ret;
 }
 
+/* Issue 2233: a timer-detected loss halves the fastcc window, as in Reno and Cubic.
+ * It does not collapse to the minimum, and the freeze ends in eval, not initial. */
+int fastcc_timeout_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    uint64_t current_time = 1000000;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t cwin_before = 4 * PICOQUIC_CWIN_INITIAL;
+        uint64_t cc_state = 0;
+        uint64_t cc_param = 0;
+
+        picoquic_set_congestion_algorithm(cnx, picoquic_fastcc_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence = 100;
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_min = 20000;
+        path_x->cwin = cwin_before;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_timeout, 12, 1200, current_time);
+        if (path_x->cwin != cwin_before / 2) {
+            DBG_PRINTF("Timeout: cwin %" PRIu64 ", expected %" PRIu64, path_x->cwin, cwin_before / 2);
+            ret = -1;
+        }
+        /* The freeze ends once the packets sent before the loss are acked */
+        cnx->pkt_ctx[picoquic_packet_context_application].highest_acknowledged = 100;
+        current_time += 100000;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, 0, 1200, current_time);
+        picoquic_fastcc_algorithm->alg_observe(path_x, &cc_state, &cc_param);
+        if (ret == 0 && cc_state != 1) {
+            DBG_PRINTF("Timeout: state %" PRIu64 " after the freeze, expected eval", cc_state);
+            ret = -1;
+        }
+        /* Persistent congestion during the freeze of a timer loss still collapses cwin */
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence = 200;
+        path_x->cwin = cwin_before;
+        current_time += 100000;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_timeout, 150, 1200, current_time);
+        current_time += 1000;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_persistent_congestion, 151, 1200, current_time);
+        if (ret == 0 && path_x->cwin != PICOQUIC_CWIN_MINIMUM) {
+            DBG_PRINTF("Persistent congestion in freeze: cwin %" PRIu64 ", expected %" PRIu64, path_x->cwin, (uint64_t)PICOQUIC_CWIN_MINIMUM);
+            ret = -1;
+        }
+    }
+
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
+/* Draft BBR1 RTO response: minimum cwnd on persistent congestion, prior cwnd restored
+ * when a packet sent after the RTO is acked. */
+int bbr1_rto_recovery_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    uint64_t current_time = 1000000;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t cwin_before = 4 * PICOQUIC_CWIN_INITIAL;
+        uint64_t rto_delivered = 100000;
+
+        picoquic_set_congestion_algorithm(cnx, picoquic_bbr1_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence = 100;
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_min = 20000;
+        path_x->cwin = cwin_before;
+        path_x->delivered = rto_delivered;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_persistent_congestion, 12, 0, current_time);
+        if (path_x->cwin != PICOQUIC_CWIN_MINIMUM) {
+            DBG_PRINTF("RTO: cwin %" PRIu64 ", expected minimum", path_x->cwin);
+            ret = -1;
+        }
+        /* ACK of a packet sent before the RTO: still in recovery */
+        path_x->delivered_last_packet = rto_delivered - 1200;
+        path_x->delivered += 1200;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, 0, 1200, current_time);
+        if (ret == 0 && path_x->cwin >= cwin_before) {
+            DBG_PRINTF("RTO: cwin %" PRIu64 " restored too early", path_x->cwin);
+            ret = -1;
+        }
+        /* ACK of a packet sent after the RTO: recovery ends */
+        path_x->delivered_last_packet = rto_delivered + 1200;
+        path_x->delivered += 1200;
+        current_time += 20000;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, 0, 1200, current_time);
+        if (ret == 0 && path_x->cwin < cwin_before) {
+            DBG_PRINTF("RTO: cwin %" PRIu64 " not restored to %" PRIu64, path_x->cwin, cwin_before);
+            ret = -1;
+        }
+    }
+
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
 int cc_persistent_congestion_test(void)
 {
     struct {
@@ -2242,6 +2746,7 @@ int cc_persistent_congestion_test(void)
         { picoquic_prague_algorithm, 1, 1, CC_PC_MIN_WINDOW },
         { picoquic_fastcc_algorithm, 0, 0, CC_PC_MIN_WINDOW },
         { picoquic_bbr1_algorithm, 0, 0, CC_PC_MIN_WINDOW },
+        { picoquic_bbr1L_algorithm, 0, 0, CC_PC_MIN_WINDOW },
         { picoquic_bbr_algorithm, 0, 0, CC_PC_RTO },
         { c4_algorithm, 0, 0, CC_PC_RESUME }
     };

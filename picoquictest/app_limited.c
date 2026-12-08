@@ -716,7 +716,7 @@ int app_limited_bbr1_test(void)
 {
     app_limited_test_config_t config;
     app_limited_config_set_default(&config, 7);
-    config.ccalgo = picoquic_bbr1_algorithm;
+    config.ccalgo = picoquic_bbr1L_algorithm;
     config.min_bw_samples = 1;
     config.min_app_limited_bw_samples = 1;
     config.nb_losses_max = 20;
@@ -740,6 +740,30 @@ int app_limited_bbr_post_idle_test(void)
     config.post_idle_sample_time = config.time_to_stream[1];
     config.min_post_idle_bw_samples = 1;
     config.min_post_idle_app_limited_bw_samples = 1;
+
+    return app_limited_test_one(&config);
+}
+
+/* BBR1 restart from idle: bulk transfer to reach ProbeBW, idle, then a second bulk transfer. */
+int app_limited_bbr1_post_idle_test(void)
+{
+    app_limited_test_config_t config;
+    app_limited_config_set_default(&config, 9);
+    config.ccalgo = picoquic_bbr1_algorithm;
+    config.nb_test_streams = 3;
+    config.stream_0_data_size = 20000;
+    config.data_stream_size = 1000000;
+    config.time_to_stream[1] = 100000;
+    config.time_to_stream[2] = 4000000;
+    config.completion_target = 7000000;
+    config.min_bw_samples = 1;
+    config.min_app_limited_bw_samples = 1;
+    config.min_send_gap = 1500000;
+    config.post_idle_sample_time = config.time_to_stream[2];
+    config.min_post_idle_bw_samples = 1;
+    config.min_post_idle_app_limited_bw_samples = 1;
+    /* Draft startup ignores losses, overshoot in the 40 ms buffer */
+    config.nb_losses_max = 40;
 
     return app_limited_test_one(&config);
 }

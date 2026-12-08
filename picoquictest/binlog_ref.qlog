@@ -223,8 +223,7 @@
 {"time":0.000,"name":"loglevel:info","data":{ "message": "extra event test message #1"}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "version_negotiation", "dcid": "01020304" }, "raw": {"length": 8},
     "supported_versions": ["00000001", "ff00001d"]}},
-{"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "retry", "dcid": "01020304" }, "raw": {"length": 24},
-    "retry_token": "0102030405060708"}},
+{"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "retry", "dcid": "01020304", "token": {"raw": {"data": "0102030405060708"}} }, "raw": {"length": 24}}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "version_negotiation", "dcid": "01020304" }, "raw": {"length": 9},
     "supported_versions": ["00000001", "ff00001d", "... coding error!"]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "retry", "dcid": "01020304" }, "raw": {"length": 16}}}]}]}

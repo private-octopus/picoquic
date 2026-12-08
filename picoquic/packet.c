@@ -2008,6 +2008,9 @@ int picoquic_incoming_1rtt(
                      * that tuple should become the new default. */
                     picoquic_promote_tuple_after_nat(path_x, tuple, current_time);
                 }
+                if (!cnx->client_mode && path_x->last_non_path_probing_pn == ph->pn64 && ret == 0) {
+                    picoquic_rearm_failed_tuple(cnx, path_x, tuple, current_time);
+                }
             }
             if (ret == 0) {
                 /* Compute receive bandwidth */
@@ -2063,7 +2066,9 @@ int  picoquic_incoming_not_decrypted(
     int buffered = 0;
 
     if (cnx->cnx_state < picoquic_state_ready) {
-        if (cnx->path[0]->first_tuple->p_local_cnxid->cnx_id.id_len > 0 &&
+        /* The local CID is NULL if the peer retired it, see picoquic_get_local_cnxid */
+        if (cnx->path[0]->first_tuple->p_local_cnxid != NULL &&
+            cnx->path[0]->first_tuple->p_local_cnxid->cnx_id.id_len > 0 &&
             picoquic_compare_connection_id(&cnx->path[0]->first_tuple->p_local_cnxid->cnx_id, &ph->dest_cnx_id) == 0)
         {
             /* verifying the destination cnx id is a strong hint that the peer is responding.

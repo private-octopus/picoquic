@@ -2770,7 +2770,7 @@ static int signal_stream_reset_test_cb(picoquic_cnx_t* UNUSED(cnx), uint64_t UNU
 }
 
 /* picoquic_signal_stream_reset has branches no other test reaches: a redundant second signal
- * on an already-signalled stream, offset_received not exceeding the unconsumed delta, and the
+ * on an already-signalled stream, undelivered bytes exceeding offset_received, and the
  * callback returning an error -- exercise all three directly. */
 int signal_stream_reset_test(void)
 {
@@ -2822,7 +2822,7 @@ int signal_stream_reset_test(void)
     }
 
     if (ret == 0) {
-        /* offset_received not greater than the unconsumed delta: it must be left unchanged. */
+        /* The undelivered bytes count as received, but never past offset_received, which is left unchanged. */
         picoquic_add_to_stream(cnx, 8, data, sizeof(data), 0);
         stream = picoquic_find_stream(cnx, 8);
         if (stream == NULL) {
@@ -2831,10 +2831,11 @@ int signal_stream_reset_test(void)
         else {
             stream->consumed_offset = 100;
             stream->fin_offset = 500;
-            cnx->offset_received = 300; /* <= delta (400), so no decrement should happen */
+            cnx->offset_received = 300; /* less than the 400 undelivered bytes */
+            cnx->data_received = 0;
             signal_stream_reset_test_nb_reset_calls = 0;
             picoquic_signal_stream_reset(cnx, stream);
-            if (cnx->offset_received != 300 || !stream->reset_signalled ||
+            if (cnx->offset_received != 300 || cnx->data_received != 300 || !stream->reset_signalled ||
                 signal_stream_reset_test_nb_reset_calls != 1) {
                 ret = -1;
             }

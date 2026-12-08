@@ -118,6 +118,24 @@ void h3zero_delete_stream(picoquic_cnx_t * cnx, h3zero_callback_ctx_t* ctx, h3ze
 	picosplay_delete(&ctx->h3_stream_tree, &stream_ctx->http_stream_node);
 }
 
+int h3zero_reset_stream(picoquic_cnx_t* cnx, h3zero_stream_ctx_t* stream_ctx, uint64_t local_stream_error)
+{
+	int ret = picoquic_reset_stream(cnx, stream_ctx->stream_id, local_stream_error);
+
+	(void)picoquic_set_app_stream_ctx(cnx, stream_ctx->stream_id, stream_ctx);
+
+	return ret;
+}
+
+int h3zero_stop_sending(picoquic_cnx_t* cnx, h3zero_stream_ctx_t* stream_ctx, uint64_t local_stream_error)
+{
+	int ret = picoquic_stop_sending(cnx, stream_ctx->stream_id, local_stream_error);
+
+	(void)picoquic_set_app_stream_ctx(cnx, stream_ctx->stream_id, stream_ctx);
+
+	return ret;
+}
+
 h3zero_stream_ctx_t* h3zero_find_stream(h3zero_callback_ctx_t* ctx, uint64_t stream_id)
 {
 	h3zero_stream_ctx_t * ret = NULL;
@@ -1014,9 +1032,9 @@ int h3zero_process_remote_stream(picoquic_cnx_t* cnx,
 			/* WT stream for a closed or unknown session: reject the stream, not the connection. */
 			picoquic_log_app_message(cnx, "Stream %" PRIu64 " refers to closed WT session %" PRIu64 ", rejected",
 				stream_id, stream_ctx->ps.stream_state.control_stream_id);
-			(void)picoquic_stop_sending(cnx, stream_id, H3ZERO_WEBTRANSPORT_SESSION_GONE);
+			(void)h3zero_stop_sending(cnx, stream_ctx, H3ZERO_WEBTRANSPORT_SESSION_GONE);
 			if (IS_BIDIR_STREAM_ID(stream_id)) {
-				(void)picoquic_reset_stream(cnx, stream_id, H3ZERO_WEBTRANSPORT_SESSION_GONE);
+				(void)h3zero_reset_stream(cnx, stream_ctx, H3ZERO_WEBTRANSPORT_SESSION_GONE);
 			}
 		}
 		else if (bytes == NULL) {
@@ -1333,7 +1351,7 @@ int h3zero_process_request_frame(
 
 	if (o_bytes == NULL) {
 		picoquic_log_app_message(cnx, "Error, resetting stream: %"PRIu64, stream_ctx->stream_id);
-		ret = picoquic_reset_stream(cnx, stream_ctx->stream_id, H3ZERO_INTERNAL_ERROR);
+		ret = h3zero_reset_stream(cnx, stream_ctx, H3ZERO_INTERNAL_ERROR);
 	}
 	else {
 		size_t header_length = o_bytes - &buffer[3];
@@ -1385,7 +1403,7 @@ int h3zero_process_request_frame(
 		}
 
 		if (o_bytes == NULL) {
-			ret = picoquic_reset_stream(cnx, stream_ctx->stream_id, H3ZERO_INTERNAL_ERROR);
+			ret = h3zero_reset_stream(cnx, stream_ctx, H3ZERO_INTERNAL_ERROR);
 		}
 		else if (stream_ctx->echo_length != 0 || response_length > sizeof(post_response)) {
 			ret = picoquic_mark_active_stream(cnx, stream_ctx->stream_id, 1, stream_ctx);
@@ -1475,7 +1493,7 @@ int h3zero_process_h3_server_data(picoquic_cnx_t* cnx,
 					h3zero_stream_prefix_t* stream_prefix;
 					stream_prefix = h3zero_find_stream_prefix(ctx, stream_ctx->ps.stream_state.control_stream_id);
 					if (stream_prefix == NULL) {
-						ret = picoquic_reset_stream(cnx, stream_id, H3ZERO_WEBTRANSPORT_BUFFERED_STREAM_REJECTED);
+						ret = h3zero_reset_stream(cnx, stream_ctx, H3ZERO_WEBTRANSPORT_BUFFERED_STREAM_REJECTED);
 					}
 					else {
 						stream_ctx->path_callback = stream_prefix->function_call;
@@ -1542,7 +1560,7 @@ int h3zero_process_h3_server_data(picoquic_cnx_t* cnx,
 			}
 			else {
 				/* Unexpected end of stream before the header is received */
-				ret = picoquic_reset_stream(cnx, stream_id, H3ZERO_FRAME_ERROR);
+				ret = h3zero_reset_stream(cnx, stream_ctx, H3ZERO_FRAME_ERROR);
 			}
 		}
 	}
@@ -2461,7 +2479,7 @@ int h3zero_send_capsule(picoquic_cnx_t* cnx, h3zero_stream_ctx_t* control_stream
 	}
 	else {
 		/* Write the capsule*/
-		ret = picoquic_add_to_stream(cnx, control_stream_ctx->stream_id, buffer, bytes - buffer, set_fin);
+		ret = picoquic_add_to_stream_with_ctx(cnx, control_stream_ctx->stream_id, buffer, bytes - buffer, set_fin, control_stream_ctx);
 	}
 	return ret;
 }

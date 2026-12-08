@@ -260,6 +260,7 @@ typedef struct st_picoquic_bbr_state_t {
     unsigned int loss_in_round : 1;
     unsigned int loss_round_start : 1;
     unsigned int startup_inflight_too_high_in_round : 1;
+    unsigned int startup_ce_in_round : 1;
     uint64_t startup_loss_ranges_in_round;
     uint64_t loss_round_delivered;
 
@@ -280,6 +281,7 @@ typedef struct st_picoquic_bbr_state_t {
     uint64_t ecn_ect0_last_round;
     uint64_t ecn_ect1_last_round;
     uint64_t ecn_ce_last_round;
+    uint64_t ecn_ce_last_ack; /* CE count at the previous ACK, to find the newly marked packets */
     double ecn_alpha;
 
     /* Per connection random state.*/
@@ -343,6 +345,7 @@ typedef struct st_bbr_per_ack_state_t {
     uint64_t lost; /* volume lost between transmission of packet and arrival of ACK */
     /* Tracking of ECN */
     uint64_t ecn_ce;
+    uint64_t newly_ce; /* packets newly reported CE by this ACK, treated as losses (RFC 3168) */
     double ecn_frac;
     double ecn_alpha;
     /* Part of "RS" struct */
@@ -612,6 +615,11 @@ static void BBROnInit(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, 
     memset(bbr_state, 0, sizeof(picoquic_bbr_state_t));
     bbr_state->option_string = option_string;
     bbr_state->inflight_hi = UINT64_MAX;
+    /* The path keeps its ECN totals across a CC reset: count only the marks reported after it */
+    bbr_state->ecn_ect0_last_round = path_x->ecn_ect0_total_remote;
+    bbr_state->ecn_ect1_last_round = path_x->ecn_ect1_total_remote;
+    bbr_state->ecn_ce_last_round = path_x->ecn_ce_total_remote;
+    bbr_state->ecn_ce_last_ack = path_x->ecn_ce_total_remote;
 
     /* Support for the experimental options */
     BBRSetOptions(bbr_state);
@@ -1128,7 +1136,7 @@ static void BBRAdaptLowerBoundsFromCongestion(picoquic_bbr_state_t* bbr_state, p
 static void  BBRUpdateCongestionSignals(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t * rs)
 {
     BBRUpdateMaxBw(bbr_state, path_x, rs);
-    if (rs->newly_lost > 0) {
+    if (rs->newly_lost > 0 || rs->newly_ce > 0) {
         bbr_state->loss_in_round = 1;
     }
 #ifdef RTTJitterBufferAdapt
@@ -1212,20 +1220,22 @@ static void BBRUpdateACKAggregation(picoquic_bbr_state_t* bbr_state, picoquic_pa
 */
 static int IsInflightTooHigh(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, bbr_per_ack_state_t* rs)
 {
+    int is_too_high = 0;
+
     if (rs->ecn_alpha > BBRExcessiveEcnCE) {
-        return 1;
+        is_too_high = 1;
     }
     else {
+        /* BBR sends ECT(0): CE marks count as losses (RFC 3168), one MTU each since ECN counts carry no packet size */
         uint64_t rs_delivered = path_x->delivered - rs->delivered;
-        if (rs_delivered > bbr_state->recovery_delivered &&
-            rs->lost > (uint64_t)(((double)rs->tx_in_flight) * BBRLossThresh) &&
-            rs->lost > 3 * path_x->send_mtu) {
-            return 1;
+        uint64_t lost_or_ce = rs->ecn_ce * path_x->send_mtu;
+        if (rs_delivered > bbr_state->recovery_delivered) {
+            lost_or_ce += rs->lost;
         }
-        else {
-            return 0;
-        }
+        is_too_high = (lost_or_ce > (uint64_t)(((double)rs->tx_in_flight) * BBRLossThresh) &&
+            lost_or_ce > 3 * path_x->send_mtu);
     }
+    return is_too_high;
 }
 
 static void BBRHandleInflightTooHigh(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, bbr_per_ack_state_t* rs, uint64_t current_time)
@@ -2033,7 +2043,11 @@ static void BBRCheckStartupHighLoss(picoquic_bbr_state_t* bbr_state, picoquic_pa
 
     If these criteria are all met, then BBRCheckStartupHighLoss() sets BBR.filled_pipe = true, which will cause exit Startup and enters Drain
     */
+    /* ECN counts cannot tell adjacent marks from scattered ones: CE marks count as one range per round, however ACKs group them */
     bbr_state->startup_loss_ranges_in_round += rs->newly_lost_ranges;
+    if (rs->newly_ce > 0) {
+        bbr_state->startup_ce_in_round = 1;
+    }
     if (IsInflightTooHigh(bbr_state, path_x, rs)) {
         bbr_state->startup_inflight_too_high_in_round = 1;
     }
@@ -2041,10 +2055,11 @@ static void BBRCheckStartupHighLoss(picoquic_bbr_state_t* bbr_state, picoquic_pa
         return;
     }
     if (bbr_state->startup_inflight_too_high_in_round &&
-        bbr_state->startup_loss_ranges_in_round >= BBRStartupFullLossCnt) {
+        bbr_state->startup_loss_ranges_in_round + bbr_state->startup_ce_in_round >= BBRStartupFullLossCnt) {
         bbr_state->filled_pipe = 1;
     }
     bbr_state->startup_inflight_too_high_in_round = 0;
+    bbr_state->startup_ce_in_round = 0;
     bbr_state->startup_loss_ranges_in_round = 0;
 }
 
@@ -2180,8 +2195,14 @@ void BBRCheckStartupLongRtt(picoquic_bbr_state_t* bbr_state, picoquic_path_t* pa
         BBRExitStartupLongRtt(bbr_state, path_x, current_time);
     }
     else {
-        int excessive_loss = picoquic_cc_hystart_loss_volume_test(&bbr_state->rtt_filter, picoquic_congestion_notification_repeat,
-            rs->newly_acked, rs->newly_lost);
+        /* CE marked packets count as lost bytes, one MTU each, moved out of the acked bytes */
+        uint64_t ce_bytes = rs->newly_ce * path_x->send_mtu;
+        int excessive_loss;
+        if (ce_bytes > rs->newly_acked) {
+            ce_bytes = rs->newly_acked;
+        }
+        excessive_loss = picoquic_cc_hystart_loss_volume_test(&bbr_state->rtt_filter, picoquic_congestion_notification_repeat,
+            rs->newly_acked - ce_bytes, rs->newly_lost + ce_bytes);
         if (excessive_loss) {
             BBRExitStartupLongRtt(bbr_state, path_x, current_time);
         }
@@ -2298,6 +2319,10 @@ static void BBRComputeEcnFrac(picoquic_bbr_state_t* bbr_state, picoquic_path_t* 
             rs->ecn_alpha = (rs->ecn_frac + 15.0 * bbr_state->ecn_alpha) / 16.0;
         }
     }
+    if (ecn_ce_total_remote > bbr_state->ecn_ce_last_ack) {
+        rs->newly_ce = ecn_ce_total_remote - bbr_state->ecn_ce_last_ack;
+    }
+    bbr_state->ecn_ce_last_ack = ecn_ce_total_remote;
 }
 
 static void BBRAdvanceEcnFrac(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t* rs)

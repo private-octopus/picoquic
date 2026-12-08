@@ -849,7 +849,7 @@ void picoquic_insert_hole_in_send_sequence_if_needed(picoquic_cnx_t* cnx, picoqu
  * Final steps of encoding and protecting the packet before sending
  */
 
-static void picoquic_mark_path_app_limited(picoquic_path_t* path_x)
+void picoquic_mark_path_app_limited(picoquic_path_t* path_x)
 {
     uint64_t limited_index = path_x->delivered + path_x->bytes_in_transit;
 

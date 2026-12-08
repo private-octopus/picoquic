@@ -1647,3 +1647,97 @@ int persistent_congestion_test(void)
     }
     return ret;
 }
+
+/* Queue packets 1 to nb_packets, with a CC reset before reset_pn, then decode one ECN ACK frame */
+static int ack_ecn_reset_decode(picoquic_cnx_t* cnx, uint64_t nb_packets, uint64_t reset_pn,
+    const uint8_t* ack_frame, size_t ack_frame_length, uint64_t current_time)
+{
+    int ret = 0;
+    picoquic_path_t* path_x = cnx->path[0];
+    picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+
+    cnx->cnx_state = picoquic_state_ready;
+    path_x->smoothed_rtt = 20000;
+    path_x->rtt_min = 20000;
+    path_x->rtt_variant = 5000;
+    for (uint64_t seq = 1; ret == 0 && seq <= nb_packets; seq++) {
+        ret = persistent_congestion_test_queue(cnx, seq, 1, current_time - 30000 + seq * 100);
+    }
+    pkt_ctx->send_sequence = nb_packets + 1;
+    path_x->cc_reset_pn = reset_pn;
+    if (ret == 0 && picoquic_decode_ack_frame(cnx, ack_frame, ack_frame + ack_frame_length, current_time,
+        picoquic_epoch_1rtt, 1, 0, NULL) != ack_frame + ack_frame_length) {
+        DBG_PRINTF("%s", "cannot decode the ACK frame");
+        ret = -1;
+    }
+    return ret;
+}
+
+/* ECN counts reported for packets sent before a CC reset must not reach the path totals read by the CC:
+ * not when the ACK only covers old packets, and not when one ACK covers 30 old packets and 1 new one */
+int ack_ecn_reset_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_congestion_algorithm_t const* saved_alg = NULL;
+    /* ACK 1..3 (sent before the reset) with ect0 1, ce 2; then ACK 1..6 with ect0 3, ce 3 */
+    const uint8_t ack_old[] = { picoquic_frame_type_ack_ecn, 3, 0, 0, 2, 1, 0, 2 };
+    const uint8_t ack_new[] = { picoquic_frame_type_ack_ecn, 6, 0, 0, 5, 3, 0, 3 };
+    /* ACK 1..31 with ect0 27, ce 4: packet 31 is the only one sent after the reset */
+    const uint8_t ack_mixed[] = { picoquic_frame_type_ack_ecn, 31, 0, 0, 30, 27, 0, 4 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+
+        saved_alg = cnx->congestion_alg;
+        cnx->congestion_alg = &persistent_congestion_test_alg;
+        ret = ack_ecn_reset_decode(cnx, 6, 4, ack_old, sizeof(ack_old), 1000000);
+        if (ret == 0 && (pkt_ctx->ecn_ce_total_remote != 2 || path_x->ecn_ce_total_remote != 0 ||
+            path_x->ecn_ect0_total_remote != 0)) {
+            DBG_PRINTF("after old ACK, ctx ce %" PRIu64 ", path ect0 %" PRIu64 " ce %" PRIu64,
+                pkt_ctx->ecn_ce_total_remote, path_x->ecn_ect0_total_remote, path_x->ecn_ce_total_remote);
+            ret = -1;
+        }
+        if (ret == 0 && picoquic_decode_ack_frame(cnx, ack_new, ack_new + sizeof(ack_new), 1001000,
+            picoquic_epoch_1rtt, 1, 0, NULL) != ack_new + sizeof(ack_new)) {
+            DBG_PRINTF("%s", "cannot decode the second ACK frame");
+            ret = -1;
+        }
+        else if (ret == 0 && (path_x->ecn_ce_total_remote != 1 || path_x->ecn_ect0_total_remote != 2)) {
+            DBG_PRINTF("after new ACK, path ect0 %" PRIu64 " ce %" PRIu64 ", expected 2, 1",
+                path_x->ecn_ect0_total_remote, path_x->ecn_ce_total_remote);
+            ret = -1;
+        }
+        cnx->congestion_alg = saved_alg;
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    if (ret == 0) {
+        simulated_time = 0;
+        if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+            ret = -1;
+        }
+        else {
+            picoquic_path_t* path_x = cnx->path[0];
+
+            saved_alg = cnx->congestion_alg;
+            cnx->congestion_alg = &persistent_congestion_test_alg;
+            ret = ack_ecn_reset_decode(cnx, 31, 31, ack_mixed, sizeof(ack_mixed), 1000000);
+            if (ret == 0 && (path_x->ecn_ce_total_remote > 1 || path_x->ecn_ce_total_remote + path_x->ecn_ect0_total_remote > 1)) {
+                DBG_PRINTF("mixed ACK charged path ect0 %" PRIu64 " ce %" PRIu64 " for one packet sent after the reset",
+                    path_x->ecn_ect0_total_remote, path_x->ecn_ce_total_remote);
+                ret = -1;
+            }
+            cnx->congestion_alg = saved_alg;
+        }
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+
+    return ret;
+}

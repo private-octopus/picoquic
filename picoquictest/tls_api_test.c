@@ -4162,6 +4162,53 @@ int tls_retry_token_valid_test(void)
     return ret;
 }
 
+/* A retry token submitted with the wrong rcid must not be registered as used */
+int tls_retry_token_bad_rcid_test(void)
+{
+    int ret = 0;
+    int is_new_token = 0;
+    struct sockaddr_in addr1;
+    picoquic_connection_id_t rcid = { { 1,1,1,1,1,1,1,1}, 8 };
+    picoquic_connection_id_t bad_rcid = { { 2,2,2,2,2,2,2,2,2}, 9 };
+    picoquic_connection_id_t odcid = { { 3,3,3,3,3,3,3,3}, 8 };
+    picoquic_connection_id_t odcid_found;
+    uint64_t current_time = 10000000000ull;
+    uint8_t token_buffer[128];
+    size_t token_size = 0;
+    picoquic_quic_t* quic = picoquic_create(8, NULL, NULL, NULL, PICOQUIC_TEST_ALPN, NULL, NULL, NULL, NULL, NULL,
+        current_time, NULL, NULL, test_ticket_encrypt_key, sizeof(test_ticket_encrypt_key));
+
+    if (quic == NULL) {
+        ret = -1;
+    }
+    else {
+        picoquic_set_test_address(&addr1, 0x01010101, 1234);
+        if (picoquic_prepare_retry_token(quic, (struct sockaddr*)&addr1, current_time, &odcid,
+            &rcid, 1, token_buffer, sizeof(token_buffer), &token_size) != 0) {
+            DBG_PRINTF("%s", "Cannot prepare the retry token");
+            ret = -1;
+        }
+        else if (picoquic_verify_retry_token(quic, (struct sockaddr*)&addr1, current_time, &is_new_token,
+            &odcid_found, &bad_rcid, 2, token_buffer, token_size, 1) == 0) {
+            DBG_PRINTF("%s", "Token accepted with the wrong rcid");
+            ret = -1;
+        }
+        else if (picoquic_verify_retry_token(quic, (struct sockaddr*)&addr1, current_time, &is_new_token,
+            &odcid_found, &rcid, 2, token_buffer, token_size, 1) != 0) {
+            DBG_PRINTF("%s", "Token rejected after an attempt with the wrong rcid");
+            ret = -1;
+        }
+        else if (picoquic_verify_retry_token(quic, (struct sockaddr*)&addr1, current_time, &is_new_token,
+            &odcid_found, &rcid, 2, token_buffer, token_size, 1) == 0) {
+            DBG_PRINTF("%s", "Token replay not detected");
+            ret = -1;
+        }
+        picoquic_free(quic);
+    }
+
+    return ret;
+}
+
 int tls_api_retry_test_one(int large_client_hello)
 {
     uint64_t simulated_time = 0;
@@ -5852,6 +5899,227 @@ int client_cert_verification_policy_test(void)
             }
             else if (cnx->cnx_state != picoquic_state_client_init) {
                 DBG_PRINTF("Strict policy unexpectedly changed the connection state to %d", cnx->cnx_state);
+                ret = -1;
+            }
+            picoquic_free(quic);
+        }
+    }
+
+    /* Default policy, but a root file was given and did not load: refuse instead of proceeding unverified. */
+    if (ret == 0) {
+        uint64_t simulated_time = 0;
+        picoquic_quic_t* quic = picoquic_create(8, NULL, NULL, "no-such-dir/no-such-root.crt", NULL, NULL,
+            NULL, NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
+
+        if (quic == NULL) {
+            DBG_PRINTF("%s", "Cannot create QUIC context");
+            ret = -1;
+        }
+        else {
+            picoquic_cnx_t* cnx = picoquic_create_cnx(quic, picoquic_null_connection_id, picoquic_null_connection_id,
+                NULL, 0, 0, PICOQUIC_TEST_SNI, "test", 1);
+            if (cnx == NULL) {
+                DBG_PRINTF("%s", "Cannot create client cnx");
+                ret = -1;
+            }
+            else if (picoquic_start_client_cnx(cnx) == 0) {
+                DBG_PRINTF("%s", "Missing root file did not refuse to start the connection");
+                ret = -1;
+            }
+            picoquic_free(quic);
+        }
+    }
+
+    return ret;
+}
+
+typedef struct st_verifier_ref_test_ctx_t {
+    ptls_verify_certificate_t super;
+    int free_count;
+} verifier_ref_test_ctx_t;
+
+static void verifier_ref_test_free(ptls_verify_certificate_t* verifier)
+{
+    ((verifier_ref_test_ctx_t*)verifier)->free_count++;
+}
+
+static int verifier_ref_test_add_roots(picoquic_quic_t* quic, int* add_ret)
+{
+    int ret = 0;
+    char root_file[512];
+    size_t count = 0;
+    ptls_iovec_t* chain = NULL;
+
+    if (picoquic_get_input_path(root_file, sizeof(root_file), picoquic_solution_dir, PICOQUIC_TEST_FILE_CERT_STORE) != 0 ||
+        (chain = picoquic_get_certs_from_file(root_file, &count)) == NULL || count == 0) {
+        DBG_PRINTF("%s", "Cannot load the test root certificates");
+        ret = -1;
+    }
+    else {
+        *add_ret = picoquic_set_tls_root_certificates(quic, chain, count);
+    }
+    if (chain != NULL) {
+        for (size_t i = 0; i < count; i++) {
+            free(chain[i].base);
+        }
+        free(chain);
+    }
+
+    return ret;
+}
+
+/* The verifier must survive certificate refresh, and roots can only be added to a provider verifier */
+int tls_verifier_refresh_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    char cert_file[512];
+    char key_file[512];
+    picoquic_quic_t* quic = NULL;
+
+    if (picoquic_get_input_path(cert_file, sizeof(cert_file), picoquic_solution_dir, PICOQUIC_TEST_FILE_SERVER_CERT) != 0 ||
+        picoquic_get_input_path(key_file, sizeof(key_file), picoquic_solution_dir, PICOQUIC_TEST_FILE_SERVER_KEY) != 0) {
+        DBG_PRINTF("%s", "Cannot set the certificate file names");
+        ret = -1;
+    }
+
+    /* Custom verifier with a free function: kept on refresh, freed exactly once, never used as a store */
+    if (ret == 0) {
+        verifier_ref_test_ctx_t custom;
+        int add_ret = 0;
+
+        memset(&custom, 0, sizeof(custom));
+
+        quic = picoquic_create(8, cert_file, key_file, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
+            NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
+        if (quic == NULL) {
+            DBG_PRINTF("%s", "Cannot create QUIC context");
+            ret = -1;
+        }
+        else {
+            picoquic_set_verify_certificate_callback(quic, &custom.super, verifier_ref_test_free);
+            if (picoquic_refresh_tls_certificate(quic, cert_file, key_file) != 0) {
+                DBG_PRINTF("%s", "Certificate refresh fails");
+                ret = -1;
+            }
+            else if (((ptls_context_t*)quic->tls_master_ctx)->verify_certificate != &custom.super) {
+                DBG_PRINTF("%s", "Custom verifier replaced by certificate refresh");
+                ret = -1;
+            }
+            else if (custom.free_count != 0) {
+                DBG_PRINTF("%s", "Custom verifier freed by certificate refresh");
+                ret = -1;
+            }
+            else if ((ret = verifier_ref_test_add_roots(quic, &add_ret)) == 0 && add_ret == 0) {
+                DBG_PRINTF("%s", "Roots added to a custom verifier");
+                ret = -1;
+            }
+            picoquic_free(quic);
+            if (ret == 0 && custom.free_count != 1) {
+                DBG_PRINTF("Custom verifier freed %d times", custom.free_count);
+                ret = -1;
+            }
+        }
+    }
+
+    /* Roots added in memory are kept on refresh */
+    if (ret == 0) {
+        int add_ret = -1;
+
+        quic = picoquic_create(8, cert_file, key_file, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
+            NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
+        if (quic == NULL) {
+            DBG_PRINTF("%s", "Cannot create QUIC context");
+            ret = -1;
+        }
+        else {
+            ptls_verify_certificate_t* verifier = NULL;
+
+            if ((ret = verifier_ref_test_add_roots(quic, &add_ret)) == 0 && add_ret != 0) {
+                DBG_PRINTF("Cannot add roots, ret = %d", add_ret);
+                ret = -1;
+            }
+            else if (ret == 0) {
+                verifier = ((ptls_context_t*)quic->tls_master_ctx)->verify_certificate;
+                if (picoquic_refresh_tls_certificate(quic, cert_file, key_file) != 0) {
+                    DBG_PRINTF("%s", "Certificate refresh fails");
+                    ret = -1;
+                }
+                else if (((ptls_context_t*)quic->tls_master_ctx)->verify_certificate != verifier ||
+                    !quic->is_cert_store_not_empty) {
+                    DBG_PRINTF("%s", "Verifier with added roots replaced by certificate refresh");
+                    ret = -1;
+                }
+            }
+            picoquic_free(quic);
+        }
+    }
+
+    /* Roots added after the null verifier was installed restore verification */
+    if (ret == 0) {
+        int add_ret = -1;
+
+        quic = picoquic_create(8, NULL, NULL, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
+            NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
+        if (quic == NULL) {
+            DBG_PRINTF("%s", "Cannot create QUIC context");
+            ret = -1;
+        }
+        else {
+            picoquic_set_null_verifier(quic);
+            if ((ret = verifier_ref_test_add_roots(quic, &add_ret)) == 0 && add_ret != 0) {
+                DBG_PRINTF("Cannot add roots after the null verifier, ret = %d", add_ret);
+                ret = -1;
+            }
+            else if (ret == 0 && (((ptls_context_t*)quic->tls_master_ctx)->verify_certificate == NULL ||
+                !quic->is_cert_store_not_empty)) {
+                DBG_PRINTF("%s", "Verification not restored by adding roots");
+                ret = -1;
+            }
+            picoquic_free(quic);
+        }
+    }
+
+    return ret;
+}
+
+/* A key type unknown to the signer must fail cleanly, without leaving a freed signer in the context */
+int tls_sign_cert_unsupported_key_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    char cert_file[512];
+    char key_file[512];
+    char bad_key_file[512];
+    picoquic_quic_t* quic = NULL;
+
+    if (picoquic_get_input_path(cert_file, sizeof(cert_file), picoquic_solution_dir, PICOQUIC_TEST_FILE_SERVER_CERT) != 0 ||
+        picoquic_get_input_path(key_file, sizeof(key_file), picoquic_solution_dir, PICOQUIC_TEST_FILE_SERVER_KEY) != 0 ||
+        picoquic_get_input_path(bad_key_file, sizeof(bad_key_file), picoquic_solution_dir, PICOQUIC_TEST_FILE_SERVER_KEY_UNSUPPORTED) != 0) {
+        DBG_PRINTF("%s", "Cannot set the certificate file names");
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        quic = picoquic_create(8, cert_file, bad_key_file, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
+            NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
+        if (quic != NULL) {
+            DBG_PRINTF("%s", "Context created with an unsupported key type");
+            picoquic_free(quic);
+            ret = -1;
+        }
+    }
+
+    if (ret == 0) {
+        quic = picoquic_create(8, cert_file, key_file, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
+            NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
+        if (quic == NULL) {
+            DBG_PRINTF("%s", "Cannot create QUIC context");
+            ret = -1;
+        }
+        else {
+            if (picoquic_refresh_tls_certificate(quic, cert_file, bad_key_file) == 0) {
+                DBG_PRINTF("%s", "Refresh accepted an unsupported key type");
                 ret = -1;
             }
             picoquic_free(quic);
@@ -7724,6 +7992,358 @@ int migration_test_scenario(test_api_stream_desc_t * scenario, size_t size_of_sc
         else if (!cid_zero && picoquic_compare_connection_id(&test_ctx->cnx_client->path[0]->first_tuple->p_local_cnxid->cnx_id, &previous_local_id) == 0) {
             DBG_PRINTF("%s", "The local CNX ID did not change to a new value");
             ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+        test_ctx = NULL;
+    }
+
+    return ret;
+}
+
+/* A tuple gets its local CID from the first packet that reaches it, so promoting it never
+ * leaves path[0] without one, even inside the packet that carries the PATH_RESPONSE. */
+int migration_tuple_local_cid_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    int ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, NULL, 8, 0, 0, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = PICOQUIC_ERROR_MEMORY;
+    }
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0) {
+        ret = tls_api_synch_to_empty_loop(test_ctx, &simulated_time, 2048, PICOQUIC_NB_PATH_TARGET, 1);
+    }
+    if (ret == 0) {
+        /* Server: a packet from a new client address creates a tuple, then a PATH_RESPONSE promotes it */
+        picoquic_cnx_t* cnx = test_ctx->cnx_server;
+        struct sockaddr_in new_addr = test_ctx->client_addr;
+        picoquic_packet_header ph;
+        picoquic_tuple_t* tuple = NULL;
+        int path_id = -1;
+
+        memset(&ph, 0, sizeof(ph));
+        ph.dest_cnx_id = cnx->path[0]->first_tuple->p_local_cnxid->cnx_id;
+        new_addr.sin_port += 17;
+        ret = picoquic_find_incoming_path(cnx, &ph, (struct sockaddr*)&new_addr, (struct sockaddr*)&test_ctx->server_addr,
+            0, simulated_time, &path_id, &tuple);
+        if (ret == 0 && (path_id != 0 || tuple == NULL || tuple == cnx->path[0]->first_tuple || tuple->p_local_cnxid == NULL)) {
+            DBG_PRINTF("%s", "Server tuple created without a local CID.\n");
+            ret = -1;
+        }
+        if (ret == 0) {
+            uint8_t frame[16];
+            int more_data = 0;
+            int is_pure_ack = 1;
+            uint8_t* bytes_next = picoquic_format_path_response_frame(frame, frame + sizeof(frame), &more_data, &is_pure_ack,
+                tuple->challenge[0]);
+
+            /* A response only matches a challenge that was sent */
+            tuple->challenge_repeat_count = 1;
+
+            if (bytes_next == frame ||
+                picoquic_decode_frames(cnx, cnx->path[0], frame, (size_t)(bytes_next - frame), NULL, picoquic_epoch_1rtt,
+                    (struct sockaddr*)&new_addr, (struct sockaddr*)&test_ctx->server_addr, 0, 0, NULL, simulated_time) != 0 ||
+                cnx->path[0]->first_tuple != tuple || cnx->path[0]->first_tuple->p_local_cnxid == NULL) {
+                DBG_PRINTF("%s", "Server path[0] has no local CID after the promotion.\n");
+                ret = -1;
+            }
+        }
+    }
+    if (ret == 0) {
+        /* Client: a tuple created by probing gets its local CID from the first packet received on it */
+        picoquic_cnx_t* cnx = test_ctx->cnx_client;
+        struct sockaddr_in new_addr = test_ctx->client_addr;
+        picoquic_packet_header ph;
+        picoquic_tuple_t* tuple = NULL;
+        int path_id = -1;
+
+        new_addr.sin_port += 23;
+        ret = picoquic_probe_new_path(cnx, (struct sockaddr*)&test_ctx->server_addr, (struct sockaddr*)&new_addr, simulated_time);
+        if (ret == 0) {
+            memset(&ph, 0, sizeof(ph));
+            ph.dest_cnx_id = cnx->path[0]->first_tuple->p_local_cnxid->cnx_id;
+            ret = picoquic_find_incoming_path(cnx, &ph, (struct sockaddr*)&test_ctx->server_addr, (struct sockaddr*)&new_addr,
+                0, simulated_time, &path_id, &tuple);
+        }
+        if (ret == 0 && (path_id != 0 || tuple == NULL || tuple == cnx->path[0]->first_tuple || tuple->p_local_cnxid == NULL)) {
+            DBG_PRINTF("%s", "Client tuple has no local CID after receiving a packet.\n");
+            ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+        test_ctx = NULL;
+    }
+
+    return ret;
+}
+
+/* Find a live local CID of path 0 other than the one used by its first tuple */
+static picoquic_local_cnxid_t* test_find_other_local_cnxid(picoquic_cnx_t* cnx)
+{
+    picoquic_local_cnxid_list_t* local_cnxid_list = picoquic_find_or_create_local_cnxid_list(cnx, 0, 0);
+    picoquic_local_cnxid_t* l_cid = (local_cnxid_list == NULL) ? NULL : local_cnxid_list->local_cnxid_first;
+
+    while (l_cid != NULL && (l_cid == cnx->path[0]->first_tuple->p_local_cnxid || l_cid->is_retired)) {
+        l_cid = l_cid->next;
+    }
+    return l_cid;
+}
+
+/* The peer retires the local CID of path[0] in a packet that arrives on another tuple.
+ * Path[0] has no local CID until a packet reaches it on a live CID, and the CID getters must cope. */
+int retire_path0_local_cid_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    int ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, NULL, 8, 0, 0, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = PICOQUIC_ERROR_MEMORY;
+    }
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0) {
+        ret = tls_api_synch_to_empty_loop(test_ctx, &simulated_time, 2048, PICOQUIC_NB_PATH_TARGET, 1);
+    }
+    if (ret == 0) {
+        picoquic_cnx_t* cnx = test_ctx->cnx_server;
+        picoquic_local_cnxid_t* l_cid = test_find_other_local_cnxid(cnx);
+        struct sockaddr_in new_addr = test_ctx->client_addr;
+        picoquic_packet_header ph;
+        picoquic_tuple_t* tuple = NULL;
+        int path_id = -1;
+        uint8_t frame[16];
+        uint8_t* bytes_next = NULL;
+
+        new_addr.sin_port += 17;
+        if (l_cid == NULL) {
+            DBG_PRINTF("%s", "No spare local CID on the server.\n");
+            ret = -1;
+        }
+        else {
+            /* The packet arrives from a new address, on another local CID */
+            memset(&ph, 0, sizeof(ph));
+            ph.dest_cnx_id = l_cid->cnx_id;
+            ret = picoquic_find_incoming_path(cnx, &ph, (struct sockaddr*)&new_addr, (struct sockaddr*)&test_ctx->server_addr,
+                0, simulated_time, &path_id, &tuple);
+        }
+        if (ret == 0) {
+            bytes_next = picoquic_frames_varint_encode(frame, frame + sizeof(frame), picoquic_frame_type_retire_connection_id);
+            bytes_next = picoquic_frames_varint_encode(bytes_next, frame + sizeof(frame), cnx->path[0]->first_tuple->p_local_cnxid->sequence);
+            if (bytes_next == NULL ||
+                picoquic_decode_frames(cnx, cnx->path[0], frame, (size_t)(bytes_next - frame), NULL, picoquic_epoch_1rtt,
+                    (struct sockaddr*)&new_addr, (struct sockaddr*)&test_ctx->server_addr, 0, 0, l_cid, simulated_time) != 0) {
+                DBG_PRINTF("%s", "Could not process the RETIRE_CONNECTION_ID frame.\n");
+                ret = -1;
+            }
+        }
+        if (ret == 0 && cnx->path[0]->first_tuple->p_local_cnxid == NULL) {
+            picoquic_connection_id_t local_cid = picoquic_get_local_cnxid(cnx);
+            picoquic_connection_id_t server_cid = picoquic_get_server_cnxid(cnx);
+
+            if (local_cid.id_len != 0 || server_cid.id_len != 0) {
+                DBG_PRINTF("%s", "The CID getters do not return the null CID.\n");
+                ret = -1;
+            }
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+        test_ctx = NULL;
+    }
+
+    return ret;
+}
+
+/* The server retires the local CID of path[0], in a packet from another address, before the client is ready.
+ * The client must cope with long header packets while path[0] has no local CID. */
+int retire_cid_before_ready_test(void)
+{
+    uint64_t simulated_time = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_local_cnxid_t* l_cid = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, NULL, 8, 0, 0, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = PICOQUIC_ERROR_MEMORY;
+    }
+    if (ret == 0) {
+        cnx = test_ctx->cnx_client;
+    }
+    /* Run until the client has several local CID, and is not ready yet */
+    for (int i = 0; ret == 0 && l_cid == NULL && i < 64; i++) {
+        int was_active = 0;
+
+        ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
+        if (ret == 0 && cnx->cnx_state == picoquic_state_client_ready_start) {
+            l_cid = test_find_other_local_cnxid(cnx);
+        }
+    }
+    if (ret == 0 && (l_cid == NULL || cnx->cnx_state != picoquic_state_client_ready_start)) {
+        DBG_PRINTF("No spare local CID before the client is ready, state %d.\n", cnx->cnx_state);
+        ret = -1;
+    }
+    if (ret == 0) {
+        struct sockaddr_in new_addr = test_ctx->server_addr;
+        picoquic_packet_header ph;
+        picoquic_tuple_t* tuple = NULL;
+        int path_id = -1;
+        uint8_t frame[16];
+        uint8_t* bytes_next = NULL;
+
+        new_addr.sin_port += 17;
+        memset(&ph, 0, sizeof(ph));
+        ph.dest_cnx_id = l_cid->cnx_id;
+        ret = picoquic_find_incoming_path(cnx, &ph, (struct sockaddr*)&new_addr, (struct sockaddr*)&test_ctx->client_addr,
+            0, simulated_time, &path_id, &tuple);
+        if (ret == 0) {
+            bytes_next = picoquic_frames_varint_encode(frame, frame + sizeof(frame), picoquic_frame_type_retire_connection_id);
+            bytes_next = picoquic_frames_varint_encode(bytes_next, frame + sizeof(frame), cnx->path[0]->first_tuple->p_local_cnxid->sequence);
+            if (bytes_next == NULL ||
+                picoquic_decode_frames(cnx, cnx->path[0], frame, (size_t)(bytes_next - frame), NULL, picoquic_epoch_1rtt,
+                    (struct sockaddr*)&new_addr, (struct sockaddr*)&test_ctx->client_addr, 0, 0, l_cid, simulated_time) != 0 ||
+                cnx->path[0]->first_tuple->p_local_cnxid != NULL) {
+                DBG_PRINTF("%s", "The RETIRE_CONNECTION_ID frame did not clear the CID of path[0].\n");
+                ret = -1;
+            }
+        }
+    }
+    /* Long header packets, of types initial and handshake, arrive and cannot be decrypted */
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        uint8_t packet[256];
+        uint8_t* bytes = packet;
+        picoquic_connection_id_t* r_cid = &cnx->path[0]->first_tuple->p_remote_cnxid->cnx_id;
+
+        memset(packet, 0x5a, sizeof(packet));
+        *bytes++ = (i == 0) ? 0xC0 : 0xE0;
+        picoformat_32(bytes, picoquic_supported_versions[cnx->version_index].version);
+        bytes += 4;
+        *bytes++ = l_cid->cnx_id.id_len;
+        bytes += picoquic_format_connection_id(bytes, 32, l_cid->cnx_id);
+        *bytes++ = r_cid->id_len;
+        bytes += picoquic_format_connection_id(bytes, 32, *r_cid);
+        if (i == 0) {
+            *bytes++ = 0;
+        }
+        /* The length field covers the rest of the packet */
+        picoformat_16(bytes, (uint16_t)(0x4000 | (sizeof(packet) - (bytes + 2 - packet))));
+        (void)picoquic_incoming_packet(test_ctx->qclient, packet, sizeof(packet), (struct sockaddr*)&test_ctx->server_addr,
+            (struct sockaddr*)&test_ctx->client_addr, 0, 0, simulated_time);
+    }
+    if (ret == 0) {
+        /* The client sends while path[0] has no local CID */
+        uint8_t send_buffer[PICOQUIC_MAX_PACKET_SIZE];
+        size_t send_length = 0;
+        struct sockaddr_storage addr_to;
+        struct sockaddr_storage addr_from;
+        int if_index = 0;
+
+        cnx->ack_ctx[picoquic_packet_context_handshake].act[0].ack_needed = 1;
+        ret = picoquic_prepare_packet(cnx, simulated_time, send_buffer, sizeof(send_buffer), &send_length, &addr_to, &addr_from, &if_index);
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+        test_ctx = NULL;
+    }
+
+    return ret;
+}
+
+static int test_count_tuples(picoquic_path_t* path_x)
+{
+    int nb_tuples = 0;
+
+    for (picoquic_tuple_t* tuple = path_x->first_tuple; tuple != NULL; tuple = tuple->next_tuple) {
+        nb_tuples++;
+    }
+    return nb_tuples;
+}
+
+/* Probing an address pair that already has a tuple restarts its challenge instead of creating a duplicate */
+int probe_same_tuple_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    int ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, NULL, 8, 0, 0, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = PICOQUIC_ERROR_MEMORY;
+    }
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0) {
+        ret = tls_api_synch_to_empty_loop(test_ctx, &simulated_time, 2048, PICOQUIC_NB_PATH_TARGET, 1);
+    }
+    if (ret == 0) {
+        picoquic_cnx_t* cnx = test_ctx->cnx_client;
+        picoquic_path_t* path_x = cnx->path[0];
+        struct sockaddr_in new_addr = test_ctx->client_addr;
+        picoquic_tuple_t* tuple = NULL;
+        uint64_t challenge_0 = 0;
+
+        new_addr.sin_port += 17;
+        ret = picoquic_probe_new_path(cnx, (struct sockaddr*)&test_ctx->server_addr, (struct sockaddr*)&new_addr, simulated_time);
+        if (ret == 0 && (test_count_tuples(path_x) != 2 || (tuple = path_x->first_tuple->next_tuple) == NULL)) {
+            DBG_PRINTF("%s", "The first probe did not create a tuple.\n");
+            ret = -1;
+        }
+        if (ret == 0) {
+            /* The challenge of that tuple failed, then the application probes the same addresses again */
+            tuple->challenge_failed = 1;
+            challenge_0 = tuple->challenge[0];
+            simulated_time += 1000;
+            ret = picoquic_probe_new_path(cnx, (struct sockaddr*)&test_ctx->server_addr, (struct sockaddr*)&new_addr, simulated_time);
+        }
+        if (ret == 0 && (test_count_tuples(path_x) != 2 || path_x->first_tuple->next_tuple != tuple ||
+            tuple->challenge_failed || !tuple->challenge_required || tuple->challenge_verified ||
+            tuple->challenge_repeat_count != 0 || tuple->challenge[0] == challenge_0)) {
+            DBG_PRINTF("%s", "The second probe did not restart the challenge of the existing tuple.\n");
+            ret = -1;
+        }
+        if (ret == 0) {
+            /* Probing the current peer address without a local address matches the first tuple */
+            ret = picoquic_probe_new_path(cnx, (struct sockaddr*)&test_ctx->server_addr, NULL, simulated_time);
+        }
+        if (ret == 0 && (test_count_tuples(path_x) != 2 || !path_x->first_tuple->challenge_required ||
+            path_x->first_tuple->challenge_verified)) {
+            DBG_PRINTF("%s", "Probing the current addresses did not restart the challenge of the first tuple.\n");
+            ret = -1;
+        }
+        if (ret == 0) {
+            /* No local address is known for an IPv6 peer: the first probe creates a tuple, the second finds it */
+            struct sockaddr_in6 addr_v6 = { 0 };
+
+            addr_v6.sin6_family = AF_INET6;
+            addr_v6.sin6_port = htons(4433);
+            addr_v6.sin6_addr.s6_addr[15] = 1;
+            for (int i = 0; ret == 0 && i < 2; i++) {
+                ret = picoquic_probe_new_path(cnx, (struct sockaddr*)&addr_v6, NULL, simulated_time);
+                if (ret == 0 && test_count_tuples(path_x) != 3) {
+                    DBG_PRINTF("IPv6 probe %d, expected 3 tuples, got %d.\n", i, test_count_tuples(path_x));
+                    ret = -1;
+                }
+            }
         }
     }
 
@@ -13250,7 +13870,7 @@ int red_bbr_test(void)
  */
 
 
-static int multi_segment_test_one(picoquic_congestion_algorithm_t* cc_algo, uint64_t target_time, size_t send_buffer_size)
+static int multi_segment_test_one(picoquic_congestion_algorithm_t* cc_algo, char const* cc_option, uint64_t target_time, size_t send_buffer_size)
 {
     uint64_t simulated_time = 0;
     uint64_t loss_mask = 0;
@@ -13273,7 +13893,7 @@ static int multi_segment_test_one(picoquic_congestion_algorithm_t* cc_algo, uint
         test_ctx->s_to_c_link->microsec_latency = latency_target;
         test_ctx->s_to_c_link->picosec_per_byte = picosec_per_byte;
         /* Set the CC algorithm to selected value */
-        picoquic_set_default_congestion_algorithm(test_ctx->qserver, cc_algo);
+        picoquic_set_default_congestion_algorithm_ex(test_ctx->qserver, cc_algo, cc_option);
         picoquic_set_qlog(test_ctx->qserver, ".");
         test_ctx->qserver->use_long_log = 1;
     }
@@ -13323,10 +13943,12 @@ int multi_segment_test(void)
         1280000,
         1050000
     };
+    /* bbr1 uses the Hystart startup at this 70 ms RTT */
+    char const* algo_option[6] = { NULL, NULL, NULL, NULL, NULL, "H" };
     int ret = 0;
 
     for (int i = 0; i < 6 && ret == 0; i++) {
-        ret = multi_segment_test_one(algo_list[i], algo_time[i], 65536);
+        ret = multi_segment_test_one(algo_list[i], algo_option[i], algo_time[i], 65536);
         if (ret != 0) {
             DBG_PRINTF("Multi segment test fails for CC=%s", algo_list[i]->congestion_algorithm_id);
         }

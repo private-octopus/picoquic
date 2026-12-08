@@ -119,6 +119,7 @@ extern "C" {
 #define PICOQUIC_CC_ALGO_NUMBER_BBR 5
 #define PICOQUIC_CC_ALGO_NUMBER_PRAGUE 6
 #define PICOQUIC_CC_ALGO_NUMBER_BBR1 7
+#define PICOQUIC_CC_ALGO_NUMBER_BBR1L 9 /* 8 is C4, defined in c4.c */
 
 #define PICOQUIC_MAX_ACK_RANGE_REPEAT 4
 #define PICOQUIC_MIN_ACK_RANGE_REPEAT 2
@@ -579,6 +580,7 @@ typedef struct st_picoquic_quic_t {
     unsigned int server_busy : 1;
     unsigned int is_cert_store_not_empty : 1;
     unsigned int is_cert_verification_strict : 1; /* refuse client cnx instead of fail-open if no root cert store is configured */
+    unsigned int is_cert_root_file_failed : 1; /* a root cert file was given but did not load */
     unsigned int use_long_log : 1;
     unsigned int should_close_log : 1;
     unsigned int enable_sslkeylog : 1; /* Enable the SSLKEYLOG feature */
@@ -650,7 +652,7 @@ typedef struct st_picoquic_quic_t {
     void ** retry_integrity_verify_ctx;
 
     struct st_ptls_verify_certificate_t * verify_certificate_callback;
-    picoquic_free_verify_certificate_ctx free_verify_certificate_callback_fn;
+    struct st_picoquic_verifier_ref_t* verifier_ref; /* verifier owner, if the master context has no reference */
 
     picoquic_tp_t default_tp;
 
@@ -1030,6 +1032,7 @@ typedef struct st_picoquic_tuple_t {
     unsigned int is_address_validated : 1; /* stays set after a later re-challenge */
     unsigned int is_nat_rebinding : 1; /* promoted before validation, may send data within the amplification limit */
     unsigned int challenge_failed : 1;
+    unsigned int is_server_rearmed : 1; /* the server challenged again after failure, with longer intervals */
     unsigned int response_required : 1;
     unsigned int to_preferred_address : 1;
 } picoquic_tuple_t;
@@ -1636,6 +1639,8 @@ typedef struct st_picoquic_ack_frame_data_t {
     unsigned int is_set; /* At least one packet sent after the last CC reset was acked */
     unsigned int is_new_ack; /* The largest packet acked by the frame was not acked before */
     uint64_t data_acked;
+    uint64_t nb_acked_after_reset; /* Packets of the acked path sent after the last CC reset, newly acked */
+    uint64_t nb_acked_before_reset; /* Packets of the acked path sent before the last CC reset, newly acked */
     uint64_t previous_highest_acked; /* Highest number acked before this frame */
     unsigned int is_previous_set; /* The frame advanced a known highest ack */
     int nb_gaps; /* Gaps recorded, most recent first */
@@ -1686,6 +1691,8 @@ int picoquic_find_incoming_path(picoquic_cnx_t* cnx, picoquic_packet_header* ph,
 void picoquic_promote_tuple_to_default(
     picoquic_path_t* path_x, picoquic_tuple_t* tuple, picoquic_tuple_t* previous_tuple, uint64_t current_time);
 void picoquic_promote_tuple_after_nat(picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time);
+void picoquic_rearm_failed_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time);
+void picoquic_server_rearm_failed_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time);
 /* Prepare packet containing only path control frames. */
 int picoquic_prepare_path_control_packet(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple,
     picoquic_packet_t* packet, uint64_t current_time, uint8_t* send_buffer, size_t send_buffer_max, size_t* send_length,
@@ -1803,6 +1810,7 @@ void picoquic_update_pacing_after_send(picoquic_path_t* path_x, size_t length, u
 int picoquic_is_sending_authorized_by_pacing(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time, uint64_t* next_time);
 /* Reset pacing data if congestion algorithm computes it directly */
 void picoquic_update_pacing_rate(picoquic_path_t* path_x, double pacing_rate, uint64_t quantum);
+void picoquic_mark_path_app_limited(picoquic_path_t* path_x);
 /* Manage path quality updates */
 void picoquic_refresh_path_quality_thresholds(picoquic_path_t* path_x);
 int picoquic_issue_path_quality_update(picoquic_cnx_t* cnx, picoquic_path_t* path_x);

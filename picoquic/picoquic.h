@@ -799,14 +799,17 @@ int picoquic_refresh_tls_certificate(picoquic_quic_t* quic,
  */
 int picoquic_set_tls_root_certificates(picoquic_quic_t* quic, ptls_iovec_t* certs, size_t count);
 
-/* Tell the TLS stack to not attempt verifying certificates */
+/* Tell the TLS stack to not attempt verifying certificates.
+ * This is also the explicit opt-in to connect when a given root file failed to load. */
 void picoquic_set_null_verifier(picoquic_quic_t* quic);
 
 /* Set the policy applied when a client connection has no root certificate store to verify
- * against (no cert_root_file_name given to picoquic_create, or it failed to load). By
- * default (is_strict = 0) verification is silently disabled (fail open), preserved for
- * applications -- e.g. test setups -- that rely on it. With is_strict != 0,
- * picoquic_start_client_cnx refuses the connection instead of proceeding unverified. */
+ * against. If a cert_root_file_name was given to picoquic_create but did not load,
+ * picoquic_start_client_cnx always refuses the connection, unless picoquic_set_null_verifier
+ * was called. If no root file was given, by default (is_strict = 0) verification is
+ * silently disabled (fail open), preserved for applications -- e.g. test setups -- that
+ * rely on it. With is_strict != 0, picoquic_start_client_cnx refuses the connection
+ * instead of proceeding unverified. */
 void picoquic_set_client_cert_verification_policy(picoquic_quic_t* quic, int is_strict);
 
 /* Set the TLS private key(DER format) for the QUIC context. The caller is responsible for cleaning up the pointer. */
@@ -1074,9 +1077,11 @@ void picoquic_set_rejected_version(picoquic_cnx_t* cnx, uint32_t rejected_versio
  * demoted after a short delay. Calling picoquic_abandon_path() on the last path
  * that is not already marked for demotion returns PICOQUIC_ERROR_PATH_LAST_REMAINING
  * instead of demoting it, since that would eventually leave the connection with no
- * path to send on. A path that still waits for a connection ID from the peer does
- * not count. The peer abandoning its last path is not affected by this check;
- * it simply results in the connection being closed.
+ * path to send on. A path that still waits for a connection ID from the peer cannot
+ * send, so it is not a remaining path for this test, and it can always be abandoned.
+ * It does count against the limit on the number of paths. The peer abandoning its
+ * last path is not affected by this check; it simply results in the connection
+ * being closed.
  *
  * Like all user-level networking API, the "probe new path" API assumes that the
  * port numbers in the socket addresses structures are expressed in network order.
@@ -1114,8 +1119,8 @@ void picoquic_set_rejected_version(picoquic_cnx_t* cnx, uint32_t rejected_versio
  *   before creating a new one.
  *
  *   PICOQUIC_ERROR_PATH_LAST_REMAINING: returned by picoquic_abandon_path(). The
- *   target path is the last one not already marked for demotion (a path that still
- *   waits for a connection ID from the peer does not count), so abandoning it
+ *   target path is the last one that can send, i.e., that is not already marked for
+ *   demotion and is not waiting for a connection ID from the peer. Abandoning it
  *   would leave the connection with no path to send on. The application should
  *   close the connection instead, or probe a new path before abandoning this one.
  *
@@ -1335,6 +1340,7 @@ unsigned long picoquic_get_local_if_index(picoquic_cnx_t* cnx);
 int picoquic_set_local_addr(picoquic_cnx_t* cnx, struct sockaddr* addr);
 
 /* Manage connection IDs*/
+/* The local CID of path 0 is the null CID after the peer retires it, until the peer uses another one. */
 picoquic_connection_id_t picoquic_get_local_cnxid(picoquic_cnx_t* cnx);
 picoquic_connection_id_t picoquic_get_remote_cnxid(picoquic_cnx_t* cnx);
 picoquic_connection_id_t picoquic_get_initial_cnxid(picoquic_cnx_t* cnx);

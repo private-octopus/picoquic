@@ -176,7 +176,7 @@ static void fastcc_notify_congestion(
     int is_timeout)
 {
     if (fastcc_state->alg_state == picoquic_fastcc_freeze &&
-        (!is_timeout || !fastcc_state->last_freeze_was_timeout) &&
+        !is_timeout &&
 #if 0
         /* last_freeze_was_not_delay is never actually read: is_delay is only ever 1 from the
          * nb_cc_events threshold call site, which requires alg_state != freeze to be called at
@@ -259,8 +259,8 @@ void picoquic_fastcc_notify(
         case picoquic_congestion_notification_repeat:
         case picoquic_congestion_notification_timeout:
             if (picoquic_cc_hystart_loss_test(&fastcc_state->rtt_filter, notification, ack_state->lost_packet_number, PICOQUIC_SMOOTHED_LOSS_THRESHOLD)) {
-                fastcc_notify_congestion(cnx, path_x, fastcc_state, current_time, 0,
-                    (notification == picoquic_congestion_notification_timeout) ? 1 : 0);
+                /* Timer losses get the ordinary decrease, as in Reno and Cubic; only persistent congestion collapses cwin */
+                fastcc_notify_congestion(cnx, path_x, fastcc_state, current_time, 0, 0);
             }
             break;
         case picoquic_congestion_notification_persistent_congestion:
