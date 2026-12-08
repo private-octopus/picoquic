@@ -826,6 +826,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(ack_ecn_reset)
+        {
+            int ret = ack_ecn_reset_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(ack_only_loss)
         {
             int ret = ack_only_loss_test();
@@ -3186,6 +3193,20 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(reset_stream_credit)
+        {
+            int ret = reset_stream_credit_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(reset_data_credit)
+        {
+            int ret = reset_data_credit_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(reset_deleted)
         {
             int ret = reset_deleted_test();
@@ -3214,6 +3235,12 @@ namespace UnitTest1
 
         TEST_METHOD(reset_stream_at_loss) {
             int ret = reset_stream_at_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(reset_stream_at_early) {
+            int ret = reset_stream_at_early_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -4126,6 +4153,21 @@ namespace UnitTest1
         }
         TEST_METHOD(bbr_ecn_ce_loss) {
             int ret = bbr_ecn_ce_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(bbr_ecn_ce_mixed) {
+            int ret = bbr_ecn_ce_mixed_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(bbr_ecn_ce_long_rtt) {
+            int ret = bbr_ecn_ce_long_rtt_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(bbr_ecn_ce_startup) {
+            int ret = bbr_ecn_ce_startup_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -5166,6 +5208,12 @@ namespace UnitTest1
 
         TEST_METHOD(h3zero_stream_released) {
             int ret = h3zero_stream_released_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(h3zero_stream_released_once) {
+            int ret = h3zero_stream_released_once_test();
 
             Assert::AreEqual(ret, 0);
         }

@@ -335,6 +335,124 @@ int h3zero_stream_released_test(void)
     return ret;
 }
 
+typedef enum {
+    stream_released_normal = 0,
+    stream_released_reset,
+    stream_released_wt_reset,
+    stream_released_stop_sending,
+    stream_released_stop_and_reset,
+    stream_released_capsule,
+    stream_released_app_delete,
+    stream_released_nb_cases
+} stream_released_case_t;
+
+static int h3zero_stream_released_once_one(stream_released_case_t released_case)
+{
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    h3zero_callback_ctx_t* h3_ctx = NULL;
+    uint64_t simulated_time = 0;
+    int ret = h3zero_set_test_context(&quic, &cnx, &h3_ctx, &simulated_time);
+    h3zero_stream_ctx_t* stream_ctx = NULL;
+    picoquic_stream_head_t* stream = NULL;
+    uint64_t stream_id = 0;
+    int nb_free = 0;
+
+    if (ret == 0) {
+        ret = h3zero_protocol_init_safe(cnx, h3_ctx);
+    }
+
+    if (ret == 0) {
+        if ((stream_ctx = picowt_create_local_stream(cnx, 1, h3_ctx, 0)) == NULL) {
+            ret = -1;
+        }
+        else {
+            stream_id = stream_ctx->stream_id;
+            stream_ctx->path_callback = stream_released_count_free_fn;
+            stream_ctx->path_callback_ctx = &nb_free;
+        }
+    }
+
+    if (ret == 0) {
+        if ((stream = picoquic_find_stream(cnx, stream_id)) == NULL) {
+            ret = -1;
+        }
+        else {
+            /* The WT stream header was sent */
+            stream->sent_offset = stream->send_queue->length;
+        }
+    }
+
+    if (ret == 0) {
+        switch (released_case) {
+        case stream_released_reset:
+            ret = h3zero_reset_stream(cnx, stream_ctx, 0);
+            break;
+        case stream_released_wt_reset:
+            cnx->is_reset_stream_at_enabled = 1;
+            ret = picowt_reset_stream(cnx, stream_ctx, 0);
+            break;
+        case stream_released_stop_sending:
+            ret = h3zero_stop_sending(cnx, stream_ctx, 0);
+            break;
+        case stream_released_stop_and_reset:
+            if ((ret = h3zero_stop_sending(cnx, stream_ctx, 0)) == 0) {
+                ret = h3zero_reset_stream(cnx, stream_ctx, 0);
+            }
+            break;
+        case stream_released_capsule:
+            ret = h3zero_send_capsule(cnx, stream_ctx, 0, 1, (uint8_t*)"x", 0);
+            break;
+        case stream_released_app_delete:
+            h3zero_delete_stream(cnx, h3_ctx, stream_ctx);
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (ret == 0) {
+        /* Both directions are finished and acknowledged */
+        stream->fin_requested = 1;
+        stream->fin_sent = 1;
+        stream->fin_received = 1;
+        stream->fin_signalled = 1;
+        stream->reset_acked = 1;
+        ret = picoquic_update_sack_list(&stream->sack_list, 0, stream->sent_offset, 0);
+    }
+
+    if (ret == 0) {
+        (void)picoquic_delete_stream_if_closed(cnx, stream);
+        if (picoquic_find_stream(cnx, stream_id) != NULL || h3zero_find_stream(h3_ctx, stream_id) != NULL || nb_free != 1) {
+            DBG_PRINTF("Case %d, stream not released, or freed %d times, expected 1", (int)released_case, nb_free);
+            ret = -1;
+        }
+    }
+
+    if (h3_ctx != NULL) {
+        h3zero_callback_delete_context(cnx, h3_ctx);
+        if (ret == 0 && nb_free != 1) {
+            DBG_PRINTF("Case %d, freed %d times after context delete, expected 1", (int)released_case, nb_free);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* However h3zero ends a stream, it is reported freed once, at the latest when picoquic releases it. */
+int h3zero_stream_released_once_test(void)
+{
+    int ret = 0;
+
+    for (int i = 0; ret == 0 && i < (int)stream_released_nb_cases; i++) {
+        ret = h3zero_stream_released_once_one((stream_released_case_t)i);
+    }
+
+    return ret;
+}
+
 /*
 * A fraction of the control stream parsing is covered by normal usage :
 * -receive h3 settings on control stream,
