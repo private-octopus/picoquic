@@ -236,5 +236,7 @@
 { "test": "time_stamp_overflow", "frame": { 
     "frame_type": "time_stamp", "time_stamp": 4611686018427387903}},
 { "test": "path_new_cid_zero_length", "frame": { 
-    "frame_type": "path_new_connection_id", "path_id": 1, "sequence_number": 7, "retire_prior_to": 0, "connection_id": "", "stateless_reset_token": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0"}}
+    "frame_type": "path_new_connection_id", "path_id": 1, "sequence_number": 7, "retire_prior_to": 0, "connection_id": "", "stateless_reset_token": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0"}},
+{ "test": "bad_reset_stream_at_reliable", "frame": { 
+    "frame_type": "reset_stream_at", "stream_id": 17, "error": "unknown", "error_code": 1, "final_size": 8, "reliable_size": 9}}
 ]

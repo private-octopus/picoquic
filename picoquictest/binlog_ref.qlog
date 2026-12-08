@@ -197,6 +197,8 @@
     "frame_type": "time_stamp", "time_stamp": 4611686018427387903}]}},
 {"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 34, "dcid": "01020304" }, "raw": {"length": 22}, "frames": [{ 
     "frame_type": "path_new_connection_id", "path_id": 1, "sequence_number": 7, "retire_prior_to": 0, "connection_id": "", "stateless_reset_token": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0"}]}},
+{"time":0.000,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 35, "dcid": "01020304" }, "raw": {"length": 5}, "frames": [{ 
+    "frame_type": "reset_stream_at", "stream_id": 17, "error": "unknown", "error_code": 1, "final_size": 8, "reliable_size": 9}]}},
 {"time":0.000,"name":"quic:tuple_assigned","data":{ "tuple_id": "a9deae69", "tuple_remote": {"address_v4": {"ip": "48.48.48.48", "port": 4433}}, "tuple_local": {"address_v4": {"ip": "49.49.49.49", "port": 4433}}}},
 {"time":0.000,"name":"quic:udp_datagrams_received","tuple":"a9deae69","data":{ "raw": [{"length": 1200}]}},
 {"time":0.000,"name":"quic:tuple_assigned","data":{ "tuple_id": "de74d4e5", "tuple_remote": {"address_v6": {"ip": "3030:3030:3030:3030:3030:3030:3030:3030", "port": 4433}}, "tuple_local": {"address_v6": {"ip": "3131:3131:3131:3131:3131:3131:3131:3131", "port": 4433}}}},
