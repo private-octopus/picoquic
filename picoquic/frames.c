@@ -332,7 +332,7 @@ const uint8_t * picoquic_apply_reset_stream_frame(picoquic_cnx_t* cnx, const uin
         bytes = NULL;
     }
     else if (picoquic_flow_control_check_stream_offset(cnx, stream, final_offset) != 0) {
-        bytes = NULL;  // error already signaled
+        bytes = NULL;  /* error already signaled */
     }
     else if (!stream->reset_received) {
         stream->reset_received = 1;
