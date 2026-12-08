@@ -584,6 +584,7 @@ static const picoquic_test_def_t test_table[] = {
     { "reset_at_end", reset_at_end_test },
     { "reset_after_fin_received", reset_after_fin_received_test },
     { "reset_stream_credit", reset_stream_credit_test },
+    { "reset_data_credit", reset_data_credit_test },
     { "reset_deleted", reset_deleted_test },
     { "reset_loop_test", reset_loop_test },
     { "reset_stream_at_basic", reset_stream_at_basic_test },
