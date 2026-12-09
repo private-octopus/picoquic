@@ -3186,7 +3186,8 @@ static const reliable_reset_case_t reliable_reset_cases[] = {
     { "Chunks out of order", 10, { { 0, 0 } }, { { 6, 4 }, { 3, 3 }, { 0, 3 } } },
     { "Gap, reliable data behind it", 20, { { 0, 5 }, { 10, 10 } }, { { 5, 5 } } },
     { "Gap, other data behind it", 10, { { 0, 5 }, { 10, 10 } }, { { 5, 5 } } },
-    { "Ends inside a chunk", 10, { { 0, 0 } }, { { 0, 5 }, { 5, 10 } } }
+    { "Ends inside a chunk", 10, { { 0, 0 } }, { { 0, 5 }, { 5, 10 } } },
+    { "Reliable size equals final size", RELIABLE_RESET_FINAL_SIZE, { { 0, 0 } }, { { 0, RELIABLE_RESET_FINAL_SIZE } } }
 };
 
 typedef struct st_reliable_reset_ctx_t {
