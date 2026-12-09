@@ -907,8 +907,9 @@ static void picoquic_count_and_notify_loss(
     }
 
     /* The peer need not ACK a non ack-eliciting packet, so its loss is not a congestion signal */
-    if (picoquic_is_packet_after_cc_reset(old_p) && picoquic_is_packet_ack_eliciting(old_p)) {
+    if (picoquic_is_packet_after_cc_reset(old_p) && picoquic_is_packet_loss_counted(old_p)) {
         old_p->send_path->nb_losses_found++;
+        old_p->is_loss_notified = 1;
         if (timer_based_retransmit == 0) {
             if (old_p->send_path->nb_loss_ranges_found == 0 ||
                 old_p->sequence_number != old_p->send_path->latest_repeat_loss_packet_number + 1) {
@@ -925,6 +926,7 @@ static void picoquic_count_and_notify_loss(
             /* we do not count losses occruring before ready state, because the 
              * timers are not reliable yet */
             old_p->send_path->total_bytes_lost += old_p->length;
+            old_p->is_loss_bytes_counted = 1;
         }
 
         if (cnx->congestion_alg != NULL && cnx->cnx_state >= picoquic_state_ready && old_p->send_path != NULL) {
@@ -983,6 +985,30 @@ int picoquic_is_packet_ack_eliciting(picoquic_packet_t * packet)
     return is_ack_eliciting;
 }
 
+/* Ack-eliciting as in RFC 9002, for loss accounting: path challenges and responses are not repeated, but the peer ACKs them. */
+int picoquic_is_packet_loss_counted(picoquic_packet_t* packet)
+{
+    int is_counted = picoquic_is_packet_ack_eliciting(packet);
+
+    /* Second parse only for packets that are not ack-eliciting: short and rarely lost, not worth a cached bit */
+    if (!is_counted && !packet->is_ack_trap) {
+        size_t frame_length = 0;
+        size_t byte_index = packet->offset;
+
+        while (byte_index < packet->length && !is_counted) {
+            int frame_is_pure_ack = 0;
+            uint8_t frame_type = packet->bytes[byte_index];
+            if (picoquic_skip_frame(&packet->bytes[byte_index],
+                packet->length - byte_index, &frame_length, &frame_is_pure_ack) != 0) {
+                break;
+            }
+            is_counted = (frame_type == picoquic_frame_type_path_challenge || frame_type == picoquic_frame_type_path_response);
+            byte_index += frame_length;
+        }
+    }
+    return is_counted;
+}
+
 /* Oldest ACK eliciting pending packet among the first PICOQUIC_ACK_ELICITING_SCAN_MAX, or NULL; the peer may delay ACKs of other packets. */
 picoquic_packet_t* picoquic_first_ack_eliciting_packet(picoquic_packet_context_t* pkt_ctx)
 {
@@ -1007,7 +1033,7 @@ static void picoquic_retransmit_path_packet_queue(picoquic_cnx_t* cnx,
     while (old_p != NULL) {
         picoquic_packet_t* next_packet = old_p->packet_next;
         int packet_is_pure_ack = 1;
-        int do_not_detect_spurious = 0;
+        int do_not_detect_spurious = 1; /* As for single path losses: ACK only packets are not kept */
         int add_to_data_repeat_queue = 0;
         size_t length = 0;
 

@@ -1363,6 +1363,7 @@ static int persistent_congestion_test_queue(picoquic_cnx_t* cnx, uint64_t sequen
         packet->pc = picoquic_packet_context_application;
         packet->sequence_number = sequence_number;
         packet->length = 40;
+        memset(packet->bytes, 0, packet->length);
         packet->send_time = send_time;
         packet->send_path = cnx->path[0];
         packet->is_evaluated = 1;
@@ -1651,6 +1652,7 @@ int persistent_congestion_test(void)
 /* Stub CC algorithm counting loss notifications. */
 static uint64_t ack_only_loss_test_lost_number;
 static int ack_only_loss_test_nb_notify;
+static int ack_only_loss_test_nb_spurious;
 
 static void ack_only_loss_test_notify(picoquic_cnx_t* UNUSED(cnx), picoquic_path_t* UNUSED(path_x),
     picoquic_congestion_notification_t notification, picoquic_per_ack_state_t* ack_state, uint64_t UNUSED(current_time))
@@ -1665,6 +1667,65 @@ static void ack_only_loss_test_notify(picoquic_cnx_t* UNUSED(cnx), picoquic_path
         ack_only_loss_test_lost_number = ack_state->lost_packet_number;
         ack_only_loss_test_nb_notify++;
     }
+    else if (notification == picoquic_congestion_notification_spurious_repeat) {
+        ack_only_loss_test_nb_spurious++;
+    }
+}
+
+static const uint8_t ack_only_loss_ack_frame[] = { picoquic_frame_type_ack, 5, 0, 0, 0 };
+
+/* Loss accounting follows RFC 9002 ack-eliciting rules, checked on encoded frames. */
+static int ack_only_loss_frames_test(picoquic_quic_t* quic)
+{
+    int ret = 0;
+    static const uint8_t ack_padding[] = { picoquic_frame_type_ack, 5, 0, 0, 0, 0, 0, 0, 0 };
+    static const uint8_t ack_ping[] = { picoquic_frame_type_ack, 5, 0, 0, 0, picoquic_frame_type_ping };
+    static const uint8_t challenge[] = { picoquic_frame_type_path_challenge, 1, 2, 3, 4, 5, 6, 7, 8 };
+    static const uint8_t response[] = { picoquic_frame_type_path_response, 1, 2, 3, 4, 5, 6, 7, 8 };
+    static const uint8_t ack_response[] = { picoquic_frame_type_ack, 5, 0, 0, 0,
+        picoquic_frame_type_path_response, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0 };
+    static const uint8_t ack_ecn_padding[] = { picoquic_frame_type_ack_ecn, 5, 0, 0, 0, 1, 0, 0, 0, 0 };
+    static const uint8_t path_ack_padding[] = { picoquic_frame_type_path_ack, 1, 5, 0, 0, 0, 0, 0 };
+    /* An ECN count of 1 would be read as a PING if the ECN counts were not skipped */
+    static const uint8_t path_ack_ecn_padding[] = { picoquic_frame_type_path_ack_ecn, 1, 5, 0, 0, 0, 1, 0, 0, 0, 0 };
+    static const uint8_t path_ack_ecn_response[] = { picoquic_frame_type_path_ack_ecn, 1, 5, 0, 0, 0, 1, 0, 0,
+        picoquic_frame_type_path_response, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0 };
+    struct {
+        const uint8_t* frames;
+        size_t length;
+        int expected;
+    } cases[] = {
+        { ack_padding, sizeof(ack_padding), 0 },
+        { ack_ping, sizeof(ack_ping), 1 },
+        { challenge, sizeof(challenge), 1 },
+        { response, sizeof(response), 1 },
+        { ack_response, sizeof(ack_response), 1 },
+        { ack_ecn_padding, sizeof(ack_ecn_padding), 0 },
+        { path_ack_padding, sizeof(path_ack_padding), 0 },
+        { path_ack_ecn_padding, sizeof(path_ack_ecn_padding), 0 },
+        { path_ack_ecn_response, sizeof(path_ack_ecn_response), 1 }
+    };
+
+    for (size_t i = 0; ret == 0 && i < sizeof(cases) / sizeof(cases[0]); i++) {
+        picoquic_packet_t* packet = picoquic_create_packet(quic);
+        if (packet == NULL) {
+            ret = -1;
+        }
+        else {
+            int counted;
+            packet->offset = 1;
+            packet->bytes[0] = 0x40;
+            memcpy(&packet->bytes[1], cases[i].frames, cases[i].length);
+            packet->length = 1 + cases[i].length;
+            counted = picoquic_is_packet_loss_counted(packet);
+            if (counted != cases[i].expected) {
+                DBG_PRINTF("Case %zu: loss counted %d, expected %d", i, counted, cases[i].expected);
+                ret = -1;
+            }
+            picoquic_recycle_packet(quic, packet);
+        }
+    }
+    return ret;
 }
 
 static picoquic_congestion_algorithm_t ack_only_loss_test_alg = {
@@ -1696,6 +1757,7 @@ int ack_only_loss_test(void)
         path_x->smoothed_rtt = 20000;
         path_x->rtt_variant = 5000;
         ack_only_loss_test_nb_notify = 0;
+        ack_only_loss_test_nb_spurious = 0;
         ack_only_loss_test_lost_number = 0;
         /* Both packets are 3 or more below the highest acked number, so both are declared lost. */
         if (persistent_congestion_test_queue(cnx, 10, 0, sent) != 0 ||
@@ -1704,6 +1766,9 @@ int ack_only_loss_test(void)
             ret = -1;
         }
         else {
+            /* Packet 10 carries an ACK, packet 11 a DATAGRAM, which keeps it for spurious loss detection */
+            memcpy(pkt_ctx->pending_first->bytes, ack_only_loss_ack_frame, sizeof(ack_only_loss_ack_frame));
+            pkt_ctx->pending_last->bytes[0] = picoquic_frame_type_datagram;
             pkt_ctx->highest_acknowledged = 20;
             pkt_ctx->latest_time_acknowledged = sent + 10000;
             pkt_ctx->send_sequence = 21;
@@ -1723,6 +1788,35 @@ int ack_only_loss_test(void)
                     path_x->nb_losses_found, path_x->total_bytes_lost);
                 ret = -1;
             }
+            else if (persistent_congestion_test_queue(cnx, 12, 0, sent + 2000) != 0) {
+                ret = -1;
+            }
+            else {
+                /* Safeguard: packet 12 is an ACK forced in the spurious detection queue without counting a loss */
+                picoquic_ack_frame_data_t ack_data = { 0 };
+                memcpy(pkt_ctx->pending_last->bytes, ack_only_loss_ack_frame, sizeof(ack_only_loss_ack_frame));
+                (void)picoquic_dequeue_retransmit_packet(cnx, pkt_ctx, pkt_ctx->pending_last, 0, 0);
+                /* A late ACK of the uncounted packet undoes nothing, one of the counted packet undoes its loss. */
+                (void)picoquic_check_spurious_retransmission(cnx, picoquic_packet_context_application, pkt_ctx,
+                    12, 12, sent + 60000, pkt_ctx->retransmitted_newest, &ack_data);
+                if (path_x->total_bytes_lost != 40 || ack_only_loss_test_nb_spurious != 0) {
+                    DBG_PRINTF("After late ACK of packet 12, %" PRIu64 " bytes lost, %d spurious notifications",
+                        path_x->total_bytes_lost, ack_only_loss_test_nb_spurious);
+                    ret = -1;
+                }
+                else {
+                    (void)picoquic_check_spurious_retransmission(cnx, picoquic_packet_context_application, pkt_ctx,
+                        11, 11, sent + 61000, pkt_ctx->retransmitted_newest, &ack_data);
+                    if (path_x->total_bytes_lost != 0 || ack_only_loss_test_nb_spurious != 1) {
+                        DBG_PRINTF("After late ACK of packet 11, %" PRIu64 " bytes lost, %d spurious notifications",
+                            path_x->total_bytes_lost, ack_only_loss_test_nb_spurious);
+                        ret = -1;
+                    }
+                }
+            }
+        }
+        if (ret == 0) {
+            ret = ack_only_loss_frames_test(quic);
         }
         if (packet != NULL) {
             picoquic_recycle_packet(quic, packet);

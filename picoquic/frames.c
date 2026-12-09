@@ -2749,14 +2749,12 @@ picoquic_packet_t* picoquic_check_spurious_retransmission(picoquic_cnx_t* cnx,
                     old_path->max_reorder_gap = reorder_gap;
                 }
 
-                if (old_path->total_bytes_lost > p->length) {
-                    old_path->total_bytes_lost -= p->length;
-                }
-                else {
-                    old_path->total_bytes_lost = 0;
+                if (p->is_loss_bytes_counted) {
+                    old_path->total_bytes_lost = (old_path->total_bytes_lost > p->length) ?
+                        old_path->total_bytes_lost - p->length : 0;
                 }
 
-                if (cnx->congestion_alg != NULL) {
+                if (cnx->congestion_alg != NULL && p->is_loss_notified) {
                     picoquic_per_ack_state_t ack_state = { 0 };
                     ack_state.pc = pc;
                     ack_state.lost_packet_number = p->sequence_number;

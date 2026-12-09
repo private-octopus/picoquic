@@ -1559,6 +1559,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(keep_alive_probe)
+        {
+            int ret = keep_alive_probe_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(integrity_limit)
         {
             int ret = integrity_limit_test();

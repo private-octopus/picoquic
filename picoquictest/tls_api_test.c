@@ -4478,6 +4478,60 @@ int keep_alive_idle_test(void)
     return ret;
 }
 
+/* A keep alive PING is ack-eliciting: it restarts the ACK probe clock. The 1 s interval avoids the CID rotation after 5 s idle. */
+int keep_alive_probe_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t end_time = 0;
+    uint64_t progress_time = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    int ret = tls_api_init_ctx(&test_ctx, 0, PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = PICOQUIC_ERROR_MEMORY;
+    }
+
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = tls_api_synch_to_empty_loop(test_ctx, &simulated_time, 2048, 1, 1);
+    }
+
+    if (ret == 0) {
+        picoquic_enable_keep_alive(test_ctx->cnx_client, 1000000);
+        progress_time = test_ctx->cnx_client->latest_progress_time;
+        end_time = simulated_time + 3000000;
+    }
+
+    /* Wait until the client sends the keep alive */
+    while (ret == 0 && simulated_time < end_time && test_ctx->cnx_client->latest_progress_time == progress_time) {
+        int was_active = 0;
+        ret = tls_api_one_sim_round(test_ctx, &simulated_time, end_time, &was_active);
+    }
+
+    if (ret == 0) {
+        if (test_ctx->cnx_client->latest_progress_time == progress_time) {
+            DBG_PRINTF("%s", "No keep alive sent\n");
+            ret = -1;
+        }
+        else if (test_ctx->cnx_client->path[0]->last_ack_eliciting_time != test_ctx->cnx_client->latest_progress_time) {
+            DBG_PRINTF("Last ack-eliciting %llu, keep alive sent at %llu\n",
+                (unsigned long long)test_ctx->cnx_client->path[0]->last_ack_eliciting_time,
+                (unsigned long long)test_ctx->cnx_client->latest_progress_time);
+            ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+
+    return ret;
+}
+
 int keep_alive_test(void)
 {
     int ret = keep_alive_test_impl(1);
