@@ -2868,6 +2868,285 @@ int signal_stream_reset_test(void)
     return ret;
 }
 
+/* Verifying that the final offset of data frames sent with FIN set is consistent with
+* the final offset value received in previous reset or reset at frames. */
+static int stream_fin_after_reset_one(picoquic_quic_t* qclient, struct sockaddr* saddr,
+    int is_reset_at, int first_has_fin, uint8_t fin_end, uint64_t expected_err)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    uint8_t data[] = { 0xaa, 0xaa, 0xaa, 0xaa };
+    uint8_t first_frame[] = {
+        (uint8_t)(first_has_fin ? 0x0f : 0x0e), 0, 0, (uint8_t)(first_has_fin ? 8 : 4),
+        0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa };
+    uint8_t reset_frame[] = { picoquic_frame_type_reset_stream, 0, 0, 8 };
+    uint8_t reset_at_frame[] = { picoquic_frame_type_reset_stream_at, 0, 0, 8, 4 };
+    uint8_t last_frame[] = { 0x0f, 0, 4, (uint8_t)(fin_end - 4), 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa };
+    size_t first_length = (first_has_fin) ? sizeof(first_frame) : sizeof(first_frame) - 4;
+    picoquic_cnx_t* cnx = frames_format_test_get_cnx(qclient, saddr, picoquic_epoch_1rtt, simulated_time, 0);
+    picoquic_stream_head_t* stream = NULL;
+
+    if (cnx == NULL) {
+        ret = -1;
+    }
+    else {
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->is_reset_stream_at_enabled = 1;
+        cnx->maxdata_local = 1000;
+        picoquic_add_to_stream(cnx, 0, data, sizeof(data), 0);
+        if ((stream = picoquic_find_stream(cnx, 0)) == NULL) {
+            ret = -1;
+        }
+        else {
+            stream->maxdata_local = 1000;
+            cnx->local_error = 0;
+            if (picoquic_decode_frames(cnx, cnx->path[0], first_frame, first_length, NULL, picoquic_epoch_1rtt,
+                NULL, NULL, 0, 0, NULL, simulated_time) != 0 ||
+                picoquic_decode_frames(cnx, cnx->path[0], (is_reset_at) ? reset_at_frame : reset_frame,
+                    (is_reset_at) ? sizeof(reset_at_frame) : sizeof(reset_frame), NULL, picoquic_epoch_1rtt,
+                    NULL, NULL, 0, 0, NULL, simulated_time) != 0 ||
+                cnx->local_error != 0 || picoquic_find_stream(cnx, 0) != stream || !stream->reset_received) {
+                DBG_PRINTF("Setup failed, reset_at: %d, first_fin: %d, error 0x%" PRIx64, is_reset_at, first_has_fin, cnx->local_error);
+                ret = -1;
+            }
+            else {
+                int decode_ret = picoquic_decode_frames(cnx, cnx->path[0], last_frame, 4 + (size_t)(fin_end - 4), NULL,
+                    picoquic_epoch_1rtt, NULL, NULL, 0, 0, NULL, simulated_time);
+                if (cnx->local_error != expected_err || (expected_err == 0 && decode_ret != 0)) {
+                    DBG_PRINTF("Reset_at: %d, first_fin: %d, fin_end: %d, error 0x%" PRIx64 " instead of 0x%" PRIx64,
+                        is_reset_at, first_has_fin, fin_end, cnx->local_error, expected_err);
+                    ret = -1;
+                }
+            }
+        }
+        picoquic_delete_cnx(cnx);
+    }
+    return ret;
+}
+
+int stream_fin_after_reset_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    picoquic_quic_t* qclient = picoquic_create(8, NULL, NULL, NULL, NULL, picoquic_test_permissive_callback,
+        NULL, NULL, NULL, NULL, simulated_time,
+        &simulated_time, NULL, NULL, 0);
+    struct sockaddr_in saddr = { 0 };
+    const uint8_t fin_end[3] = { 6, 8, 10 };
+    const uint64_t expected_err[3] = { PICOQUIC_TRANSPORT_FINAL_OFFSET_ERROR, 0, PICOQUIC_TRANSPORT_FINAL_OFFSET_ERROR };
+
+    if (qclient == NULL) {
+        ret = -1;
+    }
+    else {
+        for (int is_reset_at = 0; ret == 0 && is_reset_at < 2; is_reset_at++) {
+            for (int first_has_fin = 0; ret == 0 && first_has_fin < 2; first_has_fin++) {
+                for (int i = 0; ret == 0 && i < 3; i++) {
+                    ret = stream_fin_after_reset_one(qclient, (struct sockaddr*)&saddr, is_reset_at, first_has_fin,
+                        fin_end[i], expected_err[i]);
+                }
+            }
+        }
+        picoquic_free(qclient);
+    }
+    return ret;
+}
+
+/* Receive 10 bytes on stream 0, then a RESET_STREAM or RESET_STREAM_AT with the given final size. */
+static int stream_reset_below_received_one(picoquic_quic_t* qclient, struct sockaddr* saddr,
+    int is_reset_at, uint8_t final_size, uint64_t expected_err)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    uint8_t data[] = { 0xaa, 0xaa, 0xaa, 0xaa };
+    uint8_t data_frame[] = { 0x0e, 0, 0, 10, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa };
+    uint8_t reset_frame[] = { picoquic_frame_type_reset_stream, 0, 0, final_size };
+    uint8_t reset_at_frame[] = { picoquic_frame_type_reset_stream_at, 0, 0, final_size, 4 };
+    picoquic_cnx_t* cnx = frames_format_test_get_cnx(qclient, saddr, picoquic_epoch_1rtt, simulated_time, 0);
+    picoquic_stream_head_t* stream = NULL;
+
+    if (cnx == NULL) {
+        ret = -1;
+    }
+    else {
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->is_reset_stream_at_enabled = 1;
+        cnx->maxdata_local = 1000;
+        picoquic_add_to_stream(cnx, 0, data, sizeof(data), 0);
+        if ((stream = picoquic_find_stream(cnx, 0)) == NULL) {
+            ret = -1;
+        }
+        else {
+            stream->maxdata_local = 1000;
+            cnx->local_error = 0;
+            if (picoquic_decode_frames(cnx, cnx->path[0], data_frame, sizeof(data_frame), NULL, picoquic_epoch_1rtt,
+                NULL, NULL, 0, 0, NULL, simulated_time) != 0 || cnx->local_error != 0) {
+                DBG_PRINTF("Setup failed, error 0x%" PRIx64, cnx->local_error);
+                ret = -1;
+            }
+            else {
+                int decode_ret = picoquic_decode_frames(cnx, cnx->path[0], (is_reset_at) ? reset_at_frame : reset_frame,
+                    (is_reset_at) ? sizeof(reset_at_frame) : sizeof(reset_frame), NULL, picoquic_epoch_1rtt,
+                    NULL, NULL, 0, 0, NULL, simulated_time);
+                if (cnx->local_error != expected_err || (expected_err == 0 && decode_ret != 0)) {
+                    DBG_PRINTF("Reset_at: %d, final_size: %d, error 0x%" PRIx64 " instead of 0x%" PRIx64,
+                        is_reset_at, final_size, cnx->local_error, expected_err);
+                    ret = -1;
+                }
+            }
+        }
+        picoquic_delete_cnx(cnx);
+    }
+    return ret;
+}
+
+/* A reset final size below the data already received is a FINAL_SIZE_ERROR. */
+int stream_reset_below_received_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    picoquic_quic_t* qclient = picoquic_create(8, NULL, NULL, NULL, NULL, picoquic_test_permissive_callback,
+        NULL, NULL, NULL, NULL, simulated_time,
+        &simulated_time, NULL, NULL, 0);
+    struct sockaddr_in saddr = { 0 };
+    const uint8_t final_size[3] = { 8, 10, 12 };
+    const uint64_t expected_err[3] = { PICOQUIC_TRANSPORT_FINAL_OFFSET_ERROR, 0, 0 };
+
+    if (qclient == NULL) {
+        ret = -1;
+    }
+    else {
+        for (int is_reset_at = 0; ret == 0 && is_reset_at < 2; is_reset_at++) {
+            for (int i = 0; ret == 0 && i < 3; i++) {
+                ret = stream_reset_below_received_one(qclient, (struct sockaddr*)&saddr, is_reset_at,
+                    final_size[i], expected_err[i]);
+            }
+        }
+        picoquic_free(qclient);
+    }
+    return ret;
+}
+
+/* Decode two frames on a new client connection; report the MAX_STREAMS credit returned for remote unidir streams and the error. */
+static int stream_two_frames_one(picoquic_quic_t* qclient, struct sockaddr* saddr, const uint8_t* f1, size_t l1,
+    const uint8_t* f2, size_t l2, uint64_t* credit, uint64_t* err)
+{
+    int ret = 0;
+    picoquic_cnx_t* cnx = frames_format_test_get_cnx(qclient, saddr, picoquic_epoch_1rtt, 0, 0);
+
+    if (cnx == NULL) {
+        ret = -1;
+    }
+    else {
+        uint64_t before = cnx->max_streams_unidir_local_computed;
+
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->maxdata_local = 1000;
+        cnx->local_error = 0;
+        (void)picoquic_decode_frames(cnx, cnx->path[0], f1, l1, NULL, picoquic_epoch_1rtt, NULL, NULL, 0, 0, NULL, 0);
+        if (cnx->local_error == 0) {
+            (void)picoquic_decode_frames(cnx, cnx->path[0], f2, l2, NULL, picoquic_epoch_1rtt, NULL, NULL, 0, 0, NULL, 0);
+        }
+        *credit = cnx->max_streams_unidir_local_computed - before;
+        *err = cnx->local_error;
+        picoquic_delete_cnx(cnx);
+    }
+    return ret;
+}
+
+/* A FIN below the data already received is a FINAL_SIZE_ERROR (RFC 9000 4.5); a FIN at or above it is not. */
+int stream_fin_below_received_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    picoquic_quic_t* qclient = picoquic_create(8, NULL, NULL, NULL, NULL, picoquic_test_permissive_callback,
+        NULL, NULL, NULL, NULL, simulated_time, &simulated_time, NULL, NULL, 0);
+    struct sockaddr_in saddr = { 0 };
+    const uint8_t data10[] = { 0x0e, 3, 0, 10, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa };
+    const uint8_t fin8[] = { 0x0f, 3, 4, 4, 0xaa, 0xaa, 0xaa, 0xaa };
+    const uint8_t fin10[] = { 0x0f, 3, 10, 0 };
+    const uint8_t fin12[] = { 0x0f, 3, 10, 2, 0xaa, 0xaa };
+    const uint8_t* fin_frame[3] = { fin8, fin10, fin12 };
+    const size_t fin_length[3] = { sizeof(fin8), sizeof(fin10), sizeof(fin12) };
+    const uint64_t expected_err[3] = { PICOQUIC_TRANSPORT_FINAL_OFFSET_ERROR, 0, 0 };
+
+    if (qclient == NULL) {
+        ret = -1;
+    }
+    else {
+        for (int i = 0; ret == 0 && i < 3; i++) {
+            uint64_t credit = 0;
+            uint64_t err = 0;
+            ret = stream_two_frames_one(qclient, (struct sockaddr*)&saddr, data10, sizeof(data10),
+                fin_frame[i], fin_length[i], &credit, &err);
+            if (ret == 0 && err != expected_err[i]) {
+                DBG_PRINTF("FIN case %d: error 0x%" PRIx64 " instead of 0x%" PRIx64, i, err, expected_err[i]);
+                ret = -1;
+            }
+        }
+        picoquic_free(qclient);
+    }
+    return ret;
+}
+
+static int stream_fin_after_reset_direct_cb(picoquic_cnx_t* UNUSED(cnx), uint64_t UNUSED(stream_id), int fin,
+    const uint8_t* UNUSED(bytes), uint64_t UNUSED(offset), size_t UNUSED(length), void* UNUSED(direct_receive_ctx))
+{
+#ifdef _WINDOWS
+    UNREFERENCED_PARAMETER(cnx);
+    UNREFERENCED_PARAMETER(stream_id);
+    UNREFERENCED_PARAMETER(bytes);
+    UNREFERENCED_PARAMETER(offset);
+    UNREFERENCED_PARAMETER(length);
+    UNREFERENCED_PARAMETER(direct_receive_ctx);
+#endif
+    return (fin) ? PICOQUIC_STREAM_RECEIVE_COMPLETE : 0;
+}
+
+/* A direct receive callback may return RECEIVE_COMPLETE for a FIN that follows a reset with the same final size. */
+int stream_fin_after_reset_direct_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    picoquic_quic_t* qclient = picoquic_create(8, NULL, NULL, NULL, NULL, picoquic_test_permissive_callback,
+        NULL, NULL, NULL, NULL, simulated_time, &simulated_time, NULL, NULL, 0);
+    struct sockaddr_in saddr = { 0 };
+    uint8_t data[] = { 0xaa, 0xaa, 0xaa, 0xaa };
+    const uint8_t reset8[] = { picoquic_frame_type_reset_stream, 0, 0, 8 };
+    const uint8_t fin8[] = { 0x0f, 0, 0, 8, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa };
+    picoquic_cnx_t* cnx = NULL;
+
+    if (qclient == NULL ||
+        (cnx = frames_format_test_get_cnx(qclient, (struct sockaddr*)&saddr, picoquic_epoch_1rtt, simulated_time, 0)) == NULL) {
+        ret = -1;
+    }
+    else {
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->maxdata_local = 1000;
+        cnx->local_error = 0;
+        if (picoquic_add_to_stream(cnx, 0, data, sizeof(data), 0) != 0 ||
+            picoquic_mark_direct_receive_stream(cnx, 0, stream_fin_after_reset_direct_cb, NULL) != 0) {
+            ret = -1;
+        }
+        else {
+            picoquic_find_stream(cnx, 0)->maxdata_local = 1000;
+            (void)picoquic_decode_frames(cnx, cnx->path[0], reset8, sizeof(reset8), NULL, picoquic_epoch_1rtt, NULL, NULL, 0, 0, NULL, 0);
+            (void)picoquic_decode_frames(cnx, cnx->path[0], fin8, sizeof(fin8), NULL, picoquic_epoch_1rtt, NULL, NULL, 0, 0, NULL, 0);
+            if (cnx->local_error != 0) {
+                DBG_PRINTF("FIN after reset with direct receive: error 0x%" PRIx64, cnx->local_error);
+                ret = -1;
+            }
+        }
+    }
+    if (cnx != NULL) {
+        picoquic_delete_cnx(cnx);
+    }
+    if (qclient != NULL) {
+        picoquic_free(qclient);
+    }
+    return ret;
+}
+
 /* Passing a NULL callback at quic creation, client cnx creation, or in the setters must never store NULL. */
 int null_callback_setters_test(void)
 {

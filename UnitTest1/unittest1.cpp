@@ -621,6 +621,34 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(stream_fin_after_reset)
+        {
+            int ret = stream_fin_after_reset_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(stream_reset_below_received)
+        {
+            int ret = stream_reset_below_received_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(stream_fin_below_received)
+        {
+            int ret = stream_fin_below_received_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(stream_fin_after_reset_direct)
+        {
+            int ret = stream_fin_after_reset_direct_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(null_callback_setters)
         {
             int ret = null_callback_setters_test();
@@ -3245,6 +3273,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(reset_stream_at_fin) {
+            int ret = reset_stream_at_fin_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(stream_data_nodes) {
             int ret = stream_data_nodes_test();
 
@@ -5315,6 +5349,12 @@ namespace UnitTest1
 
         TEST_METHOD(h3zero_user_agent) {
             int ret = h3zero_user_agent_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(h3zero_frame_budget) {
+            int ret = h3zero_frame_budget_test();
 
             Assert::AreEqual(ret, 0);
         }

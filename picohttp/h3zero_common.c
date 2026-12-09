@@ -89,6 +89,7 @@ static void picohttp_clear_stream_ctx(h3zero_stream_ctx_t* stream_ctx)
 	}
 
 	if (stream_ctx->is_h3) {
+		h3zero_free_current_frame(&stream_ctx->ps.stream_state);
 		h3zero_delete_data_stream_state(&stream_ctx->ps.stream_state);
 	}
 	else {
@@ -362,23 +363,47 @@ int h3zero_protocol_init_safe(picoquic_cnx_t* cnx, h3zero_callback_ctx_t* ctx)
 	return ret;
 }
 
+/* Allocate the buffer of the current frame, within the size limit and the connection budget */
+int h3zero_alloc_current_frame(h3zero_data_stream_state_t* stream_state, uint64_t* error_found)
+{
+	int ret = -1;
+	h3zero_callback_ctx_t* h3_ctx = stream_state->h3_ctx;
+
+	if (stream_state->current_frame_length > H3ZERO_MAX_FIELD_SECTION_SIZE ||
+		(h3_ctx != NULL && h3_ctx->frame_bytes_held + stream_state->current_frame_length > H3ZERO_MAX_FRAME_BYTES_HELD)) {
+		*error_found = H3ZERO_EXCESSIVE_LOAD;
+	}
+	else if ((stream_state->current_frame = (uint8_t*)malloc((size_t)stream_state->current_frame_length)) == NULL) {
+		*error_found = H3ZERO_INTERNAL_ERROR;
+	}
+	else {
+		stream_state->current_frame_size = (size_t)stream_state->current_frame_length;
+		if (h3_ctx != NULL) {
+			h3_ctx->frame_bytes_held += stream_state->current_frame_size;
+		}
+		ret = 0;
+	}
+	return ret;
+}
+
+void h3zero_free_current_frame(h3zero_data_stream_state_t* stream_state)
+{
+	if (stream_state->current_frame != NULL) {
+		free(stream_state->current_frame);
+		stream_state->current_frame = NULL;
+		if (stream_state->h3_ctx != NULL) {
+			stream_state->h3_ctx->frame_bytes_held -= stream_state->current_frame_size;
+		}
+		stream_state->current_frame_size = 0;
+	}
+}
+
 const uint8_t* h3zero_load_frame_content(const uint8_t* bytes, const uint8_t* bytes_max,
 	h3zero_data_stream_state_t* stream_state, uint64_t* error_found)
 {
 	size_t available = bytes_max - bytes;
 
-	if (stream_state->current_frame_length > H3ZERO_MAX_FIELD_SECTION_SIZE) {
-		/* error, excessive load */
-		*error_found = H3ZERO_EXCESSIVE_LOAD;
-		return NULL;
-	}
-	else if (stream_state->current_frame == NULL) {
-		stream_state->current_frame = (uint8_t*)malloc((size_t)stream_state->current_frame_length);
-	}
-
-	if (stream_state->current_frame == NULL) {
-		/* error, internal error */
-		*error_found = H3ZERO_INTERNAL_ERROR;
+	if (stream_state->current_frame == NULL && h3zero_alloc_current_frame(stream_state, error_found) != 0) {
 		return NULL;
 	}
 	if (stream_state->current_frame_read + available > stream_state->current_frame_length) {
@@ -413,10 +438,7 @@ static void h3zero_reset_control_stream_state(h3zero_data_stream_state_t* stream
 	stream_state->current_frame_type = UINT64_MAX;
 	stream_state->current_frame_length = UINT64_MAX;
 	stream_state->current_frame_read = 0;
-	if (stream_state->current_frame != NULL) {
-		free(stream_state->current_frame);
-		stream_state->current_frame = NULL;
-	}
+	h3zero_free_current_frame(stream_state);
 }
 
 static int h3zero_on_settings_received(h3zero_callback_ctx_t* ctx, uint64_t* error_found,
@@ -822,16 +844,7 @@ static uint8_t* h3zero_parse_frame_prefix(uint8_t* bytes, uint8_t* bytes_max,
 uint8_t* h3zero_parse_header_frame(uint8_t* bytes, size_t available,
 	h3zero_data_stream_state_t* stream_state, uint64_t* error_found)
 {
-	if (stream_state->current_frame == NULL) {
-        if (stream_state->current_frame_length > H3ZERO_MAX_FIELD_SECTION_SIZE) {
-            /* error, excessive load */
-            *error_found = H3ZERO_EXCESSIVE_LOAD;
-            return NULL;
-        }
-		stream_state->current_frame = (uint8_t*)malloc((size_t)stream_state->current_frame_length);
-	}
-	if (stream_state->current_frame == NULL) {
-		*error_found = H3ZERO_INTERNAL_ERROR;
+	if (stream_state->current_frame == NULL && h3zero_alloc_current_frame(stream_state, error_found) != 0) {
 		bytes = NULL;
 	}
 	else {
@@ -856,8 +869,7 @@ uint8_t* h3zero_parse_header_frame(uint8_t* bytes, size_t available,
 			/* free resource */
 			stream_state->frame_prefix_parsed = 0;
 			stream_state->frame_header_read = 0;
-			free(stream_state->current_frame);
-			stream_state->current_frame = NULL;
+			h3zero_free_current_frame(stream_state);
 		}
 	}
 	return bytes;
@@ -2089,6 +2101,10 @@ int h3zero_callback(picoquic_cnx_t* cnx,
 				stream_ctx = h3zero_find_stream(ctx, stream_id);
 			}
 			if (stream_ctx != NULL) {
+				if (stream_ctx->is_h3 && fin_or_event == picoquic_callback_stream_reset) {
+					/* No more bytes will arrive: release the buffer of a partial frame */
+					h3zero_free_current_frame(&stream_ctx->ps.stream_state);
+				}
 				if (stream_ctx->path_callback != NULL) {
 					/* reset post callback. */
 					ret = stream_ctx->path_callback(cnx, NULL, 0, (fin_or_event == picoquic_callback_stream_reset)?
