@@ -456,6 +456,8 @@ int reset_stream_at_limit_test(void);
 int reset_stream_at_loss_test(void);
 int reset_stream_at_early_test(void);
 int reset_stream_at_fin_test(void);
+int reset_stream_at_fin_order_test(void);
+int reset_fin_direct_receive_test(void);
 int stream_data_nodes_test(void);
 int stream_data_nodes_attack_test(void);
 int stream_data_nodes_window_test(void);
