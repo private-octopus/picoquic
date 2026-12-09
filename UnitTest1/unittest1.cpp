@@ -4165,6 +4165,21 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+        TEST_METHOD(c4_ecn_split_ack) {
+            int ret = c4_ecn_split_ack_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_recovery_loss) {
+            int ret = c4_recovery_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_probe_loss_window) {
+            int ret = c4_probe_loss_window_test();
+
+            Assert::AreEqual(ret, 0);
+        }
         TEST_METHOD(c4_underseeded) {
             int ret = c4_underseeded_test();
 

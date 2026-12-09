@@ -1687,6 +1687,199 @@ int c4_ecn_small_ack_test(void)
     return ret;
 }
 
+/* Send nb packets, then optionally ack them all, so the next ACK notification ends the era */
+static void c4_review_test_send(picoquic_cnx_t* cnx, uint64_t nb_packets, int ack_all)
+{
+    picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+
+    pkt_ctx->send_sequence += nb_packets;
+    if (ack_all) {
+        pkt_ctx->highest_acknowledged = pkt_ctx->send_sequence - 1;
+    }
+}
+
+static uint64_t c4_review_test_state(picoquic_cnx_t* cnx)
+{
+    uint64_t state = 0;
+    uint64_t param = 0;
+
+    cnx->congestion_alg->alg_observe(cnx->path[0], &state, &param);
+    return state;
+}
+
+static void c4_review_test_notify(picoquic_cnx_t* cnx, picoquic_congestion_notification_t notification,
+    uint64_t lost_packet_number, uint64_t* simulated_time)
+{
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    ack_state.lost_packet_number = lost_packet_number;
+    *simulated_time += 1000;
+    cnx->congestion_alg->alg_notify(cnx, cnx->path[0], notification, &ack_state, *simulated_time);
+}
+
+/* Seed C4 and end eras until it is cruising (2), then end one more era so that all sent packets are acked */
+static int c4_review_test_start(picoquic_quic_t** quic, picoquic_cnx_t** cnx, uint64_t* simulated_time)
+{
+    int ret = picoquic_test_set_minimal_cnx_with_time(quic, cnx, simulated_time);
+
+    if (ret == 0) {
+        picoquic_per_ack_state_t ack_state = { 0 };
+        picoquic_packet_context_t* pkt_ctx = &(*cnx)->pkt_ctx[picoquic_packet_context_application];
+
+        picoquic_set_congestion_algorithm(*cnx, c4_algorithm);
+        (*cnx)->cnx_state = picoquic_state_ready;
+        ack_state.nb_bytes_acknowledged = 200000;
+        (*cnx)->congestion_alg->alg_notify(*cnx, (*cnx)->path[0], picoquic_congestion_notification_seed_cwin,
+            &ack_state, *simulated_time);
+        /* As in c4_ecn_small_ack_test: nothing sent, so resuming does not keep moving the era start */
+        pkt_ctx->highest_acknowledged = 1000;
+        for (int i = 0; i < 10 && c4_review_test_state(*cnx) != 2; i++) {
+            c4_review_test_notify(*cnx, picoquic_congestion_notification_acknowledgement, 0, simulated_time);
+        }
+        pkt_ctx->send_sequence = pkt_ctx->highest_acknowledged + 1;
+        c4_review_test_notify(*cnx, picoquic_congestion_notification_acknowledgement, 0, simulated_time);
+        if (c4_review_test_state(*cnx) != 2) {
+            DBG_PRINTF("c4 state %" PRIu64 ", expected cruising (2)", c4_review_test_state(*cnx));
+            ret = -1;
+        }
+    }
+    return ret;
+}
+
+/* The same ECN feedback must cause the same reaction, whether reported in one ACK or split, the clean ACK completing the sample */
+int c4_ecn_split_ack_test(void)
+{
+    int ret = 0;
+
+    for (int variant = 0; ret == 0 && variant < 3; variant++) {
+        picoquic_quic_t* quic = NULL;
+        picoquic_cnx_t* cnx = NULL;
+        uint64_t simulated_time = 0;
+        /* One ACK and split ACKs report 8 CE among 16 packets, the clean sample reports none */
+        uint64_t expected = (variant == 2) ? 2 : 1;
+
+        if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+            ret = -1;
+        }
+        else {
+            picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+
+            c4_review_test_send(cnx, 16, 0);
+            if (variant == 0) {
+                pkt_ctx->ecn_ce_total_remote += 8;
+                pkt_ctx->ecn_ect1_total_remote += 8;
+                c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+            }
+            else if (variant == 1) {
+                pkt_ctx->ecn_ce_total_remote += 8;
+                c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+                pkt_ctx->ecn_ect1_total_remote += 8;
+                c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+            }
+            else {
+                pkt_ctx->ecn_ect1_total_remote += 16;
+                c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+            }
+            if (c4_review_test_state(cnx) != expected) {
+                DBG_PRINTF("Variant %d: c4 state %" PRIu64 ", expected %" PRIu64, variant, c4_review_test_state(cnx), expected);
+                ret = -1;
+            }
+        }
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+
+    return ret;
+}
+
+/* Losses of packets sent during recovery, reported after recovery ends, must not cause a second cut */
+int c4_recovery_loss_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+        uint64_t recovery_start = 0;
+        uint64_t state_after = 0;
+
+        /* Enter recovery on a CE marking rate of 50% */
+        c4_review_test_send(cnx, 16, 0);
+        pkt_ctx->ecn_ce_total_remote += 8;
+        pkt_ctx->ecn_ect1_total_remote += 8;
+        c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+        recovery_start = pkt_ctx->send_sequence;
+        /* Send 128 packets in recovery; acking them ends it */
+        c4_review_test_send(cnx, 128, 1);
+        c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+        state_after = c4_review_test_state(cnx);
+        if (state_after == 1) {
+            DBG_PRINTF("%s", "c4 still in recovery after acking the recovery flight");
+            ret = -1;
+        }
+        else {
+            /* Two losses from that flight are reported, no packet sent since */
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, recovery_start + 10, &simulated_time);
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, recovery_start + 11, &simulated_time);
+            if (c4_review_test_state(cnx) != state_after) {
+                DBG_PRINTF("c4 state %" PRIu64 " -> %" PRIu64 " on losses from the recovery flight",
+                    state_after, c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Entering probing keeps the last cruise era in the loss window: 1 loss in 64 cruise packets plus 1 in 8 probe packets is 2.78%, above 2% */
+int c4_probe_loss_window_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+
+        /* Allow probing: the sender is not limited by the application */
+        path_x->last_time_acked_data_frame_sent = simulated_time;
+        path_x->last_sender_limited_time = 0;
+        /* Cruise eras of 64 packets with one loss each, until C4 enters probing (3) */
+        for (int i = 0; i < 10 && c4_review_test_state(cnx) == 2; i++) {
+            c4_review_test_send(cnx, 64, 0);
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, pkt_ctx->send_sequence - 1, &simulated_time);
+            c4_review_test_send(cnx, 0, 1);
+            c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+        }
+        if (c4_review_test_state(cnx) != 3) {
+            DBG_PRINTF("c4 state %" PRIu64 ", expected probing (3)", c4_review_test_state(cnx));
+            ret = -1;
+        }
+        else {
+            c4_review_test_send(cnx, 8, 0);
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, pkt_ctx->send_sequence - 1, &simulated_time);
+            if (c4_review_test_state(cnx) != 1) {
+                DBG_PRINTF("c4 state %" PRIu64 " after a loss while probing, expected recovery (1)", c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 /* Exercise two prague paths that no other test reaches: the per-path packet context used in
  * multipath mode (picoquic_prague_get_pkt_ctx's alternate branch), and an explicit reset
  * notification (e.g. sent on PMTU blackhole recovery). */

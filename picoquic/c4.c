@@ -264,13 +264,18 @@ uint64_t c4_delay_threshold(c4_state_t* c4_state)
     return delay;
 }
 
-/* Compute the loss rate over the current and previous eras */
-void c4_update_loss_rate(picoquic_path_t* path_x, c4_state_t* c4_state)
+/* Compute the loss rate over the current and previous eras; losses of packets sent before the window are ignored */
+void c4_update_loss_rate(picoquic_path_t* path_x, c4_state_t* c4_state, uint64_t lost_packet_number)
 {
     uint64_t next_seq = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
     uint64_t nb_sent = c4_state->nb_sent_prev_era + next_seq - c4_state->loss_window_seq;
 
-    c4_state->nb_lost_era++;
+    if (lost_packet_number >= c4_state->loss_window_seq) {
+        c4_state->nb_lost_era++;
+    }
+    else if (lost_packet_number + c4_state->nb_sent_prev_era >= c4_state->loss_window_seq) {
+        c4_state->nb_lost_prev_era++;
+    }
     if (nb_sent < C4_LOSS_MIN_PACKETS) {
         nb_sent = C4_LOSS_MIN_PACKETS;
     }
@@ -301,9 +306,11 @@ static void c4_loss_window_clear(picoquic_path_t* path_x, c4_state_t* c4_state)
 /* Compute the ECN alpha
 *
 * This is similar the prague implementation.
+* Returns 1 if a complete sample with CE marks was processed.
 */
-static void c4_update_ecn_alpha(picoquic_path_t* path_x, c4_state_t* c4_state)
+static int c4_update_ecn_alpha(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
+    int has_ce_sample = 0;
     uint64_t frac = 0;
     picoquic_packet_context_t* pkt_ctx = (path_x->cnx->is_multipath_enabled)?
         &path_x->pkt_ctx : &path_x->cnx->pkt_ctx[picoquic_packet_context_application];
@@ -314,6 +321,7 @@ static void c4_update_ecn_alpha(picoquic_path_t* path_x, c4_state_t* c4_state)
         c4_state->ecn_ect1 = pkt_ctx->ecn_ect1_total_remote;
         c4_state->ecn_ce = pkt_ctx->ecn_ce_total_remote;
         frac = (delta_ce * 1024) / (delta_ce + delta_ect1);
+        has_ce_sample = (delta_ce > 0);
 
         if (frac > c4_state->ecn_alpha && frac >= 512) {
             c4_state->ecn_alpha = frac;
@@ -326,6 +334,7 @@ static void c4_update_ecn_alpha(picoquic_path_t* path_x, c4_state_t* c4_state)
             c4_state->ecn_alpha = alpha_shifted >> C4_ECN_SHIFT_G;
         }
     }
+    return has_ce_sample;
 }
 
 /*
@@ -475,7 +484,6 @@ static void c4_era_reset(
     c4_state->era_min_rtt = UINT64_MAX;
     c4_loss_window_roll(path_x, c4_state);
     c4_state->alpha_1024_previous = c4_state->alpha_1024_current;
-    c4_update_ecn_alpha(path_x, c4_state);
 }
 
 static void c4_enter_initial(picoquic_path_t* path_x, c4_state_t* c4_state)
@@ -1135,10 +1143,13 @@ void c4_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_a
                     if (c4_state->nb_cruise_left_before_push > 0) {
                         c4_state->nb_cruise_left_before_push--;
                     }
-                    c4_era_reset(path_x, c4_state);
                     if (c4_state->nb_cruise_left_before_push <= 0 &&
                         path_x->last_time_acked_data_frame_sent > path_x->last_sender_limited_time) {
+                        /* Entering probing resets the era: rolling the loss window twice would drop the cruise era */
                         c4_enter_probing(path_x, c4_state);
+                    }
+                    else {
+                        c4_era_reset(path_x, c4_state);
                     }
                     break;
                 case c4_probing:
@@ -1325,6 +1336,23 @@ static void c4_reset_spurious(c4_state_t* c4_state, picoquic_path_t* path_x)
     }
 }
 
+/* React to the ECN alpha, whether the sample was completed by a CE report or by a later ACK */
+static void c4_check_ecn_congestion(picoquic_path_t* path_x, c4_state_t* c4_state)
+{
+    if (c4_state->ecn_alpha > C4_ECN_THRESHOLD_1024) {
+        if (c4_state->alg_state == c4_initial) {
+            if (c4_state->recent_delay_excess > 0
+                && c4_state->nb_eras_no_increase > 1
+                && c4_state->push_rate_old >= c4_state->nominal_rate) {
+                c4_exit_initial(path_x, c4_state);
+            }
+        }
+        else {
+            c4_notify_congestion(path_x, c4_state, c4_congestion_ecn);
+        }
+    }
+}
+
 /*
  * Properly implementing c4 requires managing a number of
  * signals, such as packet losses or acknowledgements. We attempt
@@ -1351,30 +1379,23 @@ void c4_notify(
         switch (notification) {
         case picoquic_congestion_notification_acknowledgement:
             c4_handle_ack(path_x, c4_state, ack_state, current_time);
+            if (c4_update_ecn_alpha(path_x, c4_state)) {
+                /* A clean ACK may complete a sample that holds earlier CE marks */
+                c4_check_ecn_congestion(path_x, c4_state);
+            }
             c4_apply_rate_and_cwin(path_x, c4_state);
             break;
         case picoquic_congestion_notification_ecn_ec:
             /* TODO: ECN is special? Implement the prague logic */
-            c4_update_ecn_alpha(path_x, c4_state);
-            if (c4_state->ecn_alpha > C4_ECN_THRESHOLD_1024) {
-                if (c4_state->alg_state == c4_initial) {
-                    if (c4_state->recent_delay_excess > 0
-                        && c4_state->nb_eras_no_increase > 1
-                        && c4_state->push_rate_old >= c4_state->nominal_rate) {
-                        c4_exit_initial(path_x, c4_state);
-                    }
-                }
-                else {
-                    c4_notify_congestion(path_x, c4_state, c4_congestion_ecn);
-                }
-            }
+            (void)c4_update_ecn_alpha(path_x, c4_state);
+            c4_check_ecn_congestion(path_x, c4_state);
             break;
         case picoquic_congestion_notification_repeat:
             if (c4_state->alg_state == c4_recovery && ack_state->lost_packet_number < c4_state->era_sequence) {
                 /* Do not worry about loss of packets sent before entering recovery */
                 break;
             }
-            c4_update_loss_rate(path_x, c4_state);
+            c4_update_loss_rate(path_x, c4_state, ack_state->lost_packet_number);
 
             if (c4_state->smoothed_drop_rate > C4_LOSS_THRESHOLD) {
                 if (c4_state->alg_state == c4_initial) {
