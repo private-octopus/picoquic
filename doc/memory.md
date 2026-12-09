@@ -171,7 +171,14 @@ the stransmission of the frame. That will force the server to hold on
 64KB of data for each stream, and that memory could be held until the
 server decides to close the connection.
 
-This attack can be mitigated by limiting the number of streams that the
+h3zero bounds this attack with a per connection budget,
+`H3ZERO_MAX_FRAME_BYTES_HELD` (1048576 bytes): the sum of the buffers allocated for frames
+not yet fully received. A frame that would exceed the budget causes the connection
+to close with the error H3_EXCESSIVE_LOAD. The buffer is released when the frame
+is complete, or when the peer resets the stream. An attacker can thus hold at
+most 1048576 bytes per connection, but could still open many connections.
+
+The attack can also be mitigated by limiting the number of streams that the
 pear can open, using the `initial_max_streams_bidi` and `initial_max_streams_uni`
 transport pararameters during the connection setup. These two parameters
 are set by default to 512, and the attacker can cause at most the allocation of 32MB per

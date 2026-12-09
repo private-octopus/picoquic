@@ -621,6 +621,34 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(stream_fin_after_reset)
+        {
+            int ret = stream_fin_after_reset_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(stream_reset_below_received)
+        {
+            int ret = stream_reset_below_received_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(stream_fin_below_received)
+        {
+            int ret = stream_fin_below_received_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(stream_fin_after_reset_direct)
+        {
+            int ret = stream_fin_after_reset_direct_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(null_callback_setters)
         {
             int ret = null_callback_setters_test();
@@ -836,6 +864,13 @@ namespace UnitTest1
         TEST_METHOD(ack_probe)
         {
             int ret = ack_probe_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(ack_ecn_reset)
+        {
+            int ret = ack_ecn_reset_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -1523,6 +1558,13 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+
+        TEST_METHOD(retry_token_bad_rcid)
+        {
+            int ret = tls_retry_token_bad_rcid_test();
+
+            Assert::AreEqual(ret, 0);
+        }
         
         TEST_METHOD(test_two_connections)
         {
@@ -2060,6 +2102,20 @@ namespace UnitTest1
         TEST_METHOD(client_cert_verification_policy)
         {
             int ret = client_cert_verification_policy_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(verifier_refresh)
+        {
+            int ret = tls_verifier_refresh_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(sign_cert_unsupported_key)
+        {
+            int ret = tls_sign_cert_unsupported_key_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -3172,6 +3228,20 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(reset_stream_credit)
+        {
+            int ret = reset_stream_credit_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(reset_data_credit)
+        {
+            int ret = reset_data_credit_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(reset_deleted)
         {
             int ret = reset_deleted_test();
@@ -3200,6 +3270,18 @@ namespace UnitTest1
 
         TEST_METHOD(reset_stream_at_loss) {
             int ret = reset_stream_at_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(reset_stream_at_early) {
+            int ret = reset_stream_at_early_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(reset_stream_at_fin) {
+            int ret = reset_stream_at_fin_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -4100,6 +4182,21 @@ namespace UnitTest1
         }
         TEST_METHOD(bbr_ecn_ce_loss) {
             int ret = bbr_ecn_ce_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(bbr_ecn_ce_mixed) {
+            int ret = bbr_ecn_ce_mixed_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(bbr_ecn_ce_long_rtt) {
+            int ret = bbr_ecn_ce_long_rtt_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(bbr_ecn_ce_startup) {
+            int ret = bbr_ecn_ce_startup_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -5144,6 +5241,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(h3zero_stream_released_once) {
+            int ret = h3zero_stream_released_once_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(h3zero_unidir_error) {
             int ret = h3zero_unidir_error_test();
 
@@ -5241,6 +5344,12 @@ namespace UnitTest1
 
         TEST_METHOD(h3zero_user_agent) {
             int ret = h3zero_user_agent_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(h3zero_frame_budget) {
+            int ret = h3zero_frame_budget_test();
 
             Assert::AreEqual(ret, 0);
         }

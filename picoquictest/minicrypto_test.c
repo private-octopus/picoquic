@@ -69,10 +69,13 @@ int minicrypto_test(void)
     picoquic_mbedtls_load(0);
 #endif
     ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
-        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, &initial_cid, 8, 0, 0, 1);
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 1, 0, &initial_cid, 8, 0, 0, 1);
     if (ret == 0) {
         picoquic_set_qlog(test_ctx->qserver, ".");
         test_ctx->qserver->use_long_log = 1;
+        /* Minicrypto has no certificate verifier, so opt in to no verification */
+        picoquic_set_null_verifier(test_ctx->qclient);
+        ret = picoquic_start_client_cnx(test_ctx->cnx_client);
     }
 
     if (ret == 0) {

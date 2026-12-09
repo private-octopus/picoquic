@@ -50,7 +50,7 @@ extern "C" {
         picohttp_callback_reset, /* Stream has been abandoned by peer. */
         picohttp_callback_stop_sending, /* Peer asking to reset the stream. */
         picohttp_callback_deregister, /* Context has been deregistered */
-        picohttp_callback_free,
+        picohttp_callback_free, /* Stream context is being deleted: last event, sent at most once. */
         picohttp_callback_drain, /* Peer initiated graceful WebTransport drain. */
         picohttp_callback_app_wakeup /* Wake up time set by the application has expired. */
     } picohttp_call_back_event_t;
@@ -165,6 +165,8 @@ extern "C" {
         h3zero_data_stream_state_t * stream_state, size_t * available_data, uint64_t * error_found);
 
     void h3zero_delete_data_stream_state(h3zero_data_stream_state_t * stream_state);
+    int h3zero_alloc_current_frame(h3zero_data_stream_state_t* stream_state, uint64_t* error_found);
+    void h3zero_free_current_frame(h3zero_data_stream_state_t* stream_state);
 
     void* picohttp_stream_node_value(picosplay_node_t* node);
     void h3zero_init_stream_tree(picosplay_tree_t* h3_stream_tree);
@@ -240,6 +242,8 @@ extern "C" {
         uint64_t remote_control_stream_id;
         /* Number of concurrent WT connections for the connection */
         int nb_wt_connections;
+        /* Bytes held in buffers of frames not yet fully received, see H3ZERO_MAX_FRAME_BYTES_HELD */
+        uint64_t frame_bytes_held;
         /* Flag  and variables used by clients*/
         unsigned int no_disk : 1;
         unsigned int no_print : 1;
@@ -291,6 +295,19 @@ extern "C" {
         h3zero_stream_ctx_t* stream_ctx,
         h3zero_callback_ctx_t* ctx,
         picoquic_cnx_t* opt_cnx);
+
+    /* Reset the stream, or ask the peer to stop sending on it. To be used for HTTP streams
+     * instead of picoquic_reset_stream, picoquic_stop_sending or picoquic_discard_stream,
+     * which unlink the stream and its context.
+     *
+     * The stream must have been opened, and stream_ctx must be its context, allocated by
+     * h3zero. The context stays linked to the stream, and valid, until the stream closes.
+     * h3zero then sends picohttp_callback_free to the path callback and deletes the
+     * context: the application must not use stream_ctx after that. The path callback
+     * may be called for the stream until then.
+     */
+    int h3zero_reset_stream(picoquic_cnx_t* cnx, h3zero_stream_ctx_t* stream_ctx, uint64_t local_stream_error);
+    int h3zero_stop_sending(picoquic_cnx_t* cnx, h3zero_stream_ctx_t* stream_ctx, uint64_t local_stream_error);
 
     void h3zero_forget_stream(picoquic_cnx_t* cnx, h3zero_stream_ctx_t* stream_ctx);
 

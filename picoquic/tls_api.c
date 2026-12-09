@@ -82,16 +82,55 @@ struct st_picoquic_log_event_t {
     FILE* fp;
 };
 
+/* Shared ownership of a certificate verifier, kept across certificate refresh */
+typedef struct st_picoquic_verifier_ref_t {
+    ptls_verify_certificate_t* verifier;
+    picoquic_free_verify_certificate_ctx free_fn;
+    uint32_t ref_count;
+} picoquic_verifier_ref_t;
+
 typedef struct st_picoquic_tls_master_ref_t {
     ptls_update_open_count_t open_count;
     picoquic_quic_t* quic;
     ptls_context_t* ctx;
-    picoquic_free_verify_certificate_ctx free_verify_certificate_callback_fn;
+    picoquic_verifier_ref_t* verifier_ref; /* NULL if the verifier is not owned */
     uint32_t ref_count;
 } picoquic_tls_master_ref_t;
 
 static void picoquic_tls_master_ref_release(picoquic_tls_master_ref_t* ref);
 static picoquic_tls_master_ref_t* picoquic_tls_master_ref_from_ctx(ptls_context_t* ctx);
+
+static picoquic_verifier_ref_t* picoquic_verifier_ref_create(ptls_verify_certificate_t* verifier,
+    picoquic_free_verify_certificate_ctx free_fn)
+{
+    picoquic_verifier_ref_t* verifier_ref = (picoquic_verifier_ref_t*)malloc(sizeof(picoquic_verifier_ref_t));
+
+    if (verifier_ref != NULL) {
+        verifier_ref->verifier = verifier;
+        verifier_ref->free_fn = free_fn;
+        verifier_ref->ref_count = 1;
+    }
+    return verifier_ref;
+}
+
+static void picoquic_verifier_ref_release(picoquic_verifier_ref_t* verifier_ref)
+{
+    if (verifier_ref != NULL && verifier_ref->ref_count > 0 && --verifier_ref->ref_count == 0) {
+        if (verifier_ref->free_fn != NULL) {
+            verifier_ref->free_fn(verifier_ref->verifier);
+        }
+        free(verifier_ref);
+    }
+}
+
+/* Owner slot of the verifier of the current master context */
+static picoquic_verifier_ref_t** picoquic_master_verifier_ref(picoquic_quic_t* quic)
+{
+    picoquic_tls_master_ref_t* ref = picoquic_tls_master_ref_from_ctx((ptls_context_t*)quic->tls_master_ctx);
+
+    return (ref == NULL) ? &quic->verifier_ref : &ref->verifier_ref;
+}
+
 static void picoquic_free_log_event_ctx(ptls_context_t* ctx);
 
 
@@ -847,8 +886,30 @@ int picoquic_set_tls_root_certificates(picoquic_quic_t* quic, ptls_iovec_t* cert
     PICOQUIC_THREAD_CHECK(quic);
 
     if (picoquic_set_tls_root_certificates_fn != NULL) {
-        if ((ret = picoquic_set_tls_root_certificates_fn(quic->tls_master_ctx, certs, count)) == 0){
-            quic->is_cert_store_not_empty = 1;
+        ptls_context_t* ctx = (ptls_context_t*)quic->tls_master_ctx;
+        picoquic_verifier_ref_t** p_verifier_ref = picoquic_master_verifier_ref(quic);
+
+        if (ctx->verify_certificate == NULL) {
+            /* The null verifier is installed: start from an empty store */
+            unsigned int is_cert_store_not_empty = 0;
+            picoquic_free_verify_certificate_ctx free_fn = NULL;
+            ptls_verify_certificate_t* verifier = picoquic_get_certificate_verifier(NULL, &is_cert_store_not_empty, &free_fn);
+
+            if (verifier != NULL && free_fn != NULL) {
+                if ((*p_verifier_ref = picoquic_verifier_ref_create(verifier, free_fn)) == NULL) {
+                    free_fn(verifier);
+                }
+                else {
+                    ctx->verify_certificate = verifier;
+                }
+            }
+        }
+        /* Only a verifier built by the crypto provider has a store to add roots to */
+        if (ctx->verify_certificate != NULL && *p_verifier_ref != NULL &&
+            (*p_verifier_ref)->free_fn == picoquic_dispose_certificate_verifier_fn) {
+            if ((ret = picoquic_set_tls_root_certificates_fn(ctx, certs, count)) == 0) {
+                quic->is_cert_store_not_empty = 1;
+            }
         }
     }
     return ret;
@@ -1186,7 +1247,7 @@ int picoquic_client_hello_call_back(ptls_on_client_hello_t* on_hello_cb_ctx,
     picoquic_quic_t* quic = *ppquic;
 
     /* Save the server name */
-    ptls_set_server_name(tls, (const char *)params->server_name.base, params->server_name.len);
+    ret = ptls_set_server_name(tls, (const char *)params->server_name.base, params->server_name.len);
 
     /* Check if the client is proposing the expected ALPN */
     if (quic->default_alpn != NULL) {
@@ -1230,7 +1291,7 @@ int picoquic_client_hello_call_back(ptls_on_client_hello_t* on_hello_cb_ctx,
     }
 
     /* ALPN is mandatory in Quic. Return an error if no match found. */
-    if (alpn_found == NULL) {
+    if (ret == 0 && alpn_found == NULL) {
         ret = PTLS_ALERT_NO_APPLICATION_PROTOCOL;
     }
 
@@ -1464,53 +1525,33 @@ int picoquic_enable_custom_verify_certificate_callback(picoquic_quic_t* quic)
 }
 #endif
 static void picoquic_dispose_verify_certificate_callback_ctx(ptls_context_t* ctx,
-    picoquic_free_verify_certificate_ctx* free_verify_certificate_callback_fn)
+    picoquic_verifier_ref_t** p_verifier_ref)
 {
-    if (ctx == NULL) {
-        return;
-    }
-
-    if (ctx->verify_certificate != NULL) {
-        if (*free_verify_certificate_callback_fn != NULL) {
-            picoquic_dispose_certificate_verifier_t disposer =
-                (picoquic_dispose_certificate_verifier_t)*free_verify_certificate_callback_fn;
-            disposer(ctx->verify_certificate);
-            *free_verify_certificate_callback_fn = NULL;
-        }
-        /*
-        free(ctx->verify_certificate);
-        */
+    if (ctx != NULL) {
+        /* Contexts kept alive by older connections may still share the verifier */
+        picoquic_verifier_ref_release(*p_verifier_ref);
+        *p_verifier_ref = NULL;
         ctx->verify_certificate = NULL;
     }
-
-    ctx->verify_certificate = NULL;
 }
 
 void picoquic_dispose_verify_certificate_callback(picoquic_quic_t* quic) {
-    ptls_context_t* ctx = (ptls_context_t*)quic->tls_master_ctx;
-    picoquic_tls_master_ref_t* ref = picoquic_tls_master_ref_from_ctx(ctx);
-
-    picoquic_dispose_verify_certificate_callback_ctx(ctx,
-        (ref == NULL) ? &quic->free_verify_certificate_callback_fn :
-        &ref->free_verify_certificate_callback_fn);
+    picoquic_dispose_verify_certificate_callback_ctx((ptls_context_t*)quic->tls_master_ctx,
+        picoquic_master_verifier_ref(quic));
 }
 
 void picoquic_tls_set_verify_certificate_callback(picoquic_quic_t* quic,
     struct st_ptls_verify_certificate_t* cb, picoquic_free_verify_certificate_ctx free_fn)
 {
     ptls_context_t* ctx = (ptls_context_t*)quic->tls_master_ctx;
-    picoquic_tls_master_ref_t* ref;
 
     picoquic_dispose_verify_certificate_callback(quic);
-    ref = picoquic_tls_master_ref_from_ctx(ctx);
 
     ctx->verify_certificate = cb;
     quic->is_cert_store_not_empty = 1;
-    if (ref == NULL) {
-        quic->free_verify_certificate_callback_fn = free_fn;
-    }
-    else {
-        ref->free_verify_certificate_callback_fn = free_fn;
+    if (cb != NULL && free_fn != NULL) {
+        /* On allocation failure, keep verifying with an unowned callback (leak) */
+        *picoquic_master_verifier_ref(quic) = picoquic_verifier_ref_create(cb, free_fn);
     }
 }
 
@@ -1847,6 +1888,7 @@ int picoquic_compute_new_rotated_keys(picoquic_cnx_t * cnx)
     ptls_cipher_suite_t * cipher = ptls_get_cipher(tls_ctx->tls);
     const char *prefix_label = picoquic_supported_versions[cnx->version_index].tls_prefix_label;
     const char *traffic_update_label = picoquic_supported_versions[cnx->version_index].tls_traffic_update_label;
+    int is_computed = 0;
 
     /* Verify that the previous transition is complete */
     if (cnx->crypto_context_new.aead_decrypt != NULL ||
@@ -1857,44 +1899,37 @@ int picoquic_compute_new_rotated_keys(picoquic_cnx_t * cnx)
         }
         else {
             /* already computed */
-            return 0;
+            is_computed = 1;
         }
     }
 
-    /* Recompute the secrets */
-    if (ret == 0) {
-        ret = picoquic_rotate_app_secret(cipher, tls_ctx->app_secret_enc, traffic_update_label);
-#ifdef _DEBUG
+    if (ret == 0 && !is_computed) {
+        /* Work on copies, so that a failure leaves the connection state unchanged */
+        uint8_t new_secret_enc[PTLS_MAX_DIGEST_SIZE];
+        uint8_t new_secret_dec[PTLS_MAX_DIGEST_SIZE];
+        picoquic_crypto_context_t new_ctx = { 0 };
+
+        memcpy(new_secret_enc, tls_ctx->app_secret_enc, sizeof(new_secret_enc));
+        memcpy(new_secret_dec, tls_ctx->app_secret_dec, sizeof(new_secret_dec));
+
+        if ((ret = picoquic_rotate_app_secret(cipher, new_secret_enc, traffic_update_label)) == 0 &&
+            (ret = picoquic_set_key_from_secret(cipher, 1, 1, &new_ctx, new_secret_enc, prefix_label)) == 0 &&
+            (ret = picoquic_rotate_app_secret(cipher, new_secret_dec, traffic_update_label)) == 0) {
+            ret = picoquic_set_key_from_secret(cipher, 0, 1, &new_ctx, new_secret_dec, prefix_label);
+        }
+
         if (ret == 0) {
-            DBG_PRINTF("Rotated Encryption Secret (%d):\n", (int)cipher->hash->digest_size);
-            debug_dump(tls_ctx->app_secret_enc, (int)cipher->hash->digest_size);
+            memcpy(tls_ctx->app_secret_enc, new_secret_enc, sizeof(new_secret_enc));
+            memcpy(tls_ctx->app_secret_dec, new_secret_dec, sizeof(new_secret_dec));
+            cnx->crypto_context_new.aead_encrypt = new_ctx.aead_encrypt;
+            cnx->crypto_context_new.aead_decrypt = new_ctx.aead_decrypt;
         }
         else {
-            DBG_PRINTF("Encryption secret rotation fails, ret=%x\n", ret);
+            DBG_PRINTF("Key rotation fails, ret=%x", ret);
+            picoquic_crypto_context_free(&new_ctx);
         }
-#endif
-    }
-
-    if (ret == 0) {
-        ret = picoquic_set_key_from_secret(cipher, 1, 1, &cnx->crypto_context_new, tls_ctx->app_secret_enc, prefix_label);
-    }
-
-    if (ret == 0) {
-        ret = picoquic_rotate_app_secret(cipher, tls_ctx->app_secret_dec, traffic_update_label);
-#ifdef _DEBUG
-        if (ret == 0) {
-            DBG_PRINTF("Rotated Decryption Secret (%d):\n", (int)cipher->hash->digest_size);
-            debug_dump(tls_ctx->app_secret_dec, (int)cipher->hash->digest_size);
-        }
-        else {
-            DBG_PRINTF("Decryption secret rotation fails, ret=%x\n", ret);
-        }
-#endif
-
-    }
-
-    if (ret == 0) {
-        ret = picoquic_set_key_from_secret(cipher, 0, 1, &cnx->crypto_context_new, tls_ctx->app_secret_dec, prefix_label);
+        ptls_clear_memory(new_secret_enc, sizeof(new_secret_enc));
+        ptls_clear_memory(new_secret_dec, sizeof(new_secret_dec));
     }
 
     return (ret == 0)?0: PICOQUIC_ERROR_CANNOT_COMPUTE_KEY;
@@ -2032,7 +2067,7 @@ static int picoquic_set_time_getter_in_ctx(picoquic_quic_t* quic, ptls_context_t
 }
 
 static void picoquic_ptls_context_free(picoquic_quic_t* quic, ptls_context_t* ctx,
-    picoquic_free_verify_certificate_ctx* free_verify_certificate_callback_fn)
+    picoquic_verifier_ref_t** p_verifier_ref)
 {
     if (ctx != NULL) {
 
@@ -2045,7 +2080,7 @@ static void picoquic_ptls_context_free(picoquic_quic_t* quic, ptls_context_t* ct
 
         picoquic_dispose_sign_certificate(ctx);
 
-        picoquic_dispose_verify_certificate_callback_ctx(ctx, free_verify_certificate_callback_fn);
+        picoquic_dispose_verify_certificate_callback_ctx(ctx, p_verifier_ref);
 
         free(ctx->on_client_hello);
         free(ctx->encrypt_ticket);
@@ -2060,7 +2095,7 @@ static void picoquic_ptls_context_free(picoquic_quic_t* quic, ptls_context_t* ct
 static void picoquic_tls_master_ref_free(picoquic_tls_master_ref_t* ref)
 {
     if (ref != NULL) {
-        picoquic_ptls_context_free(ref->quic, ref->ctx, &ref->free_verify_certificate_callback_fn);
+        picoquic_ptls_context_free(ref->quic, ref->ctx, &ref->verifier_ref);
         free(ref->ctx);
         free(ref);
     }
@@ -2086,7 +2121,7 @@ static void picoquic_tls_master_open_count_cb(ptls_update_open_count_t* self, ss
 }
 
 static picoquic_tls_master_ref_t* picoquic_tls_master_ref_create(picoquic_quic_t* quic,
-    ptls_context_t* ctx, picoquic_free_verify_certificate_ctx free_verify_certificate_callback_fn)
+    ptls_context_t* ctx, picoquic_verifier_ref_t* verifier_ref)
 {
     picoquic_tls_master_ref_t* ref = (picoquic_tls_master_ref_t*)calloc(1, sizeof(picoquic_tls_master_ref_t));
 
@@ -2094,7 +2129,7 @@ static picoquic_tls_master_ref_t* picoquic_tls_master_ref_create(picoquic_quic_t
         ref->open_count.cb = picoquic_tls_master_open_count_cb;
         ref->quic = quic;
         ref->ctx = ctx;
-        ref->free_verify_certificate_callback_fn = free_verify_certificate_callback_fn;
+        ref->verifier_ref = verifier_ref;
         ref->ref_count = 1;
         ctx->update_open_count = &ref->open_count;
     }
@@ -2108,42 +2143,55 @@ static picoquic_tls_master_ref_t* picoquic_tls_master_ref_from_ctx(ptls_context_
         NULL : (picoquic_tls_master_ref_t*)ctx->update_open_count;
 }
 
-static void picoquic_set_verify_certificate_in_ctx(picoquic_quic_t* quic,
+static int picoquic_set_verify_certificate_in_ctx(picoquic_quic_t* quic,
     ptls_context_t* ctx, ptls_context_t* old_ctx, const char* cert_root_file_name,
-    picoquic_free_verify_certificate_ctx* free_verify_certificate_callback_fn)
+    picoquic_verifier_ref_t** p_verifier_ref)
 {
-    unsigned int is_cert_store_not_empty = 0;
-    picoquic_tls_master_ref_t* old_ref = picoquic_tls_master_ref_from_ctx(old_ctx);
+    int ret = 0;
 
-    *free_verify_certificate_callback_fn = NULL;
+    *p_verifier_ref = NULL;
 
-    if (old_ctx != NULL && old_ctx->verify_certificate == NULL) {
-        ctx->verify_certificate = NULL;
-    }
-    else if (old_ctx != NULL && old_ref != NULL &&
-        old_ref->free_verify_certificate_callback_fn == NULL) {
+    if (old_ctx != NULL) {
+        /* Certificate refresh keeps the current verifier, custom callback or added roots included */
+        picoquic_tls_master_ref_t* old_ref = picoquic_tls_master_ref_from_ctx(old_ctx);
+        picoquic_verifier_ref_t* old_verifier_ref = (old_ref == NULL) ? quic->verifier_ref : old_ref->verifier_ref;
+
         ctx->verify_certificate = old_ctx->verify_certificate;
-        is_cert_store_not_empty = (ctx->verify_certificate != NULL);
+        if (old_verifier_ref != NULL) {
+            old_verifier_ref->ref_count++;
+            *p_verifier_ref = old_verifier_ref;
+        }
     }
     else {
+        unsigned int is_cert_store_not_empty = 0;
+        picoquic_free_verify_certificate_ctx free_fn = NULL;
+
         ctx->verify_certificate = picoquic_get_certificate_verifier(cert_root_file_name,
-            &is_cert_store_not_empty, free_verify_certificate_callback_fn);
+            &is_cert_store_not_empty, &free_fn);
+        if (ctx->verify_certificate != NULL && free_fn != NULL &&
+            (*p_verifier_ref = picoquic_verifier_ref_create(ctx->verify_certificate, free_fn)) == NULL) {
+            free_fn(ctx->verify_certificate);
+            ctx->verify_certificate = NULL;
+            ret = PICOQUIC_ERROR_MEMORY;
+        }
+        quic->is_cert_store_not_empty = is_cert_store_not_empty;
+        quic->is_cert_root_file_failed = (cert_root_file_name != NULL && !is_cert_store_not_empty);
     }
 
-    quic->is_cert_store_not_empty = is_cert_store_not_empty;
+    return ret;
 }
 
 static int picoquic_create_ptls_context(picoquic_quic_t* quic,
     ptls_context_t* old_ctx, char const* cert_file_name, char const* key_file_name,
     const char* cert_root_file_name, const uint8_t* ticket_key, size_t ticket_key_length,
     int setup_ticket_aead, ptls_context_t** ctx_out,
-    picoquic_free_verify_certificate_ctx* free_verify_certificate_callback_fn)
+    picoquic_verifier_ref_t** p_verifier_ref)
 {
     int ret = 0;
     ptls_context_t* ctx = NULL;
 
     *ctx_out = NULL;
-    *free_verify_certificate_callback_fn = NULL;
+    *p_verifier_ref = NULL;
     picoquic_tls_api_init();
 
     ctx = (ptls_context_t*)malloc(sizeof(ptls_context_t));
@@ -2229,8 +2277,8 @@ static int picoquic_create_ptls_context(picoquic_quic_t* quic,
         }
 
         if (ret == 0) {
-            picoquic_set_verify_certificate_in_ctx(quic, ctx, old_ctx,
-                cert_root_file_name, free_verify_certificate_callback_fn);
+            ret = picoquic_set_verify_certificate_in_ctx(quic, ctx, old_ctx,
+                cert_root_file_name, p_verifier_ref);
         }
 
         if (ret == 0 && (quic->ticket_file_name != NULL ||
@@ -2253,7 +2301,7 @@ static int picoquic_create_ptls_context(picoquic_quic_t* quic,
             *ctx_out = ctx;
         }
         else {
-            picoquic_ptls_context_free(quic, ctx, free_verify_certificate_callback_fn);
+            picoquic_ptls_context_free(quic, ctx, p_verifier_ref);
             free(ctx);
         }
     }
@@ -2266,22 +2314,20 @@ int picoquic_master_tlscontext(picoquic_quic_t* quic,
     const uint8_t* ticket_key, size_t ticket_key_length)
 {
     ptls_context_t* ctx = NULL;
-    picoquic_free_verify_certificate_ctx free_verify_certificate_callback_fn = NULL;
+    picoquic_verifier_ref_t* verifier_ref = NULL;
     int ret = picoquic_create_ptls_context(quic, NULL, cert_file_name, key_file_name,
         cert_root_file_name, ticket_key, ticket_key_length, 1, &ctx,
-        &free_verify_certificate_callback_fn);
+        &verifier_ref);
 
     if (ret == 0) {
-        picoquic_tls_master_ref_t* ref = picoquic_tls_master_ref_create(quic, ctx,
-            free_verify_certificate_callback_fn);
+        picoquic_tls_master_ref_t* ref = picoquic_tls_master_ref_create(quic, ctx, verifier_ref);
         if (ref == NULL) {
-            picoquic_ptls_context_free(quic, ctx, &free_verify_certificate_callback_fn);
+            picoquic_ptls_context_free(quic, ctx, &verifier_ref);
             free(ctx);
             ret = PICOQUIC_ERROR_MEMORY;
         }
         else {
             quic->tls_master_ctx = ctx;
-            quic->free_verify_certificate_callback_fn = NULL;
             picoquic_public_random_seed(quic);
         }
     }
@@ -2296,7 +2342,7 @@ int picoquic_refresh_tls_certificate(picoquic_quic_t* quic,
     ptls_context_t* old_ctx;
     ptls_context_t* new_ctx = NULL;
     picoquic_tls_master_ref_t* old_ref;
-    picoquic_free_verify_certificate_ctx free_verify_certificate_callback_fn = NULL;
+    picoquic_verifier_ref_t* verifier_ref = NULL;
 
     if (quic == NULL || cert_file_name == NULL || key_file_name == NULL) {
         return PICOQUIC_ERROR_UNEXPECTED_ERROR;
@@ -2308,26 +2354,25 @@ int picoquic_refresh_tls_certificate(picoquic_quic_t* quic,
     old_ref = picoquic_tls_master_ref_from_ctx(old_ctx);
     ret = picoquic_create_ptls_context(quic, old_ctx, cert_file_name, key_file_name,
         quic->tls_cert_root_file_name, NULL, 0, 0, &new_ctx,
-        &free_verify_certificate_callback_fn);
+        &verifier_ref);
     if (ret != 0) {
         return ret;
     }
 
-    if (picoquic_tls_master_ref_create(quic, new_ctx, free_verify_certificate_callback_fn) == NULL) {
-        picoquic_ptls_context_free(quic, new_ctx, &free_verify_certificate_callback_fn);
+    if (picoquic_tls_master_ref_create(quic, new_ctx, verifier_ref) == NULL) {
+        picoquic_ptls_context_free(quic, new_ctx, &verifier_ref);
         free(new_ctx);
         return PICOQUIC_ERROR_MEMORY;
     }
 
     quic->tls_master_ctx = new_ctx;
-    quic->free_verify_certificate_callback_fn = NULL;
     quic->enforce_client_only = 0;
 
     if (old_ref != NULL) {
         picoquic_tls_master_ref_release(old_ref);
     }
     else if (old_ctx != NULL) {
-        picoquic_ptls_context_free(quic, old_ctx, &quic->free_verify_certificate_callback_fn);
+        picoquic_ptls_context_free(quic, old_ctx, &quic->verifier_ref);
         free(old_ctx);
     }
 
@@ -2344,7 +2389,7 @@ void picoquic_master_tlscontext_free(picoquic_quic_t* quic)
         picoquic_tls_master_ref_release(ref);
     }
     else if (ctx != NULL) {
-        picoquic_ptls_context_free(quic, ctx, &quic->free_verify_certificate_callback_fn);
+        picoquic_ptls_context_free(quic, ctx, &quic->verifier_ref);
         free(ctx);
     }
 }
@@ -2688,10 +2733,14 @@ int picoquic_initialize_tls_stream(picoquic_cnx_t* cnx, uint64_t current_time)
     size_t epoch_offsets[PICOQUIC_NUMBER_OF_EPOCH_OFFSETS] = { 0, 0, 0, 0, 0 };
 
     if (cnx->sni != NULL) {
-        ptls_set_server_name(ctx->tls, cnx->sni, strlen(cnx->sni));
+        /* Without the name, the certificate verifier would skip the host name check */
+        ret = ptls_set_server_name(ctx->tls, cnx->sni, strlen(cnx->sni));
     }
 
-    if (cnx->alpn != NULL) {
+    if (ret != 0) {
+        DBG_PRINTF("Cannot set server name, error 0x%x", ret);
+    }
+    else if (cnx->alpn != NULL) {
         ctx->alpn_vec[0].base = (uint8_t*)cnx->alpn;
         ctx->alpn_vec[0].len = strlen(cnx->alpn);
         ctx->handshake_properties.client.negotiated_protocols.count = 1;
@@ -3095,11 +3144,14 @@ int picoquic_tls_stream_process(picoquic_cnx_t* cnx, int * data_consumed, uint64
 
             if ((ret == 0 || ret == PTLS_ERROR_IN_PROGRESS ||
                 ret == PTLS_ERROR_STATELESS_RETRY)) {
-                for (int i = 0; i < PICOQUIC_NUMBER_OF_EPOCHS; i++) {
+                int add_ret = 0;
+                /* Stop at the first failure, so a later success does not mask it */
+                for (int i = 0; add_ret == 0 && i < PICOQUIC_NUMBER_OF_EPOCHS; i++) {
                     if (send_offset[i] < send_offset[i + 1]) {
                         data_pushed = 1;
-                        ret = picoquic_add_to_tls_stream(cnx,
+                        add_ret = picoquic_add_to_tls_stream(cnx,
                             sendbuf.base + send_offset[i], send_offset[i + 1] - send_offset[i], i);
+                        ret = add_ret;
                     }
                 }
                 if (cnx->client_mode) {
@@ -3273,7 +3325,6 @@ int picoquic_create_cnxid_reset_secret(picoquic_quic_t* quic, picoquic_connectio
 
         if (hash_ctx == NULL) {
             ret = -1;
-            memset(reset_secret, 0, PICOQUIC_RESET_SECRET_SIZE);
         }
         else {
             hash_ctx->update(hash_ctx, quic->reset_seed, sizeof(quic->reset_seed));
@@ -3281,6 +3332,11 @@ int picoquic_create_cnxid_reset_secret(picoquic_quic_t* quic, picoquic_connectio
             hash_ctx->final(hash_ctx, final_hash, PTLS_HASH_FINAL_MODE_FREE);
             memcpy(reset_secret, final_hash, PICOQUIC_RESET_SECRET_SIZE);
         }
+    }
+
+    if (ret != 0) {
+        /* Callers ignore errors, so never publish a predictable token */
+        picoquic_crypto_random(quic, reset_secret, PICOQUIC_RESET_SECRET_SIZE);
     }
 
     return (ret);
@@ -3514,13 +3570,13 @@ int picoquic_verify_retry_token(picoquic_quic_t* quic, const struct sockaddr * a
             else {
                 /* Remove old tickets before testing this one. */
                 picoquic_registered_token_clear(quic, current_time);
-                if (check_reuse && (ret = picoquic_registered_token_check_reuse(quic, token, token_size, token_time)) != 0) {
-                    picoquic_log_context_free_app_message(quic, rcid, "Duplicate token test returns %d", ret);
-                }
-                else if (odcid->id_len > 0 &&
+                if (odcid->id_len > 0 &&
                     picoquic_compare_connection_id(rcid, &cid) != 0) {
-                    /* Invalid token, bad rcid */
+                    /* Invalid token, bad rcid: check before registering, so it does not consume the token */
                     ret = -1;
+                }
+                else if (check_reuse && (ret = picoquic_registered_token_check_reuse(quic, token, token_size, token_time)) != 0) {
+                    picoquic_log_context_free_app_message(quic, rcid, "Duplicate token test returns %d", ret);
                 }
             }
         }
