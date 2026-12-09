@@ -3259,6 +3259,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(reset_stream_at_fin) {
+            int ret = reset_stream_at_fin_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(stream_data_nodes) {
             int ret = stream_data_nodes_test();
 

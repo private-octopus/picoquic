@@ -3292,6 +3292,101 @@ int reset_stream_at_early_test(void)
     return ret;
 }
 
+/* RESET_STREAM_AT whose reliable size is the final size, with the FIN already received: once all
+ * the data is delivered, the stream ends with the FIN, and the reset is not signalled (RFC 9000 3.2). */
+typedef struct st_reliable_fin_ctx_t {
+    uint64_t nb_bytes;
+    int nb_fin;
+    int nb_reset;
+    int is_out_of_order;
+} reliable_fin_ctx_t;
+
+static int reliable_fin_callback(picoquic_cnx_t* UNUSED(cnx),
+    uint64_t UNUSED(stream_id), uint8_t* bytes, size_t length,
+    picoquic_call_back_event_t fin_or_event, void* callback_ctx, void* UNUSED(v_stream_ctx))
+{
+    reliable_fin_ctx_t* ctx = (reliable_fin_ctx_t*)callback_ctx;
+
+    if (fin_or_event == picoquic_callback_stream_data || fin_or_event == picoquic_callback_stream_fin) {
+        for (size_t i = 0; i < length; i++) {
+            ctx->is_out_of_order |= (bytes[i] != (uint8_t)ctx->nb_bytes);
+            ctx->nb_bytes++;
+        }
+        ctx->nb_fin += (fin_or_event == picoquic_callback_stream_fin);
+    }
+    else if (fin_or_event == picoquic_callback_stream_reset) {
+        ctx->nb_reset++;
+    }
+    return 0;
+}
+
+/* Receive a STREAM frame in which each byte holds its offset, with the FIN bit if requested. */
+static int reliable_fin_receive(picoquic_cnx_t* cnx, uint64_t stream_id, uint64_t offset, size_t length, int fin, uint64_t simulated_time)
+{
+    int ret = 0;
+    uint8_t frame[64];
+    uint8_t* bytes = frame;
+    uint8_t* bytes_max = frame + sizeof(frame);
+
+    *bytes++ = picoquic_frame_type_stream_range_min | 0x04 | 0x02 | ((fin) ? 0x01 : 0);
+    if ((bytes = picoquic_frames_varint_encode(bytes, bytes_max, stream_id)) == NULL ||
+        (bytes = picoquic_frames_varint_encode(bytes, bytes_max, offset)) == NULL ||
+        (bytes = picoquic_frames_varint_encode(bytes, bytes_max, length)) == NULL ||
+        bytes + length > bytes_max) {
+        ret = -1;
+    }
+    else {
+        for (size_t j = 0; j < length; j++) {
+            *bytes++ = (uint8_t)(offset + j);
+        }
+        ret = reset_after_fin_decode(cnx, frame, bytes - frame, simulated_time);
+    }
+    return ret;
+}
+
+int reset_stream_at_fin_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = tls_api_init_ctx(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0);
+
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0 && (cnx = test_ctx->cnx_server) == NULL) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        cnx->is_reset_stream_at_enabled = 1;
+    }
+    /* With and without the FIN, on a bidirectional and on a unidirectional stream: bytes 4 to 8 arrive
+     * first, then RESET_STREAM_AT with final and reliable size 8, then bytes 0 to 4. */
+    for (int i = 0; ret == 0 && i < 4; i++) {
+        int has_fin = i / 2;
+        uint64_t stream_id = 4 * (uint64_t)(i / 2) + 2 * (uint64_t)(i % 2);
+        reliable_fin_ctx_t ctx = { 0 };
+
+        picoquic_set_callback(cnx, reliable_fin_callback, &ctx);
+        if ((ret = reliable_fin_receive(cnx, stream_id, 4, 4, has_fin, simulated_time)) == 0 &&
+            (ret = reset_credit_reset_at(cnx, stream_id, 8, 8, simulated_time)) == 0) {
+            ret = reliable_fin_receive(cnx, stream_id, 0, 4, 0, simulated_time);
+        }
+        if (ret == 0 && (ctx.nb_bytes != 8 || ctx.is_out_of_order || ctx.nb_fin != has_fin || ctx.nb_reset != 1 - has_fin)) {
+            DBG_PRINTF("Stream %" PRIu64 ", FIN %d: %" PRIu64 " bytes%s, %d FIN, %d resets", stream_id, has_fin,
+                ctx.nb_bytes, (ctx.is_out_of_order) ? " out of order" : "", ctx.nb_fin, ctx.nb_reset);
+            ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
 /* Stream credit for streams that the peer resets: the stream counts towards MAX_STREAMS once the data
  * that the reset guarantees has been received, even if other data was lost. */
 static int reset_credit_reset_at(picoquic_cnx_t* cnx, uint64_t stream_id, uint64_t final_size, uint64_t reliable_size, uint64_t simulated_time)
