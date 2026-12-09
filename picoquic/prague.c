@@ -485,9 +485,10 @@ void picoquic_prague_notify(
             break;
         case picoquic_congestion_notification_repeat:
             /* enter recovery on loss. We should do nothing on timeout */
-            if (picoquic_cc_hystart_loss_test(&pr_state->rtt_filter, notification, ack_state->lost_packet_number,
-                PICOQUIC_SMOOTHED_LOSS_THRESHOLD) && current_time - pr_state->recovery_stamp > path_x->smoothed_rtt &&
-                ack_state->lost_packet_number >= pr_state->restore_sequence) {
+            if (ack_state->lost_packet_number >= pr_state->restore_sequence &&
+                current_time - pr_state->recovery_stamp > path_x->smoothed_rtt &&
+                picoquic_cc_hystart_loss_test(&pr_state->rtt_filter, notification, ack_state->lost_packet_number,
+                PICOQUIC_SMOOTHED_LOSS_THRESHOLD)) {
                 picoquic_prague_enter_recovery(cnx, path_x, pr_state, current_time);
             }
             break;
