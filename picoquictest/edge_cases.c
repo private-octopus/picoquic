@@ -3388,6 +3388,145 @@ int reset_stream_at_fin_test(void)
     return ret;
 }
 
+/* RESET_STREAM_AT below the final size, FIN received before the reliable data: once the reset is
+ * signalled, the application gets no more data and no FIN, even if the rest of the stream is queued. */
+typedef struct st_reset_fin_order_ctx_t {
+    uint64_t nb_bytes;
+    int nb_fin;
+    int nb_reset;
+    int nb_after_reset;
+} reset_fin_order_ctx_t;
+
+static int reset_fin_order_callback(picoquic_cnx_t* UNUSED(cnx),
+    uint64_t UNUSED(stream_id), uint8_t* UNUSED(bytes), size_t length,
+    picoquic_call_back_event_t fin_or_event, void* callback_ctx, void* UNUSED(v_stream_ctx))
+{
+    reset_fin_order_ctx_t* ctx = (reset_fin_order_ctx_t*)callback_ctx;
+
+    if (fin_or_event == picoquic_callback_stream_data || fin_or_event == picoquic_callback_stream_fin) {
+        ctx->nb_after_reset += (ctx->nb_reset > 0);
+        ctx->nb_bytes += length;
+        ctx->nb_fin += (fin_or_event == picoquic_callback_stream_fin);
+    }
+    else if (fin_or_event == picoquic_callback_stream_reset) {
+        ctx->nb_reset++;
+    }
+    return 0;
+}
+
+int reset_stream_at_fin_order_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = tls_api_init_ctx(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0);
+
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0 && (cnx = test_ctx->cnx_server) == NULL) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        cnx->is_reset_stream_at_enabled = 1;
+    }
+    /* On a bidirectional and on a unidirectional stream: bytes 4 to 8 with FIN, then RESET_STREAM_AT
+     * with final size 8 and reliable size 4, then bytes 0 to 4. */
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        uint64_t stream_id = 2 * (uint64_t)i;
+        reset_fin_order_ctx_t ctx = { 0 };
+
+        picoquic_set_callback(cnx, reset_fin_order_callback, &ctx);
+        if ((ret = reliable_fin_receive(cnx, stream_id, 4, 4, 1, simulated_time)) == 0 &&
+            (ret = reset_credit_reset_at(cnx, stream_id, 8, 4, simulated_time)) == 0) {
+            ret = reliable_fin_receive(cnx, stream_id, 0, 4, 0, simulated_time);
+        }
+        if (ret == 0 && (ctx.nb_bytes != 4 || ctx.nb_fin != 0 || ctx.nb_reset != 1 || ctx.nb_after_reset != 0)) {
+            DBG_PRINTF("Stream %" PRIu64 ": %" PRIu64 " bytes, %d FIN, %d resets, %d deliveries after the reset", stream_id,
+                ctx.nb_bytes, ctx.nb_fin, ctx.nb_reset, ctx.nb_after_reset);
+            ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+/* Direct receive after RESET_STREAM: the FIN arrives before the rest of the data, and the application
+ * returns PICOQUIC_STREAM_RECEIVE_COMPLETE on the last frame, which has no FIN. The connection stays up. */
+typedef struct st_reset_fin_direct_ctx_t {
+    uint8_t received[8];
+    int fin_received;
+} reset_fin_direct_ctx_t;
+
+static int reset_fin_direct_fn(picoquic_cnx_t* UNUSED(cnx), uint64_t UNUSED(stream_id), int fin,
+    const uint8_t* UNUSED(bytes), uint64_t offset, size_t length, void* direct_receive_ctx)
+{
+    reset_fin_direct_ctx_t* ctx = (reset_fin_direct_ctx_t*)direct_receive_ctx;
+    int is_complete = 1;
+
+    ctx->fin_received |= fin;
+    for (size_t i = 0; i < length && offset + i < sizeof(ctx->received); i++) {
+        ctx->received[offset + i] = 1;
+    }
+    for (size_t i = 0; i < sizeof(ctx->received); i++) {
+        is_complete &= ctx->received[i];
+    }
+    return (is_complete && ctx->fin_received) ? PICOQUIC_STREAM_RECEIVE_COMPLETE : 0;
+}
+
+int reset_fin_direct_receive_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = tls_api_init_ctx(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0);
+
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0 && (cnx = test_ctx->cnx_server) == NULL) {
+        ret = -1;
+    }
+    /* With and without a reset first, on a bidirectional and on a unidirectional stream: bytes 4 to 8
+     * with FIN, then bytes 0 to 4. */
+    for (int i = 0; ret == 0 && i < 4; i++) {
+        int has_reset = i / 2;
+        uint64_t stream_id = 4 * (uint64_t)(i / 2) + 2 * (uint64_t)(i % 2);
+        reset_fin_direct_ctx_t ctx = { 0 };
+
+        if (picoquic_find_or_create_stream(cnx, stream_id, 1) == NULL ||
+            picoquic_mark_direct_receive_stream(cnx, stream_id, reset_fin_direct_fn, &ctx) != 0) {
+            DBG_PRINTF("Cannot mark stream %" PRIu64 " as direct receive", stream_id);
+            ret = -1;
+        }
+        else if ((!has_reset || (ret = reset_after_fin_reset(cnx, stream_id, 8, simulated_time)) == 0) &&
+            (ret = reliable_fin_receive(cnx, stream_id, 4, 4, 1, simulated_time)) == 0) {
+            ret = reliable_fin_receive(cnx, stream_id, 0, 4, 0, simulated_time);
+        }
+        if (ret != 0) {
+            DBG_PRINTF("Stream %" PRIu64 ", reset %d: connection closed, error 0x%" PRIx64, stream_id, has_reset, cnx->local_error);
+        }
+        /* RESET_STREAM deletes a unidirectional stream at once, so its callback gets nothing */
+        else if ((!has_reset || IS_BIDIR_STREAM_ID(stream_id)) &&
+            (!ctx.fin_received || memchr(ctx.received, 0, sizeof(ctx.received)) != NULL)) {
+            DBG_PRINTF("Stream %" PRIu64 ", reset %d: data or FIN missing in the callback", stream_id, has_reset);
+            ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
 /* Stream credit for streams that the peer resets: the stream counts towards MAX_STREAMS once the data
  * that the reset guarantees has been received, even if other data was lost. */
 static int reset_credit_reset_at(picoquic_cnx_t* cnx, uint64_t stream_id, uint64_t final_size, uint64_t reliable_size, uint64_t simulated_time)

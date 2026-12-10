@@ -600,6 +600,8 @@ static const picoquic_test_def_t test_table[] = {
     { "reset_stream_at_loss", reset_stream_at_loss_test },
     { "reset_stream_at_early", reset_stream_at_early_test },
     { "reset_stream_at_fin", reset_stream_at_fin_test },
+    { "reset_stream_at_fin_order", reset_stream_at_fin_order_test },
+    { "reset_fin_direct_receive", reset_fin_direct_receive_test },
     { "stream_data_nodes", stream_data_nodes_test },
     { "stream_data_nodes_attack", stream_data_nodes_attack_test },
     { "stream_data_nodes_window", stream_data_nodes_window_test },
