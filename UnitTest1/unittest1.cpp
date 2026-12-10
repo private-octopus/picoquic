@@ -2395,6 +2395,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(migration_probe_padding)
+        {
+            int ret = migration_probe_padding_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(migration_tuple_local_cid)
         {
             int ret = migration_tuple_local_cid_test();

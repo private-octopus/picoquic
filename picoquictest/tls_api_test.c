@@ -8057,6 +8057,144 @@ int migration_test_scenario(test_api_stream_desc_t * scenario, size_t size_of_sc
     return ret;
 }
 
+/* Prepare datagrams on cnx until one leaves from (is_from) or goes to the target address; length 0 if none. */
+static int migration_probe_padding_next(picoquic_cnx_t* cnx, struct sockaddr* target, int is_from,
+    uint64_t* simulated_time, uint8_t* buffer, size_t buffer_size, size_t* length)
+{
+    int ret = 0;
+    int is_found = 0;
+
+    for (int i = 0; ret == 0 && !is_found && i < 16; i++) {
+        struct sockaddr_storage addr_to = { 0 };
+        struct sockaddr_storage addr_from = { 0 };
+        int if_index = 0;
+
+        ret = picoquic_prepare_packet_ex(cnx, *simulated_time, buffer, buffer_size, length,
+            &addr_to, &addr_from, &if_index, NULL);
+        if (ret == 0 && *length > 0) {
+            is_found = picoquic_compare_addr((struct sockaddr*)((is_from) ? &addr_from : &addr_to), target) == 0;
+        }
+        else if (ret == 0) {
+            uint64_t next_time = picoquic_get_next_wake_time(cnx->quic, *simulated_time);
+            *simulated_time = (next_time > *simulated_time) ? next_time : *simulated_time + 1000;
+        }
+    }
+    if (!is_found) {
+        *length = 0;
+    }
+    return ret;
+}
+
+/* Find the client tuple bound to the local address; NULL if missing or if it is the default tuple. */
+static picoquic_tuple_t* migration_probe_padding_tuple(picoquic_cnx_t* cnx, struct sockaddr* local_addr)
+{
+    picoquic_tuple_t* tuple = cnx->path[0]->first_tuple;
+
+    while (tuple != NULL && picoquic_compare_addr((struct sockaddr*)&tuple->local_addr, local_addr) != 0) {
+        tuple = tuple->next_tuple;
+    }
+    return (tuple == cnx->path[0]->first_tuple) ? NULL : tuple;
+}
+
+/* A client has no anti-amplification limit, so the datagrams with its PATH_CHALLENGE on a new tuple,
+ * and with its PATH_RESPONSE to the server challenge on that tuple, are padded to at least 1200 bytes
+ * (RFC 9000 sections 8.2.1 and 8.2.2). */
+int migration_probe_padding_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    struct sockaddr_in new_addr;
+    uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
+    size_t length = 0;
+    picoquic_tuple_t* tuple = NULL;
+    int ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, NULL, 8, 0, 0, 0);
+
+    memset(&new_addr, 0, sizeof(new_addr));
+    if (ret == 0 && test_ctx == NULL) {
+        ret = PICOQUIC_ERROR_MEMORY;
+    }
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0) {
+        ret = tls_api_synch_to_empty_loop(test_ctx, &simulated_time, 2048, 1, 1);
+    }
+    if (ret == 0) {
+        new_addr = test_ctx->client_addr;
+        new_addr.sin_port += 23;
+        ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*)&test_ctx->server_addr,
+            (struct sockaddr*)&new_addr, simulated_time);
+    }
+    /* The client sends its PATH_CHALLENGE from the new address */
+    if (ret == 0) {
+        ret = migration_probe_padding_next(test_ctx->cnx_client, (struct sockaddr*)&new_addr, 1,
+            &simulated_time, buffer, sizeof(buffer), &length);
+    }
+    if (ret == 0) {
+        tuple = migration_probe_padding_tuple(test_ctx->cnx_client, (struct sockaddr*)&new_addr);
+        if (length == 0) {
+            DBG_PRINTF("%s", "The client sent no probe from the new address");
+            ret = -1;
+        }
+        else if (tuple == NULL || tuple->challenge_repeat_count == 0) {
+            DBG_PRINTF("%s", "The datagram from the new address holds no PATH_CHALLENGE");
+            ret = -1;
+        }
+        else if (length < PICOQUIC_ENFORCED_INITIAL_MTU) {
+            DBG_PRINTF("Probe of %d bytes, below %d", (int)length, PICOQUIC_ENFORCED_INITIAL_MTU);
+            ret = -1;
+        }
+    }
+    /* The server answers with its PATH_RESPONSE and PATH_CHALLENGE. That datagram is lost, so the
+     * client gets only the repeated challenge and answers on a tuple that is not validated yet. */
+    if (ret == 0) {
+        ret = picoquic_incoming_packet(test_ctx->qserver, buffer, length, (struct sockaddr*)&new_addr,
+            (struct sockaddr*)&test_ctx->server_addr, 0, 0, simulated_time);
+    }
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        ret = migration_probe_padding_next(test_ctx->cnx_server, (struct sockaddr*)&new_addr, 0,
+            &simulated_time, buffer, sizeof(buffer), &length);
+        if (ret == 0 && length == 0) {
+            DBG_PRINTF("%s", "The server sent nothing to the new address");
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        ret = picoquic_incoming_packet(test_ctx->qclient, buffer, length, (struct sockaddr*)&test_ctx->server_addr,
+            (struct sockaddr*)&new_addr, 0, 0, simulated_time);
+    }
+    if (ret == 0) {
+        tuple = migration_probe_padding_tuple(test_ctx->cnx_client, (struct sockaddr*)&new_addr);
+        if (tuple == NULL || !tuple->response_required) {
+            DBG_PRINTF("%s", "The client has no PATH_RESPONSE to send on the new tuple");
+            ret = -1;
+        }
+    }
+    /* The client sends its PATH_RESPONSE from the new address */
+    if (ret == 0) {
+        ret = migration_probe_padding_next(test_ctx->cnx_client, (struct sockaddr*)&new_addr, 1,
+            &simulated_time, buffer, sizeof(buffer), &length);
+    }
+    if (ret == 0) {
+        if (length == 0 || tuple->response_required) {
+            DBG_PRINTF("%s", "The client sent no PATH_RESPONSE from the new address");
+            ret = -1;
+        }
+        else if (length < PICOQUIC_ENFORCED_INITIAL_MTU) {
+            DBG_PRINTF("Response of %d bytes, below %d", (int)length, PICOQUIC_ENFORCED_INITIAL_MTU);
+            ret = -1;
+        }
+    }
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+        test_ctx = NULL;
+    }
+
+    return ret;
+}
+
 /* A tuple gets its local CID from the first packet that reaches it, so promoting it never
  * leaves path[0] without one, even inside the packet that carries the PATH_RESPONSE. */
 int migration_tuple_local_cid_test(void)

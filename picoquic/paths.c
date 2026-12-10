@@ -331,7 +331,7 @@ int picoquic_prepare_path_control_packet(picoquic_cnx_t* cnx, picoquic_path_t* p
          */
         uint64_t budget = picoquic_tuple_data_budget(cnx, tuple);
 
-        if (budget != UINT64_MAX && PICOQUIC_ENFORCED_INITIAL_MTU < budget + length) {
+        if (budget == UINT64_MAX || PICOQUIC_ENFORCED_INITIAL_MTU < budget + length) {
             if (is_challenge_padding_needed && length < PICOQUIC_ENFORCED_INITIAL_MTU) {
                 length = picoquic_pad_to_target_length(bytes, length, (uint32_t)(send_buffer_min_max - checksum_overhead));
             }
