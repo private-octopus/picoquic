@@ -210,7 +210,7 @@ int limited_reno_test(void)
     limited_test_config_t config;
     limited_config_set_default(&config, 1);
     config.ccalgo = picoquic_newreno_algorithm;
-    config.max_completion_time = 4600000;
+    config.max_completion_time = 4700000;
 
     return limited_client_test_one(&config);
 }
@@ -220,7 +220,7 @@ int limited_cubic_test(void)
     limited_test_config_t config;
     limited_config_set_default(&config, 2);
     config.ccalgo = picoquic_cubic_algorithm;
-    config.max_completion_time = 4200000;
+    config.max_completion_time = 4250000;
 
     return limited_client_test_one(&config);
 }

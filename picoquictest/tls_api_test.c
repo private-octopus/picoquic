@@ -4525,6 +4525,60 @@ int keep_alive_idle_test(void)
     return ret;
 }
 
+/* A keep alive PING is ack-eliciting: it restarts the ACK probe clock. The 1 s interval avoids the CID rotation after 5 s idle. */
+int keep_alive_probe_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t end_time = 0;
+    uint64_t progress_time = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    int ret = tls_api_init_ctx(&test_ctx, 0, PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = PICOQUIC_ERROR_MEMORY;
+    }
+
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = tls_api_synch_to_empty_loop(test_ctx, &simulated_time, 2048, 1, 1);
+    }
+
+    if (ret == 0) {
+        picoquic_enable_keep_alive(test_ctx->cnx_client, 1000000);
+        progress_time = test_ctx->cnx_client->latest_progress_time;
+        end_time = simulated_time + 3000000;
+    }
+
+    /* Wait until the client sends the keep alive */
+    while (ret == 0 && simulated_time < end_time && test_ctx->cnx_client->latest_progress_time == progress_time) {
+        int was_active = 0;
+        ret = tls_api_one_sim_round(test_ctx, &simulated_time, end_time, &was_active);
+    }
+
+    if (ret == 0) {
+        if (test_ctx->cnx_client->latest_progress_time == progress_time) {
+            DBG_PRINTF("%s", "No keep alive sent\n");
+            ret = -1;
+        }
+        else if (test_ctx->cnx_client->path[0]->last_ack_eliciting_time != test_ctx->cnx_client->latest_progress_time) {
+            DBG_PRINTF("Last ack-eliciting %llu, keep alive sent at %llu\n",
+                (unsigned long long)test_ctx->cnx_client->path[0]->last_ack_eliciting_time,
+                (unsigned long long)test_ctx->cnx_client->latest_progress_time);
+            ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+
+    return ret;
+}
+
 int keep_alive_test(void)
 {
     int ret = keep_alive_test_impl(1);
@@ -10810,6 +10864,7 @@ int padding_test_one(uint32_t padding_multiple, uint32_t padding_min_size)
             int nb_inactive = 0;
             int is_queued = 0;
             int is_success = 0;
+            int is_checked = 0;
 
             memset(data, picoquic_frame_type_padding, test_sizes[i] - 1);
             data[test_sizes[i] - 1] = picoquic_frame_type_ping;
@@ -10831,11 +10886,14 @@ int padding_test_one(uint32_t padding_multiple, uint32_t padding_min_size)
                 }
                 ret = tls_api_one_sim_round(test_ctx, &simulated_time, 0, &was_active);
 
-                if (ret == 0 && is_queued && test_ctx->c_to_s_link->first_packet != NULL) {
+                /* Only the first client packet carries the queued frame; later ones may be ACKs of the server's probes */
+                if (ret == 0 && is_queued && !is_checked && test_ctx->c_to_s_link->first_packet != NULL) {
                     size_t length = test_ctx->c_to_s_link->first_packet->length;
                     size_t pn_offset = 1 + test_ctx->cnx_client->path[0]->first_tuple->p_remote_cnxid->cnx_id.id_len;
                     size_t pn_length = padding_test_predict_pn_length(&test_ctx->cnx_client->pkt_ctx[picoquic_packet_context_application]);
                     size_t raw_length = pn_offset + pn_length + test_sizes[i];
+
+                    is_checked = 1;
 
                     if (pn_length == 1 && raw_length + checksum_length > length) {
                         /* Too short for this length.
@@ -14090,7 +14148,7 @@ int heavy_loss_test(void)
 
 int heavy_loss_inter_test(void)
 {
-    return heavy_loss_test_one(1, 22000000);
+    return heavy_loss_test_one(1, 23500000);
 }
 
 int heavy_loss_total_test(void)

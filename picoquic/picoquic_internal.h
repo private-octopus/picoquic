@@ -377,6 +377,8 @@ typedef struct st_picoquic_packet_t {
     unsigned int is_queued_for_retransmit : 1;
     unsigned int is_queued_for_spurious_detection : 1;
     unsigned int is_queued_for_data_repeat : 1;
+    unsigned int is_loss_notified : 1; /* Loss counted on the path, undone if spurious */
+    unsigned int is_loss_bytes_counted : 1; /* Length added to total_bytes_lost, removed if spurious */
 
     uint8_t bytes[PICOQUIC_MAX_PACKET_SIZE];
 } picoquic_packet_t;
@@ -869,7 +871,6 @@ typedef struct st_picoquic_packet_context_t {
     uint64_t ecn_ect1_total_remote;
     uint64_t ecn_ce_total_remote;
     /* Flags */
-    unsigned int ack_of_ack_requested : 1; /* TODO: Initialized, unused */
 } picoquic_packet_context_t;
 
 /* Per epoch ack context.
@@ -1101,6 +1102,8 @@ typedef struct st_picoquic_path_t {
     uint64_t demotion_time;
     /* Last time a packet was sent on this path. */
     uint64_t last_sent_time;
+    uint64_t last_ack_eliciting_time; /* Last time an ack-eliciting packet was sent on this path */
+    uint64_t nb_ack_only_since_eliciting; /* ACK only packets sent on this path since then */
     uint64_t status_sequence_to_receive_next;
     uint64_t status_sequence_sent_last;
     /* Last 1-RTT "non path validating" packet received on this path */
@@ -1123,8 +1126,6 @@ typedef struct st_picoquic_path_t {
     unsigned int is_ticket_seeded : 1; /* Whether the current ticket has been updated with RTT and CWIN */
     unsigned int is_bdp_sent : 1;
     unsigned int is_nominal_ack_path : 1;
-    unsigned int is_ack_lost : 1;
-    unsigned int is_ack_expected : 1;
     unsigned int is_datagram_ready : 1;
     unsigned int is_pto_required : 1; /* Should send PTO probe */
     unsigned int is_probing_nat : 1; /* When path transmission is scheduled only for NAT probing */
@@ -1767,6 +1768,7 @@ int picoquic_renew_path_connection_id(picoquic_cnx_t* cnx, picoquic_path_t* path
 void picoquic_queue_for_retransmit(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_packet_t* packet,
     size_t length, uint64_t current_time);
 int picoquic_is_packet_ack_eliciting(picoquic_packet_t* packet);
+int picoquic_is_packet_loss_counted(picoquic_packet_t* packet);
 #define PICOQUIC_ACK_ELICITING_SCAN_MAX 16 /* Max pending packets examined to find the oldest ACK eliciting one */
 picoquic_packet_t* picoquic_first_ack_eliciting_packet(picoquic_packet_context_t* pkt_ctx);
 int picoquic_check_cc_feedback_timer(picoquic_cnx_t* cnx, uint64_t* next_wake_time, uint64_t current_time);
@@ -1996,6 +1998,10 @@ size_t picoquic_sack_list_size(picoquic_sack_list_t* first_sack);
 void picoquic_record_ack_packet_data(picoquic_ack_frame_data_t* ack_data, picoquic_packet_t* acked_packet);
 void picoquic_record_ack_gap(picoquic_ack_frame_data_t* ack_data, uint64_t below, uint64_t above);
 void picoquic_record_lost_in_ack_gaps(picoquic_ack_frame_data_t* ack_data, picoquic_packet_t* lost_packet);
+picoquic_packet_t* picoquic_check_spurious_retransmission(picoquic_cnx_t* cnx,
+    picoquic_packet_context_enum pc, picoquic_packet_context_t* pkt_ctx,
+    uint64_t start_of_range, uint64_t end_of_range, uint64_t current_time,
+    picoquic_packet_t* p, picoquic_ack_frame_data_t* ack_data);
 int picoquic_is_persistent_congestion(picoquic_cnx_t* cnx, picoquic_ack_frame_data_t* ack_data, uint64_t* lost_packet_number);
 void picoquic_process_ack_frame_data(picoquic_cnx_t* cnx, int epoch, int pc, uint64_t current_time,
     uint64_t time_stamp, picoquic_ack_frame_data_t* ack_data);
@@ -2112,6 +2118,8 @@ int picoquic_copy_before_retransmit(picoquic_packet_t * old_p,
     size_t * length,
     int * add_to_data_repeat_queue);
 
+void picoquic_update_ack_probe_state(picoquic_path_t* path_x, int is_ack_eliciting, uint64_t current_time);
+int picoquic_is_ack_probe_needed(picoquic_path_t* path_x, uint64_t current_time);
 int picoquic_retransmit_needed(picoquic_cnx_t* cnx, picoquic_packet_context_enum pc, picoquic_path_t* path_x, uint64_t current_time, uint64_t* next_wake_time, picoquic_packet_t* packet, size_t send_buffer_max, size_t* header_length);
 
 void picoquic_set_ack_needed(picoquic_cnx_t* cnx, uint64_t current_time, picoquic_packet_context_enum pc,

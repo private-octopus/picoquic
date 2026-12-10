@@ -860,6 +860,25 @@ void picoquic_mark_path_app_limited(picoquic_path_t* path_x)
     path_x->delivered_limited_index = limited_index;
 }
 
+/* Track ack-eliciting packets sent on the path, for probing when only ACKs are sent */
+void picoquic_update_ack_probe_state(picoquic_path_t* path_x, int is_ack_eliciting, uint64_t current_time)
+{
+    if (is_ack_eliciting) {
+        path_x->last_ack_eliciting_time = current_time;
+        path_x->nb_ack_only_since_eliciting = 0;
+    }
+    else {
+        path_x->nb_ack_only_since_eliciting++;
+    }
+}
+
+/* Probe the path when only ACKs are sent: every second ACK only packet, at most once per 4 RTT */
+int picoquic_is_ack_probe_needed(picoquic_path_t* path_x, uint64_t current_time)
+{
+    return (path_x->nb_ack_only_since_eliciting > 0 &&
+        path_x->last_ack_eliciting_time + 4 * path_x->smoothed_rtt <= current_time);
+}
+
 void picoquic_finalize_and_protect_packet_tuple(picoquic_cnx_t* cnx, 
     picoquic_packet_t* packet, int ret,
     size_t length, size_t header_length, size_t checksum_overhead,
@@ -950,6 +969,7 @@ void picoquic_finalize_and_protect_packet_tuple(picoquic_cnx_t* cnx,
             }
             picoquic_queue_for_retransmit(cnx, path_x, packet, length, current_time);
             path_x->last_sent_time = current_time;
+            picoquic_update_ack_probe_state(path_x, is_ack_eliciting, current_time);
             path_x->bytes_sent += length;
             if (tuple != NULL) {
                 tuple->bytes_sent += length;
@@ -2734,6 +2754,8 @@ int picoquic_prepare_packet_almost_ready(picoquic_cnx_t* cnx, picoquic_path_t* p
                     packet->send_time = current_time;
                     bytes[length++] = picoquic_frame_type_ping;
                     bytes[length++] = 0;
+                    /* The PING is ack-eliciting, so it restarts the ACK probe clock */
+                    is_pure_ack = 0;
                     cnx->latest_progress_time = current_time;
                 }
                 else if (cnx->latest_progress_time + cnx->keep_alive_interval < *next_wake_time) {
@@ -2807,40 +2829,19 @@ static int picoquic_prepare_packet_ready_finish(picoquic_cnx_t* cnx, picoquic_pa
     if (cnx->cnx_state != picoquic_state_disconnected) {
         if (length > 0){
             path_x->is_pto_required &= is_pure_ack;
-            pkt_ctx->ack_of_ack_requested |= !is_pure_ack;
-            if (!pkt_ctx->ack_of_ack_requested && ack_sent) {
-                /* If we have sent many ACKs, add a PING to get an ack of ack */
-                /* The number 24 is chosen to not break any of the unit tests. If the number is
-                 * too small, the PING mechanism can cause delayed end of the connection, or
-                 * early breakage */
-                const uint64_t ack_repeat_interval = 24;
+            if (is_pure_ack && ack_sent && picoquic_is_ack_probe_needed(path_x, current_time)) {
+                /* Make this ACK eliciting, so the peer's ACK shows whether ACKs on this path get through */
                 bytes_next = bytes + length;
-                if (bytes_next < bytes_max &&
-                    pkt_ctx->highest_acknowledged + ack_repeat_interval < pkt_ctx->send_sequence &&
-                    path_x == cnx->path[0] &&
-                    pkt_ctx->highest_acknowledged_time + path_x->smoothed_rtt < current_time) {
-                    /* Bundle a Ping with ACK, so as to get trigger an Acknowledgement */
+                if (cnx->is_ack_frequency_negotiated) {
+                    bytes_next = picoquic_format_immediate_ack_frame(bytes_next, bytes_max, &more_data);
+                }
+                else if (bytes_next < bytes_max) {
                     *bytes_next++ = picoquic_frame_type_ping;
-                    pkt_ctx->ack_of_ack_requested = 1;
+                }
+                if (bytes_next > bytes + length) {
                     is_pure_ack = 0;
                     length = bytes_next - bytes;
                 }
-            }
-
-            if (is_pure_ack && cnx->is_multipath_enabled &&
-                path_x->is_ack_lost && !path_x->is_ack_expected) {
-                /* In some multipath scenarios, we may need to ping a path if we see
-                 * non-ackable packets being lost. */
-                bytes_next = bytes + length;
-                if (bytes_next < bytes_max) {
-                    is_pure_ack = 0;
-                    *bytes_next = picoquic_frame_type_ping;
-                    length++;
-                }
-            }
-
-            if (!is_pure_ack) {
-                path_x->is_ack_expected = 1;
             }
         }
 
@@ -2864,6 +2865,8 @@ static int picoquic_prepare_packet_ready_finish(picoquic_cnx_t* cnx, picoquic_pa
                 packet->send_time = current_time;
                 bytes[length++] = picoquic_frame_type_ping;
                 bytes[length++] = 0;
+                /* The PING is ack-eliciting, so it restarts the ACK probe clock */
+                is_pure_ack = 0;
                 cnx->latest_progress_time = current_time;
             }
             else if (cnx->latest_progress_time + cnx->keep_alive_interval < *next_wake_time) {

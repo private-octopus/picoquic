@@ -416,11 +416,6 @@ static size_t picoquic_retransmit_needed_packet(picoquic_cnx_t* cnx, picoquic_pa
             /* if the packet did not require an acknowledgement, it can be safely
              * removed from the queue, and processing will move to the next packet.
              */
-
-            /* If ack only packets are lost, bundle a ping next time an ACK is sent on that path */
-            if (old_p->send_path != NULL && cnx->is_multipath_enabled) {
-                old_p->send_path->is_ack_lost = 1;
-            }
             /* The peer does not ACK this packet, so its timeout is not a loss: do not count it or notify the CC */
             picoquic_dequeue_retransmit_packet(cnx, pkt_ctx, old_p, 1, 0);
             length = 0;
@@ -863,11 +858,6 @@ static picoquic_packet_t* picoquic_process_lost_packet(picoquic_cnx_t* cnx, pico
         *length = 0;
     }
 
-    /* If ack only packets are lost, bundle a ping next time an ACK is sent on that path */
-    if (old_p->send_path != NULL && cnx->is_multipath_enabled) {
-        old_p->send_path->is_ack_lost = 1;
-    }
-
     if (ret != 0) {
         DBG_PRINTF("Copy before retransmit returns %d\n", ret);
     }
@@ -916,7 +906,8 @@ static void picoquic_count_and_notify_loss(
         cnx->nb_retransmission_total++;
     }
 
-    if (picoquic_is_packet_after_cc_reset(old_p)) {
+    /* The peer need not ACK a non ack-eliciting packet, so its loss is not a congestion signal */
+    if (picoquic_is_packet_after_cc_reset(old_p) && picoquic_is_packet_loss_counted(old_p)) {
         old_p->send_path->nb_losses_found++;
         if (timer_based_retransmit == 0) {
             if (old_p->send_path->nb_loss_ranges_found == 0 ||
@@ -934,6 +925,7 @@ static void picoquic_count_and_notify_loss(
             /* we do not count losses occruring before ready state, because the 
              * timers are not reliable yet */
             old_p->send_path->total_bytes_lost += old_p->length;
+            old_p->is_loss_bytes_counted = 1;
         }
 
         if (cnx->congestion_alg != NULL && cnx->cnx_state >= picoquic_state_ready && old_p->send_path != NULL) {
@@ -950,6 +942,7 @@ static void picoquic_count_and_notify_loss(
             ack_state.inflight_prior = old_p->inflight_prior;
             ack_state.is_app_limited = old_p->delivered_app_limited;
             ack_state.is_cwnd_limited = (old_p->send_path->last_cwin_blocked_time >= old_p->send_time);
+            old_p->is_loss_notified = 1;
             cnx->congestion_alg->alg_notify(cnx, old_p->send_path,
                 (timer_based_retransmit == 0) ? picoquic_congestion_notification_repeat : picoquic_congestion_notification_timeout,
                 &ack_state, current_time);
@@ -992,6 +985,30 @@ int picoquic_is_packet_ack_eliciting(picoquic_packet_t * packet)
     return is_ack_eliciting;
 }
 
+/* Ack-eliciting as in RFC 9002, for loss accounting: path challenges and responses are not repeated, but the peer ACKs them. */
+int picoquic_is_packet_loss_counted(picoquic_packet_t* packet)
+{
+    int is_counted = picoquic_is_packet_ack_eliciting(packet);
+
+    /* Second parse only for packets that are not ack-eliciting: short and rarely lost, not worth a cached bit */
+    if (!is_counted && !packet->is_ack_trap) {
+        size_t frame_length = 0;
+        size_t byte_index = packet->offset;
+
+        while (byte_index < packet->length && !is_counted) {
+            int frame_is_pure_ack = 0;
+            uint8_t frame_type = packet->bytes[byte_index];
+            if (picoquic_skip_frame(&packet->bytes[byte_index],
+                packet->length - byte_index, &frame_length, &frame_is_pure_ack) != 0) {
+                break;
+            }
+            is_counted = (frame_type == picoquic_frame_type_path_challenge || frame_type == picoquic_frame_type_path_response);
+            byte_index += frame_length;
+        }
+    }
+    return is_counted;
+}
+
 /* Oldest ACK eliciting pending packet among the first PICOQUIC_ACK_ELICITING_SCAN_MAX, or NULL; the peer may delay ACKs of other packets. */
 picoquic_packet_t* picoquic_first_ack_eliciting_packet(picoquic_packet_context_t* pkt_ctx)
 {
@@ -1016,7 +1033,7 @@ static void picoquic_retransmit_path_packet_queue(picoquic_cnx_t* cnx,
     while (old_p != NULL) {
         picoquic_packet_t* next_packet = old_p->packet_next;
         int packet_is_pure_ack = 1;
-        int do_not_detect_spurious = 0;
+        int do_not_detect_spurious = 1; /* As for single path losses: ACK only packets are not kept */
         int add_to_data_repeat_queue = 0;
         size_t length = 0;
 
@@ -1027,11 +1044,6 @@ static void picoquic_retransmit_path_packet_queue(picoquic_cnx_t* cnx,
             NULL, 0, &packet_is_pure_ack, &do_not_detect_spurious, 1, &length,
             &add_to_data_repeat_queue)) != 0) {
             DBG_PRINTF("Copy before retransmit returns %d\n", ret);
-        }
-
-        /* If ack only packets are lost, bundle a ping next time an ACK is sent on that path */
-        if (old_p->send_path != NULL && cnx->is_multipath_enabled) {
-            old_p->send_path->is_ack_lost = 1;
         }
 
         /* Update the number of bytes in transit and remove old packet from queue */

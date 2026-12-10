@@ -2771,14 +2771,12 @@ picoquic_packet_t* picoquic_check_spurious_retransmission(picoquic_cnx_t* cnx,
                     old_path->max_reorder_gap = reorder_gap;
                 }
 
-                if (old_path->total_bytes_lost > p->length) {
-                    old_path->total_bytes_lost -= p->length;
-                }
-                else {
-                    old_path->total_bytes_lost = 0;
+                if (p->is_loss_bytes_counted) {
+                    old_path->total_bytes_lost = (old_path->total_bytes_lost > p->length) ?
+                        old_path->total_bytes_lost - p->length : 0;
                 }
 
-                if (cnx->congestion_alg != NULL) {
+                if (cnx->congestion_alg != NULL && p->is_loss_notified) {
                     picoquic_per_ack_state_t ack_state = { 0 };
                     ack_state.pc = pc;
                     ack_state.lost_packet_number = p->sequence_number;
@@ -3304,7 +3302,6 @@ static picoquic_packet_t* picoquic_find_acked_packet(picoquic_packet_context_t* 
 
         pkt_ctx->highest_acknowledged = largest;
         pkt_ctx->highest_acknowledged_time = current_time;
-        pkt_ctx->ack_of_ack_requested = 0;
         *is_new_ack = 1;
 
         while (packet != NULL && packet->packet_next != NULL && packet->sequence_number < largest) {
@@ -3952,11 +3949,6 @@ static int picoquic_process_ack_range(
                     break;
                 }
 
-                if (old_path != NULL) {
-                    /* Reset the flags tracking loss of ack only packets and corresponding ping */
-                    old_path->is_ack_lost = 0;
-                    old_path->is_ack_expected = 0;
-                }
                 if (picoquic_is_packet_after_cc_reset(p)) {
                     old_path->delivered += p->length;
                     /* Track timer for the packet */

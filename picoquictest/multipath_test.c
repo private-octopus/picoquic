@@ -1565,6 +1565,8 @@ typedef enum {
     multipath_test_cid_after_challenge,
     multipath_test_challenge_flood,
     multipath_test_abandon_unused,
+    multipath_test_ack_break,
+    multipath_test_ack_break_c2s,
 } multipath_test_enum_t;
 
 #ifdef _WINDOWS
@@ -2274,6 +2276,11 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
             multipath_test_perf_links(test_ctx, 0);
             picoquic_set_default_congestion_algorithm(test_ctx->qserver, picoquic_bbr_algorithm);
         }
+        else if (test_id == multipath_test_ack_break || test_id == multipath_test_ack_break_c2s) {
+            /* Path 0 is slow, so the short path 1 becomes the nominal ACK path */
+            test_ctx->c_to_s_link->microsec_latency = 100000;
+            test_ctx->s_to_c_link->microsec_latency = 100000;
+        }
         test_ctx->c_to_s_link->queue_delay_max = 2 * test_ctx->c_to_s_link->microsec_latency;
         test_ctx->s_to_c_link->queue_delay_max = 2 * test_ctx->s_to_c_link->microsec_latency;
 
@@ -2500,8 +2507,15 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         }
     }
      if (ret == 0){
-        if (test_id == multipath_test_stream_af) {
-            ret = picoquic_set_stream_path_affinity(test_ctx->cnx_server, 4, 0);
+        if (test_id == multipath_test_stream_af || test_id == multipath_test_ack_break ||
+            test_id == multipath_test_ack_break_c2s) {
+            /* On a slow path 0, wait until the request for stream 4 reaches the server */
+            for (int i = 0; ret == 0 && i < 100 && picoquic_find_stream(test_ctx->cnx_server, 4) == NULL; i++) {
+                ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 10000);
+            }
+            if (ret == 0) {
+                ret = picoquic_set_stream_path_affinity(test_ctx->cnx_server, 4, 0);
+            }
             if (ret != 0) {
                 DBG_PRINTF("Cannot set stream affinity, ret = %d", ret);
             }
@@ -2529,7 +2543,8 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         test_id == multipath_test_back0 || test_id == multipath_test_back1 || test_id == multipath_test_standup ||
         test_id == multipath_test_abandon || test_id == multipath_test_tunnel || test_id == multipath_test_break_both ||
         test_id == multipath_test_drop_first_c2s || test_id == multipath_test_drop_first_s2c ||
-        test_id == multipath_test_nat_abandon)) {
+        test_id == multipath_test_nat_abandon || test_id == multipath_test_ack_break ||
+        test_id == multipath_test_ack_break_c2s)) {
         /* If testing a final link drop before completion, perform a 
          * partial sending loop and then kill the initial link.
          * For the tunnel scenario, do the same but kill both links.
@@ -2543,6 +2558,11 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
             {
                 DBG_PRINTF("Wait for %" PRIu64 "us returns %d\n", timeout, ret);
             }
+        }
+        if (ret == 0 && (test_id == multipath_test_ack_break || test_id == multipath_test_ack_break_c2s) &&
+            (test_ctx->cnx_client->nb_paths != 2 || !test_ctx->cnx_client->path[1]->is_nominal_ack_path)) {
+            DBG_PRINTF("%s", "Client ACKs are not on path 1 when it breaks.\n");
+            ret = -1;
         }
         if (ret == 0) {
             if (test_id == multipath_test_renew) {
@@ -2596,6 +2616,10 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
             else if (test_id == multipath_test_drop_first_c2s) {
                 /* Only the client to server direction of path 0 fails */
                 multipath_test_kill_client_links(test_ctx, 0);
+            }
+            else if (test_id == multipath_test_ack_break_c2s) {
+                /* Only the ACK direction of the nominal ACK path fails */
+                multipath_test_kill_client_links(test_ctx, 1);
             }
             else if (test_id == multipath_test_drop_first_s2c) {
                 /* Only the server to client direction of path 0 fails */
@@ -2794,6 +2818,13 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
             DBG_PRINTF("After break and back, %d paths on client connection.\n", test_ctx->cnx_client->nb_paths);
             ret = -1;
         }
+    }
+
+    if (ret == 0 && (test_id == multipath_test_ack_break || test_id == multipath_test_ack_break_c2s) &&
+        test_ctx->cnx_server->nb_retransmission_total > 20) {
+        /* If the client does not notice that its ACKs are lost, the server repeats data that was received */
+        DBG_PRINTF("After ACK path break, %" PRIu64 " retransmissions on server.\n", test_ctx->cnx_server->nb_retransmission_total);
+        ret = -1;
     }
 
     if (ret == 0 && test_id == multipath_test_stream_af) {
@@ -3656,6 +3687,22 @@ int multipath_stream_af_test(void)
     uint64_t max_completion_microsec = 1500000;
 
     return multipath_test_one(max_completion_microsec, multipath_test_stream_af);
+}
+
+/* Stream 4 is pinned to the slow path 0, ACKs go on the fast path 1, then path 1 fails. */
+int multipath_ack_break_test(void)
+{
+    uint64_t max_completion_microsec = 2650000;
+
+    return multipath_test_one(max_completion_microsec, multipath_test_ack_break);
+}
+
+/* Same, but only the client to server direction of path 1 fails: only the ACKs are lost. */
+int multipath_ack_break_c2s_test(void)
+{
+    uint64_t max_completion_microsec = 2600000;
+
+    return multipath_test_one(max_completion_microsec, multipath_test_ack_break_c2s);
 }
 
 int multipath_datagram_test(void)
