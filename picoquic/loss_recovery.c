@@ -909,7 +909,6 @@ static void picoquic_count_and_notify_loss(
     /* The peer need not ACK a non ack-eliciting packet, so its loss is not a congestion signal */
     if (picoquic_is_packet_after_cc_reset(old_p) && picoquic_is_packet_loss_counted(old_p)) {
         old_p->send_path->nb_losses_found++;
-        old_p->is_loss_notified = 1;
         if (timer_based_retransmit == 0) {
             if (old_p->send_path->nb_loss_ranges_found == 0 ||
                 old_p->sequence_number != old_p->send_path->latest_repeat_loss_packet_number + 1) {
@@ -943,6 +942,7 @@ static void picoquic_count_and_notify_loss(
             ack_state.inflight_prior = old_p->inflight_prior;
             ack_state.is_app_limited = old_p->delivered_app_limited;
             ack_state.is_cwnd_limited = (old_p->send_path->last_cwin_blocked_time >= old_p->send_time);
+            old_p->is_loss_notified = 1;
             cnx->congestion_alg->alg_notify(cnx, old_p->send_path,
                 (timer_based_retransmit == 0) ? picoquic_congestion_notification_repeat : picoquic_congestion_notification_timeout,
                 &ack_state, current_time);
