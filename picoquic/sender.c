@@ -2754,6 +2754,8 @@ int picoquic_prepare_packet_almost_ready(picoquic_cnx_t* cnx, picoquic_path_t* p
                     packet->send_time = current_time;
                     bytes[length++] = picoquic_frame_type_ping;
                     bytes[length++] = 0;
+                    /* The PING is ack-eliciting, so it restarts the ACK probe clock */
+                    is_pure_ack = 0;
                     cnx->latest_progress_time = current_time;
                 }
                 else if (cnx->latest_progress_time + cnx->keep_alive_interval < *next_wake_time) {
@@ -2863,6 +2865,8 @@ static int picoquic_prepare_packet_ready_finish(picoquic_cnx_t* cnx, picoquic_pa
                 packet->send_time = current_time;
                 bytes[length++] = picoquic_frame_type_ping;
                 bytes[length++] = 0;
+                /* The PING is ack-eliciting, so it restarts the ACK probe clock */
+                is_pure_ack = 0;
                 cnx->latest_progress_time = current_time;
             }
             else if (cnx->latest_progress_time + cnx->keep_alive_interval < *next_wake_time) {

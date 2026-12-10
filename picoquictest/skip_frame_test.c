@@ -357,6 +357,14 @@ static uint8_t test_frame_reset_stream_at[] = {
     13
 };
 
+static uint8_t test_frame_type_bad_reset_stream_at_reliable[] = {
+    picoquic_frame_type_reset_stream_at,
+    17,
+    1,
+    8,
+    9
+};
+
 #define TEST_SKIP_ITEM_OLD(n, x, a, l, e, err, skip_err)    \
     {                                                       \
         n, x, sizeof(x), a, l, e, err, skip_err, 0, 0, parse_option_none \
@@ -738,7 +746,8 @@ test_skip_frames_t test_frame_error_list[] = {
     TEST_SKIP_ITEM_OLD_MPATH("bad_bdp_length", test_frame_type_bdp_bad_length, 1, 0, 3, ERR_F, 1, 1),
     TEST_SKIP_ITEM_OLD("bad_frame_id", test_frame_type_bad_frame_id, 1, 0, 3, ERR_P, 1),
     TEST_SKIP_ITEM_OLD("time_stamp_overflow", test_frame_type_time_stamp_overflow, 1, 0, 3, ERR_F, 0),
-    TEST_SKIP_ITEM_OLD_MPATH("path_new_cid_zero_length", test_frame_type_path_new_cid_zero_length, 0, 0, 3, ERR_F, 0, 1)
+    TEST_SKIP_ITEM_OLD_MPATH("path_new_cid_zero_length", test_frame_type_path_new_cid_zero_length, 0, 0, 3, ERR_F, 0, 1),
+    TEST_SKIP_ITEM_OLD("bad_reset_stream_at_reliable", test_frame_type_bad_reset_stream_at_reliable, 0, 0, 3, ERR_F, 0)
 };
 
 size_t nb_test_frame_error_list = sizeof(test_frame_error_list) / sizeof(test_skip_frames_t);

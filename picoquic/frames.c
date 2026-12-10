@@ -505,6 +505,13 @@ const uint8_t* picoquic_decode_reset_stream_at_frame(picoquic_cnx_t* cnx, const 
             picoquic_frame_type_reset_stream);
         bytes = NULL;
     }
+    else if (reliable_size > final_offset) {
+        /* A reliable size larger than the final size is a frame encoding error
+         * (draft-ietf-quic-reliable-stream-reset, section 4) */
+        picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_FRAME_FORMAT_ERROR,
+            picoquic_frame_type_reset_stream_at);
+        bytes = NULL;
+    }
     else {
         bytes = picoquic_apply_reset_stream_frame(cnx, bytes, error_code_64, stream_id, final_offset, reliable_size);
     }
@@ -2764,14 +2771,12 @@ picoquic_packet_t* picoquic_check_spurious_retransmission(picoquic_cnx_t* cnx,
                     old_path->max_reorder_gap = reorder_gap;
                 }
 
-                if (old_path->total_bytes_lost > p->length) {
-                    old_path->total_bytes_lost -= p->length;
-                }
-                else {
-                    old_path->total_bytes_lost = 0;
+                if (p->is_loss_bytes_counted) {
+                    old_path->total_bytes_lost = (old_path->total_bytes_lost > p->length) ?
+                        old_path->total_bytes_lost - p->length : 0;
                 }
 
-                if (cnx->congestion_alg != NULL) {
+                if (cnx->congestion_alg != NULL && p->is_loss_notified) {
                     picoquic_per_ack_state_t ack_state = { 0 };
                     ack_state.pc = pc;
                     ack_state.lost_packet_number = p->sequence_number;

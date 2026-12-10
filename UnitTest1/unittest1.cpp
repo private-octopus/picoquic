@@ -854,13 +854,6 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
-        TEST_METHOD(ack_ecn_reset)
-        {
-            int ret = ack_ecn_reset_test();
-
-            Assert::AreEqual(ret, 0);
-        }
-
         TEST_METHOD(ack_only_loss)
         {
             int ret = ack_only_loss_test();
@@ -871,6 +864,13 @@ namespace UnitTest1
         TEST_METHOD(ack_probe)
         {
             int ret = ack_probe_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(ack_ecn_reset)
+        {
+            int ret = ack_ecn_reset_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -1597,6 +1597,13 @@ namespace UnitTest1
         TEST_METHOD(keep_alive_idle)
         {
             int ret = keep_alive_idle_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(keep_alive_probe)
+        {
+            int ret = keep_alive_probe_test();
 
             Assert::AreEqual(ret, 0);
         }

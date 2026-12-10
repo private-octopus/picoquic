@@ -377,6 +377,8 @@ typedef struct st_picoquic_packet_t {
     unsigned int is_queued_for_retransmit : 1;
     unsigned int is_queued_for_spurious_detection : 1;
     unsigned int is_queued_for_data_repeat : 1;
+    unsigned int is_loss_notified : 1; /* Loss counted on the path, undone if spurious */
+    unsigned int is_loss_bytes_counted : 1; /* Length added to total_bytes_lost, removed if spurious */
 
     uint8_t bytes[PICOQUIC_MAX_PACKET_SIZE];
 } picoquic_packet_t;
@@ -1766,6 +1768,7 @@ int picoquic_renew_path_connection_id(picoquic_cnx_t* cnx, picoquic_path_t* path
 void picoquic_queue_for_retransmit(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_packet_t* packet,
     size_t length, uint64_t current_time);
 int picoquic_is_packet_ack_eliciting(picoquic_packet_t* packet);
+int picoquic_is_packet_loss_counted(picoquic_packet_t* packet);
 #define PICOQUIC_ACK_ELICITING_SCAN_MAX 16 /* Max pending packets examined to find the oldest ACK eliciting one */
 picoquic_packet_t* picoquic_first_ack_eliciting_packet(picoquic_packet_context_t* pkt_ctx);
 int picoquic_check_cc_feedback_timer(picoquic_cnx_t* cnx, uint64_t* next_wake_time, uint64_t current_time);
@@ -1995,6 +1998,10 @@ size_t picoquic_sack_list_size(picoquic_sack_list_t* first_sack);
 void picoquic_record_ack_packet_data(picoquic_ack_frame_data_t* ack_data, picoquic_packet_t* acked_packet);
 void picoquic_record_ack_gap(picoquic_ack_frame_data_t* ack_data, uint64_t below, uint64_t above);
 void picoquic_record_lost_in_ack_gaps(picoquic_ack_frame_data_t* ack_data, picoquic_packet_t* lost_packet);
+picoquic_packet_t* picoquic_check_spurious_retransmission(picoquic_cnx_t* cnx,
+    picoquic_packet_context_enum pc, picoquic_packet_context_t* pkt_ctx,
+    uint64_t start_of_range, uint64_t end_of_range, uint64_t current_time,
+    picoquic_packet_t* p, picoquic_ack_frame_data_t* ack_data);
 int picoquic_is_persistent_congestion(picoquic_cnx_t* cnx, picoquic_ack_frame_data_t* ack_data, uint64_t* lost_packet_number);
 void picoquic_process_ack_frame_data(picoquic_cnx_t* cnx, int epoch, int pc, uint64_t current_time,
     uint64_t time_stamp, picoquic_ack_frame_data_t* ack_data);
