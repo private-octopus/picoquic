@@ -505,6 +505,13 @@ const uint8_t* picoquic_decode_reset_stream_at_frame(picoquic_cnx_t* cnx, const 
             picoquic_frame_type_reset_stream);
         bytes = NULL;
     }
+    else if (reliable_size > final_offset) {
+        /* A reliable size larger than the final size is a frame encoding error
+         * (draft-ietf-quic-reliable-stream-reset, section 4) */
+        picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_FRAME_FORMAT_ERROR,
+            picoquic_frame_type_reset_stream_at);
+        bytes = NULL;
+    }
     else {
         bytes = picoquic_apply_reset_stream_frame(cnx, bytes, error_code_64, stream_id, final_offset, reliable_size);
     }
