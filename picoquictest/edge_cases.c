@@ -3512,6 +3512,12 @@ int reset_fin_direct_receive_test(void)
         if (ret != 0) {
             DBG_PRINTF("Stream %" PRIu64 ", reset %d: connection closed, error 0x%" PRIx64, stream_id, has_reset, cnx->local_error);
         }
+        /* RESET_STREAM deletes a unidirectional stream at once, so its callback gets nothing */
+        else if ((!has_reset || IS_BIDIR_STREAM_ID(stream_id)) &&
+            (!ctx.fin_received || memchr(ctx.received, 0, sizeof(ctx.received)) != NULL)) {
+            DBG_PRINTF("Stream %" PRIu64 ", reset %d: data or FIN missing in the callback", stream_id, has_reset);
+            ret = -1;
+        }
     }
 
     if (test_ctx != NULL) {
