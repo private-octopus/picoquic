@@ -1378,11 +1378,11 @@ void c4_notify(
     if (c4_state != NULL) {
         switch (notification) {
         case picoquic_congestion_notification_acknowledgement:
-            c4_handle_ack(path_x, c4_state, ack_state, current_time);
             if (c4_update_ecn_alpha(path_x, c4_state)) {
                 /* A clean ACK may complete a sample that holds earlier CE marks */
                 c4_check_ecn_congestion(path_x, c4_state);
             }
+            c4_handle_ack(path_x, c4_state, ack_state, current_time);
             c4_apply_rate_and_cwin(path_x, c4_state);
             break;
         case picoquic_congestion_notification_ecn_ec:

@@ -4177,6 +4177,11 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+        TEST_METHOD(c4_ecn_recovery_ack) {
+            int ret = c4_ecn_recovery_ack_test();
+
+            Assert::AreEqual(ret, 0);
+        }
         TEST_METHOD(c4_recovery_loss) {
             int ret = c4_recovery_loss_test();
 
