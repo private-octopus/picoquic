@@ -3732,6 +3732,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(prague_restore_loss)
+        {
+            int ret = prague_restore_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(bbr1_rto_recovery)
         {
             int ret = bbr1_rto_recovery_test();

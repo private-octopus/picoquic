@@ -165,6 +165,7 @@ typedef struct st_picoquic_prague_state_t {
     uint64_t ssthresh;
     uint64_t recovery_stamp;
     uint64_t recovery_sequence;
+    uint64_t restore_sequence; /* losses of packets sent before a spurious reset restore are ignored */
     uint64_t l4s_update_sent;
     uint64_t l4s_epoch_send;
     uint64_t l4s_epoch_ect1;
@@ -276,6 +277,7 @@ static void picoquic_prague_reset_spurious(picoquic_cnx_t* cnx, picoquic_prague_
         pr_state->ssthresh = pre_reset_ssthresh;
         pr_state->alpha = pre_reset_alpha;
         picoquic_prague_initialize_era(cnx, path_x, pr_state, current_time);
+        pr_state->restore_sequence = pr_state->recovery_sequence;
     }
     path_x->is_ssthresh_initialized = (pr_state->ssthresh != UINT64_MAX);
 }
@@ -483,8 +485,10 @@ void picoquic_prague_notify(
             break;
         case picoquic_congestion_notification_repeat:
             /* enter recovery on loss. We should do nothing on timeout */
-            if (picoquic_cc_hystart_loss_test(&pr_state->rtt_filter, notification, ack_state->lost_packet_number,
-                PICOQUIC_SMOOTHED_LOSS_THRESHOLD) && current_time - pr_state->recovery_stamp > path_x->smoothed_rtt) {
+            if (ack_state->lost_packet_number >= pr_state->restore_sequence &&
+                picoquic_cc_hystart_loss_test(&pr_state->rtt_filter, notification, ack_state->lost_packet_number,
+                PICOQUIC_SMOOTHED_LOSS_THRESHOLD) &&
+                current_time - pr_state->recovery_stamp > path_x->smoothed_rtt) {
                 picoquic_prague_enter_recovery(cnx, path_x, pr_state, current_time);
             }
             break;
