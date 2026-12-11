@@ -1959,6 +1959,47 @@ int c4_ecn_reordered_ack_test(void)
     return ret;
 }
 
+/* A CE report below the sample minimum must not cause a second back-off. */
+int c4_ecn_incomplete_sample_test(void)
+{
+    int ret = 0;
+    uint64_t expected_rate = 0;
+
+    for (int split = 0; split < 2 && ret == 0; split++) {
+        picoquic_quic_t* quic = NULL;
+        picoquic_cnx_t* cnx = NULL;
+        uint64_t time = 0;
+
+        ret = c4_review_test_start(&quic, &cnx, &time);
+        if (ret == 0) {
+            picoquic_path_t* path_x = cnx->path[0];
+            c4_review_seed_rate(cnx, ++time);
+            c4_review_test_send(cnx, 18, 0);
+            path_x->ecn_ce_total_remote = split ? 8 : 9;
+            path_x->ecn_ect1_total_remote = split ? 8 : 9;
+            c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &time);
+            if (split) {
+                path_x->ecn_ce_total_remote++;
+                path_x->ecn_ect1_total_remote++;
+                c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &time);
+            }
+            if (c4_review_test_state(cnx) != 1) {
+                ret = -1;
+            }
+            else if (!split) {
+                expected_rate = path_x->pacing.rate;
+            }
+            else if (path_x->pacing.rate != expected_rate) {
+                DBG_PRINTF("ECN pacing: one report %" PRIu64 ", split reports %" PRIu64,
+                    expected_rate, path_x->pacing.rate);
+                ret = -1;
+            }
+        }
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
 /* The same ECN feedback must cause the same reaction, whether reported in one ACK or split, the clean ACK completing the sample */
 int c4_ecn_split_ack_test(void)
 {

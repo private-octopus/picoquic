@@ -1337,9 +1337,9 @@ static void c4_reset_spurious(c4_state_t* c4_state, picoquic_path_t* path_x)
 }
 
 /* React to the ECN alpha, whether the sample was completed by a CE report or by a later ACK */
-static void c4_check_ecn_congestion(picoquic_path_t* path_x, c4_state_t* c4_state)
+static void c4_update_and_check_ecn(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
-    if (c4_state->ecn_alpha > C4_ECN_THRESHOLD_1024) {
+    if (c4_update_ecn_alpha(path_x, c4_state) && c4_state->ecn_alpha > C4_ECN_THRESHOLD_1024) {
         if (c4_state->alg_state == c4_initial) {
             if (c4_state->recent_delay_excess > 0
                 && c4_state->nb_eras_no_increase > 1
@@ -1378,17 +1378,14 @@ void c4_notify(
     if (c4_state != NULL) {
         switch (notification) {
         case picoquic_congestion_notification_acknowledgement:
-            if (c4_update_ecn_alpha(path_x, c4_state)) {
-                /* A clean ACK may complete a sample that holds earlier CE marks */
-                c4_check_ecn_congestion(path_x, c4_state);
-            }
+            /* A clean ACK may complete a sample that holds earlier CE marks */
+            c4_update_and_check_ecn(path_x, c4_state);
             c4_handle_ack(path_x, c4_state, ack_state, current_time);
             c4_apply_rate_and_cwin(path_x, c4_state);
             break;
         case picoquic_congestion_notification_ecn_ec:
             /* TODO: ECN is special? Implement the prague logic */
-            (void)c4_update_ecn_alpha(path_x, c4_state);
-            c4_check_ecn_congestion(path_x, c4_state);
+            c4_update_and_check_ecn(path_x, c4_state);
             break;
         case picoquic_congestion_notification_repeat:
             if (c4_state->alg_state == c4_recovery && ack_state->lost_packet_number < c4_state->era_sequence) {
