@@ -312,14 +312,12 @@ static int c4_update_ecn_alpha(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
     int has_ce_sample = 0;
     uint64_t frac = 0;
-    picoquic_packet_context_t* pkt_ctx = (path_x->cnx->is_multipath_enabled)?
-        &path_x->pkt_ctx : &path_x->cnx->pkt_ctx[picoquic_packet_context_application];
-    int64_t delta_ect1 = pkt_ctx->ecn_ect1_total_remote - c4_state->ecn_ect1;
-    int64_t delta_ce = pkt_ctx->ecn_ce_total_remote - c4_state->ecn_ce;
+    int64_t delta_ect1 = path_x->ecn_ect1_total_remote - c4_state->ecn_ect1;
+    int64_t delta_ce = path_x->ecn_ce_total_remote - c4_state->ecn_ce;
 
     if (delta_ce + delta_ect1 >= C4_ECN_MIN_SAMPLE) {
-        c4_state->ecn_ect1 = pkt_ctx->ecn_ect1_total_remote;
-        c4_state->ecn_ce = pkt_ctx->ecn_ce_total_remote;
+        c4_state->ecn_ect1 = path_x->ecn_ect1_total_remote;
+        c4_state->ecn_ce = path_x->ecn_ce_total_remote;
         frac = (delta_ce * 1024) / (delta_ce + delta_ect1);
         has_ce_sample = (delta_ce > 0);
 
@@ -534,6 +532,8 @@ void c4_reset(c4_state_t* c4_state, picoquic_path_t* path_x, char const* option_
     uint64_t pre_reset_recent_maximum_rate = c4_state->recent_maximum_rate;
 
     memset(c4_state, 0, sizeof(c4_state_t));
+    c4_state->ecn_ect1 = path_x->ecn_ect1_total_remote;
+    c4_state->ecn_ce = path_x->ecn_ce_total_remote;
     c4_state->pre_reset_alg_state = pre_reset_alg_state;
     c4_state->pre_reset_nominal_rate = pre_reset_nominal_rate;
     c4_state->pre_reset_nominal_max_rtt = pre_reset_nominal_max_rtt;

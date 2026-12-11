@@ -747,6 +747,8 @@ static const picoquic_test_def_t test_table[] = {
     { "c4_ecn_small_ack", c4_ecn_small_ack_test },
     { "c4_ecn_split_ack", c4_ecn_split_ack_test },
     { "c4_ecn_recovery_ack", c4_ecn_recovery_ack_test },
+    { "c4_ecn_reset_baseline", c4_ecn_reset_baseline_test },
+    { "c4_ecn_reordered_ack", c4_ecn_reordered_ack_test },
     { "c4_recovery_loss", c4_recovery_loss_test },
     { "c4_probe_loss_window", c4_probe_loss_window_test },
     { "prague_notify", prague_notify_test },
