@@ -987,6 +987,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(pacing_rate_change)
+        {
+            int ret = pacing_rate_change_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(pacing_repeat)
         {
             int ret = pacing_repeat_test();

@@ -735,6 +735,7 @@ int cc_common_slow_start_increase_test(void);
 int initial_race_test(void);
 int pacing_test(void);
 int pacing_repeat_test(void);
+int pacing_rate_change_test(void);
 int packet_names_test(void);
 int aegis_cipher_suite_test(void);
 int aegis_hp_vector_test(void);

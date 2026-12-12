@@ -132,6 +132,15 @@ static void picoquic_report_pacing_update(picoquic_pacing_t* pacing, picoquic_pa
     }
 }
 
+/* After a large rate drop, keep the same credit in bytes instead of time, so the next packet does not wait for a new credit */
+static void picoquic_rescale_pacing_bucket(picoquic_pacing_t* pacing, int64_t previous_packet_time)
+{
+    /* Ignore small changes: rescaling at every ACK would slow down the growth. Packet time is 1 ns if there was no pacing. */
+    if (previous_packet_time > 1 && pacing->packet_time_nanosec > 2 * previous_packet_time) {
+        pacing->bucket_nanosec = (int64_t)(((double)pacing->bucket_nanosec * (double)pacing->packet_time_nanosec) / (double)previous_packet_time);
+    }
+}
+
 /* Reset the pacing data after recomputing the pacing rate
 */
 void picoquic_update_pacing_parameters(picoquic_pacing_t * pacing, double pacing_rate, uint64_t quantum, size_t send_mtu, uint64_t smoothed_rtt,
@@ -140,6 +149,7 @@ void picoquic_update_pacing_parameters(picoquic_pacing_t * pacing, double pacing
     double packet_time = (double)send_mtu / pacing_rate;
     double quantum_time = (double)quantum / pacing_rate;
     uint64_t rtt_nanosec = smoothed_rtt * 1000;
+    int64_t previous_packet_time = pacing->packet_time_nanosec;
 
     pacing->rate = (uint64_t)pacing_rate;
 
@@ -175,6 +185,7 @@ void picoquic_update_pacing_parameters(picoquic_pacing_t * pacing, double pacing
         }
     }
 
+    picoquic_rescale_pacing_bucket(pacing, previous_packet_time);
     if (pacing->bucket_nanosec > pacing->bucket_max) {
         pacing->bucket_nanosec = pacing->bucket_max;
     }

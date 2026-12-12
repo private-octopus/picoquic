@@ -344,3 +344,75 @@ int pacing_repeat_test(void)
     }
     return ret;
 }
+
+/* Verify that the pacing credit is kept in bytes after a large rate drop:
+ * - accumulated credit allows sending without delay, up to the new quantum,
+ * - rate oscillations do not create credit when the bucket is empty,
+ * - small rate changes do not affect the credit.
+ */
+int pacing_rate_change_test(void)
+{
+    int ret = 0;
+    picoquic_pacing_t pacing = { 0 };
+    const size_t send_mtu = 1280;
+    const uint64_t quantum = 2 * 1280;
+    const uint64_t rtt = 200000;
+    const double rate_high = 128000;
+    const double rate_low = 12800;
+    uint64_t current_time = 0;
+    uint64_t next_time = UINT64_MAX;
+    int nb_sent = 0;
+
+    /* Fill the bucket at the high rate, then drop the rate */
+    picoquic_pacing_init(&pacing, current_time);
+    picoquic_update_pacing_parameters(&pacing, rate_high, quantum, send_mtu, rtt, NULL);
+    current_time += 1000000;
+    (void)picoquic_is_authorized_by_pacing(&pacing, current_time, &next_time, 0, NULL);
+    picoquic_update_pacing_parameters(&pacing, rate_low, quantum, send_mtu, rtt, NULL);
+
+    while (nb_sent < 10 && picoquic_is_authorized_by_pacing(&pacing, current_time, &next_time, 0, NULL)) {
+        picoquic_update_pacing_data_after_send(&pacing, send_mtu, send_mtu, current_time);
+        nb_sent++;
+    }
+
+    if (nb_sent != 2) {
+        DBG_PRINTF("After rate drop, sent %d packets instead of 2", nb_sent);
+        ret = -1;
+    }
+
+    /* The bucket is empty: rate changes should not authorize any packet */
+    for (int i = 0; ret == 0 && i < 100; i++) {
+        picoquic_update_pacing_parameters(&pacing, ((i & 1) == 0) ? rate_high : rate_low, quantum, send_mtu, rtt, NULL);
+        if (picoquic_is_authorized_by_pacing(&pacing, current_time, &next_time, 0, NULL)) {
+            DBG_PRINTF("Rate change %d creates credit, bucket: %" PRId64, i, pacing.bucket_nanosec);
+            ret = -1;
+        }
+    }
+
+    /* At the low rate, the next packet is sent after 100 ms */
+    if (ret == 0) {
+        next_time = UINT64_MAX;
+        (void)picoquic_is_authorized_by_pacing(&pacing, current_time, &next_time, 0, NULL);
+        if (next_time != current_time + 100001) {
+            DBG_PRINTF("Next packet at %" PRIu64 " instead of %" PRIu64, next_time, current_time + 100001);
+            ret = -1;
+        }
+    }
+
+    /* A small rate drop does not change the credit: after 50 ms, wait for the rest of the 133 ms packet time */
+    if (ret == 0) {
+        const uint64_t expected_wait = 83334;
+        current_time += 50000;
+        next_time = UINT64_MAX;
+        (void)picoquic_is_authorized_by_pacing(&pacing, current_time, &next_time, 0, NULL);
+        picoquic_update_pacing_parameters(&pacing, 0.75 * rate_low, quantum, send_mtu, rtt, NULL);
+        next_time = UINT64_MAX;
+        if (picoquic_is_authorized_by_pacing(&pacing, current_time, &next_time, 0, NULL) ||
+            next_time != current_time + expected_wait) {
+            DBG_PRINTF("After small rate drop, next packet at %" PRIu64 " instead of %" PRIu64, next_time, current_time + expected_wait);
+            ret = -1;
+        }
+    }
+
+    return ret;
+}
