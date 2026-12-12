@@ -875,6 +875,20 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(ack_ecn_path)
+        {
+            int ret = ack_ecn_path_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(ack_ecn_coalesced)
+        {
+            int ret = ack_ecn_coalesced_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(ack_of_ack)
         {
             int ret = ack_of_ack_test();
@@ -3536,6 +3550,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(cc_ns_c4_sparse_loss)
+        {
+            int ret = cc_ns_c4_sparse_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(cc_ns_bad_scenario)
         {
             int ret = cc_ns_bad_scenario_test();
@@ -4183,6 +4204,58 @@ namespace UnitTest1
         }
         TEST_METHOD(c4_seed_backoff) {
             int ret = c4_seed_backoff_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_ecn_small_ack) {
+            int ret = c4_ecn_small_ack_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_app_limited_exit) {
+            int ret = c4_app_limited_exit_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(c4_ecn_partial_sample) {
+            int ret = c4_ecn_partial_sample_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(c4_ecn_split_ack) {
+            int ret = c4_ecn_split_ack_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_ecn_recovery_ack) {
+            int ret = c4_ecn_recovery_ack_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_ecn_reset_baseline) {
+            int ret = c4_ecn_reset_baseline_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_ecn_reordered_ack) {
+            int ret = c4_ecn_reordered_ack_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_ecn_incomplete_sample) {
+            int ret = c4_ecn_incomplete_sample_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_recovery_loss) {
+            int ret = c4_recovery_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_probe_loss_window) {
+            int ret = c4_probe_loss_window_test();
 
             Assert::AreEqual(ret, 0);
         }

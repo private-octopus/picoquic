@@ -20,6 +20,8 @@
 */
 
 #include "picoquic_internal.h"
+#include "picoquic_newreno.h"
+#include "picoquic_prague.h"
 #include "picoquictest_internal.h"
 #include <stdlib.h>
 #include <string.h>
@@ -1925,10 +1927,10 @@ int ack_ecn_reset_test(void)
         saved_alg = cnx->congestion_alg;
         cnx->congestion_alg = &persistent_congestion_test_alg;
         ret = ack_ecn_reset_decode(cnx, 6, 4, ack_old, sizeof(ack_old), 1000000);
-        if (ret == 0 && (pkt_ctx->ecn_ce_total_remote != 2 || path_x->ecn_ce_total_remote != 0 ||
+        if (ret == 0 && (pkt_ctx->ecn_ce_last_reported != 2 || path_x->ecn_ce_total_remote != 0 ||
             path_x->ecn_ect0_total_remote != 0)) {
             DBG_PRINTF("after old ACK, ctx ce %" PRIu64 ", path ect0 %" PRIu64 " ce %" PRIu64,
-                pkt_ctx->ecn_ce_total_remote, path_x->ecn_ect0_total_remote, path_x->ecn_ce_total_remote);
+                pkt_ctx->ecn_ce_last_reported, path_x->ecn_ect0_total_remote, path_x->ecn_ce_total_remote);
             ret = -1;
         }
         if (ret == 0 && picoquic_decode_ack_frame(cnx, ack_new, ack_new + sizeof(ack_new), 1001000,
@@ -1965,6 +1967,198 @@ int ack_ecn_reset_test(void)
         }
         picoquic_test_delete_minimal_cnx(&quic, &cnx);
     }
+
+    return ret;
+}
+
+/* Stub CC algorithm recording the path of the last CE notification. */
+static picoquic_path_t* ack_ecn_path_test_notified;
+
+static void ack_ecn_path_test_notify(picoquic_cnx_t* UNUSED(cnx), picoquic_path_t* path_x,
+    picoquic_congestion_notification_t notification, picoquic_per_ack_state_t* UNUSED(ack_state), uint64_t UNUSED(current_time))
+{
+#ifdef _WINDOWS
+    UNREFERENCED_PARAMETER(cnx);
+    UNREFERENCED_PARAMETER(ack_state);
+    UNREFERENCED_PARAMETER(current_time);
+#endif
+    if (notification == picoquic_congestion_notification_ecn_ec) {
+        ack_ecn_path_test_notified = path_x;
+    }
+}
+
+static picoquic_congestion_algorithm_t ack_ecn_path_test_alg = {
+    "ack_ecn_path_test", 0xfe, 0, NULL, ack_ecn_path_test_notify, NULL, NULL
+};
+
+/* Prague must read the path totals: CE marks on packets sent before a CC reset do not end slow start */
+static int ack_ecn_path_prague_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    /* Packets 1..3 are sent before the reset. The only later CE mark is in the last ACK */
+    const uint8_t acks[3][8] = {
+        { picoquic_frame_type_ack_ecn, 3, 0, 0, 2, 0, 1, 2 },
+        { picoquic_frame_type_ack_ecn, 5, 0, 0, 4, 0, 3, 2 },
+        { picoquic_frame_type_ack_ecn, 6, 0, 0, 5, 0, 3, 3 } };
+    const uint64_t expected_state[3] = { 0, 0, 1 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_set_congestion_algorithm(cnx, picoquic_prague_algorithm);
+        for (int i = 0; ret == 0 && i < 3; i++) {
+            uint64_t state = 0;
+            uint64_t param = 0;
+
+            if (i == 0) {
+                ret = ack_ecn_reset_decode(cnx, 6, 4, acks[i], sizeof(acks[i]), 1000000);
+            }
+            else if (picoquic_decode_ack_frame(cnx, acks[i], acks[i] + sizeof(acks[i]), 1000000 + 1000 * (uint64_t)i,
+                picoquic_epoch_1rtt, 1, 0, NULL) != acks[i] + sizeof(acks[i])) {
+                DBG_PRINTF("cannot decode ACK frame %d", i);
+                ret = -1;
+            }
+            cnx->congestion_alg->alg_observe(cnx->path[0], &state, &param);
+            if (ret == 0 && state != expected_state[i]) {
+                DBG_PRINTF("after ACK %d, prague state %" PRIu64 ", expected %" PRIu64, i, state, expected_state[i]);
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* With multipath, CE marks are notified on the path named in the PATH_ACK, even if it acks no new packet */
+static int ack_ecn_path_multipath_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    struct sockaddr_storage peer = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        cnx->is_multipath_enabled = 1;
+        if (picoquic_create_path(cnx, simulated_time, NULL, (struct sockaddr*)&peer, 0, 1) < 0 || cnx->nb_paths != 2) {
+            ret = -1;
+        }
+        else {
+            picoquic_congestion_algorithm_t const* saved_alg = cnx->congestion_alg;
+            /* Path 1, ACK 1..3, ect0 1, ect1 0, ce 2 */
+            const uint8_t ack_body[] = { 1, 3, 0, 0, 2, 1, 0, 2 };
+            uint8_t frame[32];
+            uint8_t* bytes = picoquic_frames_varint_encode(frame, frame + sizeof(frame), picoquic_frame_type_path_ack_ecn);
+
+            memcpy(bytes, ack_body, sizeof(ack_body));
+            bytes += sizeof(ack_body);
+            cnx->path[1]->pkt_ctx.send_sequence = 4;
+            cnx->path[1]->pkt_ctx.highest_acknowledged = 3;
+            ack_ecn_path_test_notified = NULL;
+            cnx->congestion_alg = &ack_ecn_path_test_alg;
+            if (picoquic_decode_ack_frame(cnx, frame, bytes, 1000000, picoquic_epoch_1rtt, 1, 1, NULL) != bytes) {
+                DBG_PRINTF("%s", "cannot decode the PATH_ACK frame");
+                ret = -1;
+            }
+            else if (ack_ecn_path_test_notified != cnx->path[1]) {
+                DBG_PRINTF("CE marks of path 1 notified on %s",
+                    (ack_ecn_path_test_notified == NULL) ? "no path" : "the wrong path");
+                ret = -1;
+            }
+            cnx->congestion_alg = saved_alg;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+int ack_ecn_path_test(void)
+{
+    int ret = ack_ecn_path_prague_test();
+
+    if (ret == 0) {
+        ret = ack_ecn_path_multipath_test();
+    }
+    return ret;
+}
+
+/* One CE marked datagram with coalesced Initial, Handshake and 1-RTT packets is reported in three number spaces.
+ * Reno must reduce its window once, when the 1-RTT packet is acked */
+int ack_ecn_coalesced_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    const struct {
+        picoquic_packet_type_enum ptype;
+        picoquic_packet_context_enum pc;
+        int epoch;
+    } spaces[3] = {
+        { picoquic_packet_initial, picoquic_packet_context_initial, picoquic_epoch_initial },
+        { picoquic_packet_handshake, picoquic_packet_context_handshake, picoquic_epoch_handshake },
+        { picoquic_packet_1rtt_protected, picoquic_packet_context_application, picoquic_epoch_1rtt } };
+    /* ACK of packet 0, with ce 1 */
+    const uint8_t ack[] = { picoquic_frame_type_ack_ecn, 0, 0, 0, 0, 0, 0, 1 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t cwin_initial;
+
+        picoquic_set_congestion_algorithm(cnx, picoquic_newreno_algorithm);
+        cwin_initial = path_x->cwin;
+
+        for (int i = 0; ret == 0 && i < 3; i++) {
+            picoquic_packet_t* packet = picoquic_create_packet(quic);
+
+            if (packet == NULL) {
+                ret = -1;
+            }
+            else {
+                packet->ptype = spaces[i].ptype;
+                packet->pc = spaces[i].pc;
+                packet->sequence_number = 0;
+                packet->length = 40;
+                memset(packet->bytes, 0, packet->length);
+                packet->send_time = 1000000;
+                packet->send_path = path_x;
+                packet->is_evaluated = 1;
+                packet->is_ack_eliciting = 1;
+                picoquic_queue_for_retransmit(cnx, path_x, packet, packet->length, packet->send_time);
+                cnx->pkt_ctx[spaces[i].pc].send_sequence = 1;
+            }
+        }
+        for (int i = 0; ret == 0 && i < 3; i++) {
+            int is_1rtt = (spaces[i].pc == picoquic_packet_context_application);
+
+            if (picoquic_decode_ack_frame(cnx, ack, ack + sizeof(ack), 1020000 + 1000 * (uint64_t)i,
+                spaces[i].epoch, 1, 0, NULL) != ack + sizeof(ack)) {
+                DBG_PRINTF("cannot decode ACK frame %d", i);
+                ret = -1;
+            }
+            else if (cnx->pkt_ctx[spaces[i].pc].ecn_ce_last_reported != 1 || path_x->ecn_ce_total_remote != (uint64_t)is_1rtt) {
+                DBG_PRINTF("after coalesced ACK %d, path ce %" PRIu64 ", expected %d", i, path_x->ecn_ce_total_remote, is_1rtt);
+                ret = -1;
+            }
+            else if ((path_x->cwin < cwin_initial) != is_1rtt || path_x->cwin < cwin_initial / 2) {
+                DBG_PRINTF("after coalesced ACK %d, cwin %" PRIu64 ", initial %" PRIu64, i, path_x->cwin, cwin_initial);
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
 
     return ret;
 }
