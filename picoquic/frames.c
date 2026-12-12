@@ -4143,6 +4143,10 @@ const uint8_t* picoquic_decode_ack_frame(picoquic_cnx_t* cnx, const uint8_t* byt
                 picoquic_record_retransmitted_in_ack_gaps(pkt_ctx, &ack_data);
             }
             picoquic_dequeue_old_retransmitted_packets(cnx, pkt_ctx);
+            if (ecn_ack_path == NULL && ack_data.is_set) {
+                /* An ACK can fill a gap without advancing the largest acknowledged number. */
+                ecn_ack_path = ack_path = ack_data.acked_path;
+            }
         }
     }
 

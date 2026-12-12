@@ -312,14 +312,12 @@ static int c4_update_ecn_alpha(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
     int has_ce_sample = 0;
     uint64_t frac = 0;
-    picoquic_packet_context_t* pkt_ctx = (path_x->cnx->is_multipath_enabled)?
-        &path_x->pkt_ctx : &path_x->cnx->pkt_ctx[picoquic_packet_context_application];
-    int64_t delta_ect1 = pkt_ctx->ecn_ect1_total_remote - c4_state->ecn_ect1;
-    int64_t delta_ce = pkt_ctx->ecn_ce_total_remote - c4_state->ecn_ce;
+    int64_t delta_ect1 = path_x->ecn_ect1_total_remote - c4_state->ecn_ect1;
+    int64_t delta_ce = path_x->ecn_ce_total_remote - c4_state->ecn_ce;
 
     if (delta_ce + delta_ect1 >= C4_ECN_MIN_SAMPLE) {
-        c4_state->ecn_ect1 = pkt_ctx->ecn_ect1_total_remote;
-        c4_state->ecn_ce = pkt_ctx->ecn_ce_total_remote;
+        c4_state->ecn_ect1 = path_x->ecn_ect1_total_remote;
+        c4_state->ecn_ce = path_x->ecn_ce_total_remote;
         frac = (delta_ce * 1024) / (delta_ce + delta_ect1);
         has_ce_sample = (delta_ce > 0);
 
@@ -534,6 +532,8 @@ void c4_reset(c4_state_t* c4_state, picoquic_path_t* path_x, char const* option_
     uint64_t pre_reset_recent_maximum_rate = c4_state->recent_maximum_rate;
 
     memset(c4_state, 0, sizeof(c4_state_t));
+    c4_state->ecn_ect1 = path_x->ecn_ect1_total_remote;
+    c4_state->ecn_ce = path_x->ecn_ce_total_remote;
     c4_state->pre_reset_alg_state = pre_reset_alg_state;
     c4_state->pre_reset_nominal_rate = pre_reset_nominal_rate;
     c4_state->pre_reset_nominal_max_rtt = pre_reset_nominal_max_rtt;
@@ -1337,9 +1337,9 @@ static void c4_reset_spurious(c4_state_t* c4_state, picoquic_path_t* path_x)
 }
 
 /* React to the ECN alpha, whether the sample was completed by a CE report or by a later ACK */
-static void c4_check_ecn_congestion(picoquic_path_t* path_x, c4_state_t* c4_state)
+static void c4_update_and_check_ecn(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
-    if (c4_state->ecn_alpha > C4_ECN_THRESHOLD_1024) {
+    if (c4_update_ecn_alpha(path_x, c4_state) && c4_state->ecn_alpha > C4_ECN_THRESHOLD_1024) {
         if (c4_state->alg_state == c4_initial) {
             if (c4_state->recent_delay_excess > 0
                 && c4_state->nb_eras_no_increase > 1
@@ -1378,17 +1378,14 @@ void c4_notify(
     if (c4_state != NULL) {
         switch (notification) {
         case picoquic_congestion_notification_acknowledgement:
+            /* A clean ACK may complete a sample that holds earlier CE marks */
+            c4_update_and_check_ecn(path_x, c4_state);
             c4_handle_ack(path_x, c4_state, ack_state, current_time);
-            if (c4_update_ecn_alpha(path_x, c4_state)) {
-                /* A clean ACK may complete a sample that holds earlier CE marks */
-                c4_check_ecn_congestion(path_x, c4_state);
-            }
             c4_apply_rate_and_cwin(path_x, c4_state);
             break;
         case picoquic_congestion_notification_ecn_ec:
             /* TODO: ECN is special? Implement the prague logic */
-            (void)c4_update_ecn_alpha(path_x, c4_state);
-            c4_check_ecn_congestion(path_x, c4_state);
+            c4_update_and_check_ecn(path_x, c4_state);
             break;
         case picoquic_congestion_notification_repeat:
             if (c4_state->alg_state == c4_recovery && ack_state->lost_packet_number < c4_state->era_sequence) {

@@ -4177,6 +4177,26 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+        TEST_METHOD(c4_ecn_recovery_ack) {
+            int ret = c4_ecn_recovery_ack_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_ecn_reset_baseline) {
+            int ret = c4_ecn_reset_baseline_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_ecn_reordered_ack) {
+            int ret = c4_ecn_reordered_ack_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_ecn_incomplete_sample) {
+            int ret = c4_ecn_incomplete_sample_test();
+
+            Assert::AreEqual(ret, 0);
+        }
         TEST_METHOD(c4_recovery_loss) {
             int ret = c4_recovery_loss_test();
 
