@@ -2150,6 +2150,64 @@ int c4_app_limited_exit_test(void)
     return ret;
 }
 
+/* Reentering Initial at 500 kB/s after a capacity drop: ignore the old peak rate, but use the peaks measured later */
+int c4_stale_peak_rate_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_per_ack_state_t ack_state = { 0 };
+
+        /* Measure the rate and the min RTT */
+        path_x->bandwidth_estimate = 500000;
+        path_x->rtt_sample = 20000;
+        path_x->smoothed_rtt = 20000;
+        ack_state.rtt_measurement = 20000;
+        ack_state.nb_bytes_delivered_since_packet_sent = 10000;
+        simulated_time += 1000;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement, &ack_state, simulated_time);
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, &ack_state, simulated_time);
+
+        /* Over a second after leaving Initial, high jitter causes C4 to reenter it */
+        path_x->peak_bandwidth_estimate = 10000000;
+        path_x->rtt_sample = 200000;
+        simulated_time += 1100000;
+        for (int i = 0; i < 10 && c4_review_test_state(cnx) != 0; i++) {
+            c4_review_test_send(cnx, 64, 1);
+            c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+        }
+        if (c4_review_test_state(cnx) != 0) {
+            DBG_PRINTF("c4 state %" PRIu64 ", expected initial (0)", c4_review_test_state(cnx));
+            ret = -1;
+        }
+        else {
+            /* In Initial, C4 paces at twice the nominal rate */
+            c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+            if (path_x->pacing.rate != 1000000) {
+                DBG_PRINTF("Pacing rate %" PRIu64 " with an old peak, expected 1000000", path_x->pacing.rate);
+                ret = -1;
+            }
+            /* C4 paces at the average of that rate and the new peak */
+            path_x->peak_bandwidth_estimate = 3000000;
+            c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+            if (path_x->pacing.rate != 2000000) {
+                DBG_PRINTF("Pacing rate %" PRIu64 " with a new peak, expected 2000000", path_x->pacing.rate);
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 /* Losses of packets sent during recovery, reported after recovery ends, must not cause a second cut */
 int c4_recovery_loss_test(void)
 {
@@ -3222,6 +3280,71 @@ static int cc_persistent_congestion_small_window_test_one(picoquic_congestion_al
     }
 
     picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
+/* Losses collapse a small window: ignore the old peak rate, but use the peaks measured later */
+static int cubic_stale_peak_rate_test_one(picoquic_congestion_algorithm_t* ccalgo)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    uint64_t current_time = 1000000;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+
+        picoquic_set_congestion_algorithm(cnx, ccalgo);
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence = 100;
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_min = 20000;
+        path_x->last_time_acked_data_frame_sent = 1000;
+        path_x->last_cwin_blocked_time = 2000;
+        path_x->cwin = PICOQUIC_CWIN_MINIMUM;
+        path_x->is_ssthresh_initialized = 1;
+        path_x->peak_bandwidth_estimate = 10000000;
+        /* DCubic leaves slow start on the first loss event, and collapses on the next one */
+        for (uint64_t lost = 150; lost < 155 && path_x->is_ssthresh_initialized; lost++) {
+            current_time += 100000;
+            cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_timeout, lost, 1200, current_time);
+        }
+        if (path_x->is_ssthresh_initialized || path_x->cwin != PICOQUIC_CWIN_MINIMUM) {
+            DBG_PRINTF("%s: no collapse, cwin %" PRIu64, ccalgo->congestion_algorithm_id, path_x->cwin);
+            ret = -1;
+        }
+        else {
+            cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, 0, 1200, current_time);
+            if (path_x->cwin >= PICOQUIC_CWIN_INITIAL) {
+                DBG_PRINTF("%s: cwin %" PRIu64 " with an old peak", ccalgo->congestion_algorithm_id, path_x->cwin);
+                ret = -1;
+            }
+            /* Half the new peak times the RTT is 20 kB */
+            path_x->peak_bandwidth_estimate = 2000000;
+            cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, 0, 1200, current_time);
+            if (path_x->cwin < 20000) {
+                DBG_PRINTF("%s: cwin %" PRIu64 " with a new peak", ccalgo->congestion_algorithm_id, path_x->cwin);
+                ret = -1;
+            }
+        }
+    }
+
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
+int cubic_stale_peak_rate_test(void)
+{
+    int ret = 0;
+
+    if (cubic_stale_peak_rate_test_one(picoquic_cubic_algorithm) != 0 ||
+        cubic_stale_peak_rate_test_one(picoquic_dcubic_algorithm) != 0) {
+        ret = -1;
+    }
     return ret;
 }
 

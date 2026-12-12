@@ -499,6 +499,8 @@ static void c4_enter_initial(picoquic_path_t* path_x, c4_state_t* c4_state)
     c4_state->nominal_max_rtt = path_x->smoothed_rtt;
     if (c4_state->nominal_rate > 0) {
         c4_state->initial_cwnd = PICOQUIC_BYTES_FROM_RATE(c4_state->nominal_max_rtt, c4_state->nominal_rate);
+        /* The peak rate may predate a capacity drop: only use peaks measured after reentering Initial */
+        path_x->peak_bandwidth_estimate = 0;
     }
     else {
         c4_state->initial_cwnd = path_x->cwin;

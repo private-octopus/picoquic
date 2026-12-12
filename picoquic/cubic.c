@@ -313,6 +313,8 @@ static void cubic_enter_recovery(picoquic_cnx_t * cnx,
         else {
             cubic_state->ssthresh = UINT64_MAX;
             path_x->is_ssthresh_initialized = 0;
+            /* Only use peaks measured after the collapse: an old one would restore a large window */
+            path_x->peak_bandwidth_estimate = 0;
         }
         cubic_state->previous_start_of_epoch = cubic_state->start_of_epoch;
         cubic_state->start_of_epoch = current_time;
