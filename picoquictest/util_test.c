@@ -511,6 +511,27 @@ static picoquic_thread_return_t thread_test_function(void* vctx )
     picoquic_thread_do_return;
 }
 
+/* Each wait is short, but only fail after 10 seconds, as the test machine may be loaded. */
+static int thread_test_wait_for_count(thread_test_data_t* ctx, uint64_t count)
+{
+    int ret = 0;
+    uint64_t deadline = picoquic_current_time() + 10000000;
+
+    while (ret == 0 && ctx->data < count) {
+        ret = picoquic_wait_for_event(&ctx->event, 10000);
+        if (ret != 0) {
+            if (picoquic_current_time() < deadline) {
+                ret = 0;
+            }
+            else {
+                DBG_PRINTF("Cannot wait for event, ret = %d (0x%x)", ret, ret);
+            }
+        }
+    }
+
+    return ret;
+}
+
 int util_threading_test(void)
 {
     thread_test_data_t ctx;
@@ -538,11 +559,8 @@ int util_threading_test(void)
         }
     }
 
-    while (ret == 0 && ctx.data == 0) {
-        ret = picoquic_wait_for_event(&ctx.event, 10000);
-        if (ret != 0) {
-            DBG_PRINTF("Cannot wait for event, ret = %d (0x%x)", ret, ret);
-        }
+    if (ret == 0) {
+        ret = thread_test_wait_for_count(&ctx, 1);
     }
 
     for (int i = 0; ret == 0 && i < 10; i++)
@@ -561,11 +579,8 @@ int util_threading_test(void)
         }
     }
 
-    while (ret == 0 && ctx.data < 30) {
-        ret = picoquic_wait_for_event(&ctx.event, 10000);
-        if (ret != 0) {
-            DBG_PRINTF("Cannot wait for event, ret = %d (0x%x)", ret, ret);
-        }
+    if (ret == 0) {
+        ret = thread_test_wait_for_count(&ctx, 30);
     }
 
     picoquic_delete_thread(&thread);
