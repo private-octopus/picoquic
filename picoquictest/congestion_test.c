@@ -2043,6 +2043,56 @@ int c4_ecn_split_ack_test(void)
     return ret;
 }
 
+/* CE marks received in recovery, too few to complete a sample, must not cause a cut after recovery or persistent congestion */
+int c4_ecn_partial_sample_test(void)
+{
+    int ret = 0;
+
+    for (int variant = 0; ret == 0 && variant < 2; variant++) {
+        picoquic_quic_t* quic = NULL;
+        picoquic_cnx_t* cnx = NULL;
+        uint64_t simulated_time = 0;
+
+        if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+            ret = -1;
+        }
+        else {
+            picoquic_path_t* path_x = cnx->path[0];
+            uint64_t state_before = 0;
+
+            /* Enter recovery on a CE marking rate of 50% */
+            c4_review_seed_rate(cnx, ++simulated_time);
+            c4_review_test_send(cnx, 16, 0);
+            path_x->ecn_ce_total_remote += 8;
+            path_x->ecn_ect1_total_remote += 8;
+            c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+            if (c4_review_test_state(cnx) != 1) {
+                DBG_PRINTF("Variant %d: no recovery on CE marks", variant);
+                ret = -1;
+            }
+            /* Partial sample: 8 CE marks, then end recovery */
+            c4_review_test_send(cnx, 128, 1);
+            path_x->ecn_ce_total_remote += 8;
+            c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+            c4_review_test_notify(cnx, (variant == 0) ? picoquic_congestion_notification_acknowledgement :
+                picoquic_congestion_notification_persistent_congestion, 0, &simulated_time);
+            state_before = c4_review_test_state(cnx);
+            /* 8 clean packets complete the old sample, but the era does not end */
+            c4_review_test_send(cnx, 16, 0);
+            path_x->ecn_ect1_total_remote += 8;
+            c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+            if (ret == 0 && (state_before == 1 || c4_review_test_state(cnx) != state_before)) {
+                DBG_PRINTF("Variant %d: c4 state %" PRIu64 " -> %" PRIu64 " on a clean ACK", variant,
+                    state_before, c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+
+    return ret;
+}
+
 /* Losses of packets sent during recovery, reported after recovery ends, must not cause a second cut */
 int c4_recovery_loss_test(void)
 {
