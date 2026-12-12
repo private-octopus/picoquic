@@ -4041,6 +4041,7 @@ const uint8_t* picoquic_decode_ack_frame(picoquic_cnx_t* cnx, const uint8_t* byt
                 else {
                     pkt_ctx = &cnx->path[path_index]->pkt_ctx;
                     ack_data.acked_path = cnx->path[path_index];
+                    ack_path = ack_data.acked_path;
                 }
             }
         }
@@ -4161,17 +4162,17 @@ const uint8_t* picoquic_decode_ack_frame(picoquic_cnx_t* cnx, const uint8_t* byt
         uint64_t delta_ect1 = 0;
         uint64_t delta_ce = 0;
 
-        if (ecnx3[0] > pkt_ctx->ecn_ect0_total_remote) {
-            delta_ect0 = ecnx3[0] - pkt_ctx->ecn_ect0_total_remote;
-            pkt_ctx->ecn_ect0_total_remote = ecnx3[0];
+        if (ecnx3[0] > pkt_ctx->ecn_ect0_last_reported) {
+            delta_ect0 = ecnx3[0] - pkt_ctx->ecn_ect0_last_reported;
+            pkt_ctx->ecn_ect0_last_reported = ecnx3[0];
         }
-        if (ecnx3[1] > pkt_ctx->ecn_ect1_total_remote) {
-            delta_ect1 = ecnx3[1] - pkt_ctx->ecn_ect1_total_remote;
-            pkt_ctx->ecn_ect1_total_remote = ecnx3[1];
+        if (ecnx3[1] > pkt_ctx->ecn_ect1_last_reported) {
+            delta_ect1 = ecnx3[1] - pkt_ctx->ecn_ect1_last_reported;
+            pkt_ctx->ecn_ect1_last_reported = ecnx3[1];
         }
-        if (ecnx3[2] > pkt_ctx->ecn_ce_total_remote) {
-            delta_ce = ecnx3[2] - pkt_ctx->ecn_ce_total_remote;
-            pkt_ctx->ecn_ce_total_remote = ecnx3[2];
+        if (ecnx3[2] > pkt_ctx->ecn_ce_last_reported) {
+            delta_ce = ecnx3[2] - pkt_ctx->ecn_ce_last_reported;
+            pkt_ctx->ecn_ce_last_reported = ecnx3[2];
         }
         if (!is_ecn_after_cc_reset) {
             /* Path totals feed congestion control: skip marks on packets sent before the last CC reset */
@@ -4193,7 +4194,8 @@ const uint8_t* picoquic_decode_ack_frame(picoquic_cnx_t* cnx, const uint8_t* byt
             ecn_ack_path->ecn_ect1_total_remote += delta_ect1;
             ecn_ack_path->ecn_ce_total_remote += delta_ce;
         }
-        if (delta_ce > 0 && cnx->congestion_alg != NULL) {
+        /* A mark on a datagram is counted in the number space of each coalesced packet: only signal it for 1-RTT */
+        if (pc == picoquic_packet_context_application && delta_ce > 0 && cnx->congestion_alg != NULL) {
             picoquic_per_ack_state_t ack_state = { 0 };
             ack_state.pc = pc;
             ack_state.lost_packet_number = largest_in_path;

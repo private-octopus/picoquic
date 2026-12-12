@@ -145,6 +145,8 @@ int persistent_congestion_test(void);
 int ack_only_loss_test(void);
 int ack_probe_test(void);
 int ack_ecn_reset_test(void);
+int ack_ecn_path_test(void);
+int ack_ecn_coalesced_test(void);
 int tls_api_two_connections_test(void);
 int cleartext_aead_test(void);
 int tls_api_multiple_versions_test(void);

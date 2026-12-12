@@ -233,6 +233,8 @@ static const picoquic_test_def_t test_table[] = {
     { "ack_only_loss", ack_only_loss_test },
     { "ack_probe", ack_probe_test },
     { "ack_ecn_reset", ack_ecn_reset_test },
+    { "ack_ecn_path", ack_ecn_path_test },
+    { "ack_ecn_coalesced", ack_ecn_coalesced_test },
     { "ack_of_ack", ack_of_ack_test },
     { "ackfrq_basic", ackfrq_basic_test },
     { "ackfrq_short", ackfrq_short_test },

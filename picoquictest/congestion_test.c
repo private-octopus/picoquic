@@ -2132,8 +2132,8 @@ int c4_probe_loss_window_test(void)
     return ret;
 }
 
-/* Exercise two prague paths that no other test reaches: the per-path packet context used in
- * multipath mode (picoquic_prague_get_pkt_ctx's alternate branch), and an explicit reset
+/* Exercise two prague paths that no other test reaches: the per-path sequence numbers used in
+ * multipath mode (picoquic_cc_get_sequence_number's alternate branch), and an explicit reset
  * notification (e.g. sent on PMTU blackhole recovery). */
 int prague_notify_test(void)
 {
@@ -2151,7 +2151,7 @@ int prague_notify_test(void)
 
         picoquic_set_congestion_algorithm(cnx, picoquic_prague_algorithm);
 
-        /* Multipath mode: get_pkt_ctx reads the per-path context instead of the connection's. */
+        /* Multipath mode: sequence numbers come from the per-path context instead of the connection's. */
         cnx->is_multipath_enabled = 1;
 
         /* Explicit reset, e.g. sent on PMTU blackhole recovery. */
@@ -2204,7 +2204,7 @@ int prague_ecn_recovery_test(void)
         for (int i = 0; i < 15; i++) {
             pkt_ctx->send_sequence += 10;
             pkt_ctx->highest_acknowledged = pkt_ctx->send_sequence;
-            pkt_ctx->ecn_ce_total_remote += 100;
+            path_x->ecn_ce_total_remote += 100;
             cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
                 &ack_state, simulated_time);
         }
