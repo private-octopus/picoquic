@@ -2093,6 +2093,63 @@ int c4_ecn_partial_sample_test(void)
     return ret;
 }
 
+/* An audio flow exits Initial after losses: the max RTT must not exceed the measured RTT, pacing must allow 2 packets per RTT */
+int c4_app_limited_exit_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+    const uint64_t rtt = 100000;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+        picoquic_per_ack_state_t ack_state = { 0 };
+        uint64_t state = 0;
+        uint64_t max_rtt = 0;
+
+        picoquic_set_congestion_algorithm(cnx, c4_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+        path_x->smoothed_rtt = rtt;
+        path_x->rtt_min = rtt;
+        path_x->bandwidth_estimate = 16500;
+        ack_state.rtt_measurement = rtt;
+        ack_state.nb_bytes_acknowledged = 100;
+        ack_state.nb_bytes_delivered_since_packet_sent = 500;
+        /* One packet of 100 bytes every 20 ms, 5 packets in flight */
+        pkt_ctx->send_sequence = 5;
+        for (int i = 0; i < 200; i++) {
+            simulated_time += 20000;
+            pkt_ctx->highest_acknowledged = pkt_ctx->send_sequence - 5;
+            c4_review_test_send(cnx, 1, 0);
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement, &ack_state, simulated_time);
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, &ack_state, simulated_time);
+        }
+        if (c4_review_test_state(cnx) != 0) {
+            DBG_PRINTF("c4 state %" PRIu64 " before losses, expected initial (0)", c4_review_test_state(cnx));
+            ret = -1;
+        }
+        else {
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, pkt_ctx->send_sequence - 3, &simulated_time);
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, pkt_ctx->send_sequence - 2, &simulated_time);
+            /* The next ACK applies the new pacing rate */
+            c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+            cnx->congestion_alg->alg_observe(path_x, &state, &max_rtt);
+            if (state != 1 || max_rtt > rtt || path_x->pacing.rate < (PICOQUIC_CWIN_MINIMUM * 1000000ull) / rtt) {
+                DBG_PRINTF("After losses, c4 state %" PRIu64 ", max RTT %" PRIu64 ", pacing rate %" PRIu64, state, max_rtt, path_x->pacing.rate);
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 /* Losses of packets sent during recovery, reported after recovery ends, must not cause a second cut */
 int c4_recovery_loss_test(void)
 {

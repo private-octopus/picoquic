@@ -586,8 +586,13 @@ static void c4_exit_initial(picoquic_path_t* path_x, c4_state_t* c4_state)
          */
         /* We assume that any required correction is done prior to calling this */
         uint64_t ssthresh = c4_state->initial_cwnd / 2;
+        uint64_t measured_rtt = (c4_state->era_max_rtt > path_x->smoothed_rtt) ? c4_state->era_max_rtt : path_x->smoothed_rtt;
         c4_state->backlog_1024 = 1024; /* assume one full RTT of traffic */
         c4_state->nominal_max_rtt = ssthresh * 1000000 / c4_state->nominal_rate;
+        /* The cwnd of an app limited flow keeps growing without being used: do not derive an RTT larger than measured */
+        if (c4_state->nominal_max_rtt > measured_rtt) {
+            c4_state->nominal_max_rtt = measured_rtt;
+        }
         if (c4_state->nominal_max_rtt < C4_MAX_RTT_MIN) {
             c4_state->nominal_max_rtt = C4_MAX_RTT_MIN;
             c4_state->backlog_1024 = 0;

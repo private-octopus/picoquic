@@ -4186,6 +4186,12 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+        TEST_METHOD(c4_app_limited_exit) {
+            int ret = c4_app_limited_exit_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(c4_ecn_partial_sample) {
             int ret = c4_ecn_partial_sample_test();
 
