@@ -1637,8 +1637,610 @@ int c4_seed_backoff_test(void)
     return ret;
 }
 
-/* Exercise two prague paths that no other test reaches: the per-path packet context used in
- * multipath mode (picoquic_prague_get_pkt_ctx's alternate branch), and an explicit reset
+/* A slow C4 flow gets small ACKs: 2 CE marks among 4 packets must not count as a 50% marking rate and cut the rate */
+int c4_ecn_small_ack_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+        uint64_t state = 0;
+        uint64_t param = 0;
+        uint64_t state_before = 0;
+
+        picoquic_set_congestion_algorithm(cnx, c4_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+        ack_state.nb_bytes_acknowledged = 200000;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_seed_cwin,
+            &ack_state, simulated_time);
+        pkt_ctx->highest_acknowledged = 1000;
+        memset(&ack_state, 0, sizeof(ack_state));
+        /* Two era ends while resuming, then one in recovery: C4 is cruising */
+        for (int i = 0; i < 3; i++) {
+            simulated_time += 20000;
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
+                &ack_state, simulated_time);
+        }
+        cnx->congestion_alg->alg_observe(path_x, &state_before, &param);
+        path_x->ecn_ect1_total_remote += 2;
+        path_x->ecn_ce_total_remote += 2;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_ecn_ec,
+            &ack_state, simulated_time);
+        cnx->congestion_alg->alg_observe(path_x, &state, &param);
+        /* A congestion signal moves C4 from cruising (2) to recovery (1) */
+        if (state_before != 2 || state != 2) {
+            DBG_PRINTF("c4 state %" PRIu64 " -> %" PRIu64 " on 2 CE marks among 4 packets, expected cruising (2) throughout",
+                state_before, state);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Send nb packets, then optionally ack them all, so the next ACK notification ends the era */
+static void c4_review_test_send(picoquic_cnx_t* cnx, uint64_t nb_packets, int ack_all)
+{
+    picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+
+    pkt_ctx->send_sequence += nb_packets;
+    if (ack_all) {
+        pkt_ctx->highest_acknowledged = pkt_ctx->send_sequence - 1;
+    }
+}
+
+static uint64_t c4_review_test_state(picoquic_cnx_t* cnx)
+{
+    uint64_t state = 0;
+    uint64_t param = 0;
+
+    cnx->congestion_alg->alg_observe(cnx->path[0], &state, &param);
+    return state;
+}
+
+static void c4_review_test_notify(picoquic_cnx_t* cnx, picoquic_congestion_notification_t notification,
+    uint64_t lost_packet_number, uint64_t* simulated_time)
+{
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    ack_state.lost_packet_number = lost_packet_number;
+    *simulated_time += 1000;
+    cnx->congestion_alg->alg_notify(cnx, cnx->path[0], notification, &ack_state, *simulated_time);
+}
+
+/* Seed C4 and end eras until it is cruising (2), then end one more era so that all sent packets are acked */
+static int c4_review_test_start(picoquic_quic_t** quic, picoquic_cnx_t** cnx, uint64_t* simulated_time)
+{
+    int ret = picoquic_test_set_minimal_cnx_with_time(quic, cnx, simulated_time);
+
+    if (ret == 0) {
+        picoquic_per_ack_state_t ack_state = { 0 };
+        picoquic_packet_context_t* pkt_ctx = &(*cnx)->pkt_ctx[picoquic_packet_context_application];
+
+        picoquic_set_congestion_algorithm(*cnx, c4_algorithm);
+        (*cnx)->cnx_state = picoquic_state_ready;
+        ack_state.nb_bytes_acknowledged = 200000;
+        (*cnx)->congestion_alg->alg_notify(*cnx, (*cnx)->path[0], picoquic_congestion_notification_seed_cwin,
+            &ack_state, *simulated_time);
+        /* As in c4_ecn_small_ack_test: nothing sent, so resuming does not keep moving the era start */
+        pkt_ctx->highest_acknowledged = 1000;
+        for (int i = 0; i < 10 && c4_review_test_state(*cnx) != 2; i++) {
+            c4_review_test_notify(*cnx, picoquic_congestion_notification_acknowledgement, 0, simulated_time);
+        }
+        pkt_ctx->send_sequence = pkt_ctx->highest_acknowledged + 1;
+        c4_review_test_notify(*cnx, picoquic_congestion_notification_acknowledgement, 0, simulated_time);
+        if (c4_review_test_state(*cnx) != 2) {
+            DBG_PRINTF("c4 state %" PRIu64 ", expected cruising (2)", c4_review_test_state(*cnx));
+            ret = -1;
+        }
+    }
+    return ret;
+}
+
+static void c4_review_seed_rate(picoquic_cnx_t* cnx, uint64_t time)
+{
+    picoquic_path_t* path_x = cnx->path[0];
+    picoquic_per_ack_state_t ack = { 0 };
+
+    ack.rtt_measurement = 20000;
+    ack.nb_bytes_delivered_since_packet_sent = 100000;
+    path_x->bandwidth_estimate = 5000000;
+    path_x->rtt_sample = 20000;
+    path_x->rtt_init_time = time;
+    path_x->smoothed_rtt = 20000;
+    path_x->rtt_min = 20000;
+    path_x->rtt_variant = 5000;
+    cnx->congestion_alg->alg_notify(cnx, path_x,
+        picoquic_congestion_notification_acknowledgement, &ack, time);
+}
+
+static int c4_review_queue_packets(picoquic_cnx_t* cnx, int count, uint64_t sent_time)
+{
+    picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+
+    for (int i = 0; i < count; i++) {
+        picoquic_packet_t* packet = picoquic_create_packet(cnx->quic);
+        if (packet == NULL) {
+            return -1;
+        }
+        packet->ptype = picoquic_packet_1rtt_protected;
+        packet->pc = picoquic_packet_context_application;
+        packet->sequence_number = pkt_ctx->send_sequence++;
+        packet->length = 40;
+        packet->bytes[0] = picoquic_frame_type_ping;
+        memset(packet->bytes + 1, picoquic_frame_type_padding, packet->length - 1);
+        packet->send_time = sent_time + i * 100;
+        packet->send_path = cnx->path[0];
+        packet->is_evaluated = 1;
+        packet->is_ack_eliciting = 1;
+        picoquic_queue_for_retransmit(cnx, cnx->path[0], packet, packet->length, packet->send_time);
+    }
+    return 0;
+}
+
+static int c4_review_ecn_ack(picoquic_cnx_t* cnx, uint64_t first, uint8_t count, uint8_t ce, uint64_t time)
+{
+    uint64_t largest = first + count - 1;
+    uint8_t frame[] = { picoquic_frame_type_ack_ecn, 0x40 | (uint8_t)(largest >> 8), (uint8_t)largest,
+        0, 0, count - 1, 0, count - ce, ce };
+
+    int ret = picoquic_decode_ack_frame(cnx, frame, frame + sizeof(frame), time,
+        picoquic_epoch_1rtt, 1, 0, NULL) == frame + sizeof(frame) ? 0 : -1;
+    if (ret != 0) {
+        DBG_PRINTF("ACK_ECN decode failed: first %" PRIu64 ", count %u, CE %u", first, count, ce);
+    }
+    return ret;
+}
+
+/* A clean ACK completing an ECN sample must not apply a second cut after exiting recovery. */
+int c4_ecn_recovery_ack_test(void)
+{
+    int ret = 0;
+    uint64_t expected_rate = 0;
+
+    for (int split = 0; split < 2 && ret == 0; split++) {
+        picoquic_quic_t* quic = NULL;
+        picoquic_cnx_t* cnx = NULL;
+        uint64_t time = 0;
+
+        ret = c4_review_test_start(&quic, &cnx, &time);
+        if (ret == 0) {
+            picoquic_path_t* path_x = cnx->path[0];
+            picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+
+            c4_review_seed_rate(cnx, ++time);
+            c4_review_test_send(cnx, 64, 1);
+            c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &time);
+            time += 100000;
+            uint64_t first = pkt_ctx->send_sequence;
+
+            ret = c4_review_queue_packets(cnx, 26, time);
+            if (ret == 0) {
+                ret = c4_review_ecn_ack(cnx, first + 2, 16, 0, time + 21700);
+            }
+            if (ret == 0 && c4_review_test_state(cnx) != 1) {
+                ret = -1;
+            }
+            uint64_t recovery_rate = path_x->pacing.rate;
+            if (ret == 0) {
+                ret = c4_review_queue_packets(cnx, 8, time + 22000);
+            }
+            if (ret == 0 && split) {
+                ret = c4_review_ecn_ack(cnx, first + 2, 24, 8, time + 22500);
+            }
+            if (ret == 0) {
+                ret = c4_review_ecn_ack(cnx, first + 2, 32, 8, time + 42700);
+            }
+            if (ret == 0) {
+                uint64_t rate = path_x->pacing.rate;
+                /* One CE response changes recovery pacing from 960/1024 to 896/1024. */
+                if (c4_review_test_state(cnx) != 1 || rate != recovery_rate * 14 / 15) {
+                    DBG_PRINTF("ECN recovery pacing: before CE %" PRIu64 ", final %" PRIu64,
+                        recovery_rate, rate);
+                    ret = -1;
+                }
+                else if (split == 0) {
+                    expected_rate = rate;
+                }
+                else if (rate != expected_rate) {
+                    DBG_PRINTF("ECN recovery pacing: one ACK %" PRIu64 ", split ACKs %" PRIu64,
+                        expected_rate, rate);
+                    ret = -1;
+                }
+            }
+        }
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
+/* Old CE marks must not be replayed into C4 after a path reset and restoration. */
+int c4_ecn_reset_baseline_test(void)
+{
+    int ret = 0;
+
+    for (int late_feedback = 0; late_feedback < 2 && ret == 0; late_feedback++) {
+        picoquic_quic_t* quic = NULL;
+        picoquic_cnx_t* cnx = NULL;
+        uint64_t time = 0;
+
+        ret = c4_review_test_start(&quic, &cnx, &time);
+        if (ret == 0) {
+            picoquic_path_t* path_x = cnx->path[0];
+            picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+            uint64_t first = pkt_ctx->send_sequence;
+            time += 100000;
+            c4_review_seed_rate(cnx, time);
+            ret = c4_review_queue_packets(cnx, 16, time);
+            if (ret == 0 && !late_feedback) {
+                ret = c4_review_ecn_ack(cnx, first, 16, 16, time + 20000);
+            }
+            if (ret == 0) {
+                picoquic_reset_path_congestion(cnx, path_x, time + 21000);
+                picoquic_spurious_path_congestion(cnx, path_x, time + 22000);
+                if (c4_review_test_state(cnx) != 2) {
+                    DBG_PRINTF("C4 state after restored path: %" PRIu64, c4_review_test_state(cnx));
+                    ret = -1;
+                }
+            }
+            if (ret == 0 && late_feedback) {
+                ret = c4_review_ecn_ack(cnx, first, 16, 16, time + 23000);
+            }
+            if (ret == 0) {
+                ret = c4_review_queue_packets(cnx, 2, time + 24000);
+            }
+            if (ret == 0) {
+                uint64_t before = path_x->pacing.rate;
+                ret = c4_review_ecn_ack(cnx, first, 17, 16, time + 44000);
+                if (ret == 0 && (c4_review_test_state(cnx) != 2 || path_x->pacing.rate != before)) {
+                    DBG_PRINTF("Old ECN feedback %s reset: pacing %" PRIu64 " -> %" PRIu64 ", C4 state %" PRIu64,
+                        late_feedback ? "after" : "before", before, path_x->pacing.rate, c4_review_test_state(cnx));
+                    ret = -1;
+                }
+            }
+        }
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
+/* ECN marks on a packet ACKed in a gap must reach the same path as one contiguous ACK. */
+int c4_ecn_reordered_ack_test(void)
+{
+    int ret = 0;
+    uint64_t expected_rate = 0;
+
+    for (int gap = 0; gap < 2 && ret == 0; gap++) {
+        picoquic_quic_t* quic = NULL;
+        picoquic_cnx_t* cnx = NULL;
+        uint64_t time = 0;
+
+        ret = c4_review_test_start(&quic, &cnx, &time);
+        if (ret == 0) {
+            picoquic_path_t* path_x = cnx->path[0];
+            uint64_t first = cnx->pkt_ctx[picoquic_packet_context_application].send_sequence;
+            uint64_t last = first + 15;
+
+            time += 100000;
+            c4_review_seed_rate(cnx, time);
+            ret = c4_review_queue_packets(cnx, 16, time);
+            if (ret == 0 && gap) {
+                uint8_t frame[] = { picoquic_frame_type_ack_ecn, 0x40 | (uint8_t)(last >> 8), (uint8_t)last,
+                    0, 1, 0, 0, 13, 0, 8, 7 };
+                ret = picoquic_decode_ack_frame(cnx, frame, frame + sizeof(frame), time + 21500,
+                    picoquic_epoch_1rtt, 1, 0, NULL) == frame + sizeof(frame) ? 0 : -1;
+            }
+            if (ret == 0) {
+                ret = c4_review_ecn_ack(cnx, first, 16, 8, time + 21600);
+            }
+            if (ret == 0) {
+                uint64_t rate = path_x->pacing.rate;
+                if (!gap) {
+                    expected_rate = rate;
+                }
+                if (c4_review_test_state(cnx) != 1 || rate != expected_rate || path_x->ecn_ce_total_remote != 8) {
+                    DBG_PRINTF("ECN gap %d: state %" PRIu64 ", pacing %" PRIu64 "/%" PRIu64 ", CE %" PRIu64,
+                        gap, c4_review_test_state(cnx), rate, expected_rate, path_x->ecn_ce_total_remote);
+                    ret = -1;
+                }
+            }
+        }
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
+/* A CE report below the sample minimum must not cause a second back-off. */
+int c4_ecn_incomplete_sample_test(void)
+{
+    int ret = 0;
+    uint64_t expected_rate = 0;
+
+    for (int split = 0; split < 2 && ret == 0; split++) {
+        picoquic_quic_t* quic = NULL;
+        picoquic_cnx_t* cnx = NULL;
+        uint64_t time = 0;
+
+        ret = c4_review_test_start(&quic, &cnx, &time);
+        if (ret == 0) {
+            picoquic_path_t* path_x = cnx->path[0];
+            c4_review_seed_rate(cnx, ++time);
+            c4_review_test_send(cnx, 18, 0);
+            path_x->ecn_ce_total_remote = split ? 8 : 9;
+            path_x->ecn_ect1_total_remote = split ? 8 : 9;
+            c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &time);
+            if (split) {
+                path_x->ecn_ce_total_remote++;
+                path_x->ecn_ect1_total_remote++;
+                c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &time);
+            }
+            if (c4_review_test_state(cnx) != 1) {
+                ret = -1;
+            }
+            else if (!split) {
+                expected_rate = path_x->pacing.rate;
+            }
+            else if (path_x->pacing.rate != expected_rate) {
+                DBG_PRINTF("ECN pacing: one report %" PRIu64 ", split reports %" PRIu64,
+                    expected_rate, path_x->pacing.rate);
+                ret = -1;
+            }
+        }
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
+/* The same ECN feedback must cause the same reaction, whether reported in one ACK or split, the clean ACK completing the sample */
+int c4_ecn_split_ack_test(void)
+{
+    int ret = 0;
+
+    for (int variant = 0; ret == 0 && variant < 3; variant++) {
+        picoquic_quic_t* quic = NULL;
+        picoquic_cnx_t* cnx = NULL;
+        uint64_t simulated_time = 0;
+        /* One ACK and split ACKs report 8 CE among 16 packets, the clean sample reports none */
+        uint64_t expected = (variant == 2) ? 2 : 1;
+
+        if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+            ret = -1;
+        }
+        else {
+            c4_review_test_send(cnx, 16, 0);
+            if (variant == 0) {
+                cnx->path[0]->ecn_ce_total_remote += 8;
+                cnx->path[0]->ecn_ect1_total_remote += 8;
+                c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+            }
+            else if (variant == 1) {
+                cnx->path[0]->ecn_ce_total_remote += 8;
+                c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+                cnx->path[0]->ecn_ect1_total_remote += 8;
+                c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+            }
+            else {
+                cnx->path[0]->ecn_ect1_total_remote += 16;
+                c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+            }
+            if (c4_review_test_state(cnx) != expected) {
+                DBG_PRINTF("Variant %d: c4 state %" PRIu64 ", expected %" PRIu64, variant, c4_review_test_state(cnx), expected);
+                ret = -1;
+            }
+        }
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+
+    return ret;
+}
+
+/* CE marks received in recovery, too few to complete a sample, must not cause a cut after recovery or persistent congestion */
+int c4_ecn_partial_sample_test(void)
+{
+    int ret = 0;
+
+    for (int variant = 0; ret == 0 && variant < 2; variant++) {
+        picoquic_quic_t* quic = NULL;
+        picoquic_cnx_t* cnx = NULL;
+        uint64_t simulated_time = 0;
+
+        if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+            ret = -1;
+        }
+        else {
+            picoquic_path_t* path_x = cnx->path[0];
+            uint64_t state_before = 0;
+
+            /* Enter recovery on a CE marking rate of 50% */
+            c4_review_seed_rate(cnx, ++simulated_time);
+            c4_review_test_send(cnx, 16, 0);
+            path_x->ecn_ce_total_remote += 8;
+            path_x->ecn_ect1_total_remote += 8;
+            c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+            if (c4_review_test_state(cnx) != 1) {
+                DBG_PRINTF("Variant %d: no recovery on CE marks", variant);
+                ret = -1;
+            }
+            /* Partial sample: 8 CE marks, then end recovery */
+            c4_review_test_send(cnx, 128, 1);
+            path_x->ecn_ce_total_remote += 8;
+            c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+            c4_review_test_notify(cnx, (variant == 0) ? picoquic_congestion_notification_acknowledgement :
+                picoquic_congestion_notification_persistent_congestion, 0, &simulated_time);
+            state_before = c4_review_test_state(cnx);
+            /* 8 clean packets complete the old sample, but the era does not end */
+            c4_review_test_send(cnx, 16, 0);
+            path_x->ecn_ect1_total_remote += 8;
+            c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+            if (ret == 0 && (state_before == 1 || c4_review_test_state(cnx) != state_before)) {
+                DBG_PRINTF("Variant %d: c4 state %" PRIu64 " -> %" PRIu64 " on a clean ACK", variant,
+                    state_before, c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+
+    return ret;
+}
+
+/* An audio flow exits Initial after losses: the max RTT must not exceed the measured RTT, pacing must allow 2 packets per RTT */
+int c4_app_limited_exit_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+    const uint64_t rtt = 100000;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+        picoquic_per_ack_state_t ack_state = { 0 };
+        uint64_t state = 0;
+        uint64_t max_rtt = 0;
+
+        picoquic_set_congestion_algorithm(cnx, c4_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+        path_x->smoothed_rtt = rtt;
+        path_x->rtt_min = rtt;
+        path_x->bandwidth_estimate = 16500;
+        ack_state.rtt_measurement = rtt;
+        ack_state.nb_bytes_acknowledged = 100;
+        ack_state.nb_bytes_delivered_since_packet_sent = 500;
+        /* One packet of 100 bytes every 20 ms, 5 packets in flight */
+        pkt_ctx->send_sequence = 5;
+        for (int i = 0; i < 200; i++) {
+            simulated_time += 20000;
+            pkt_ctx->highest_acknowledged = pkt_ctx->send_sequence - 5;
+            c4_review_test_send(cnx, 1, 0);
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement, &ack_state, simulated_time);
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, &ack_state, simulated_time);
+        }
+        if (c4_review_test_state(cnx) != 0) {
+            DBG_PRINTF("c4 state %" PRIu64 " before losses, expected initial (0)", c4_review_test_state(cnx));
+            ret = -1;
+        }
+        else {
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, pkt_ctx->send_sequence - 3, &simulated_time);
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, pkt_ctx->send_sequence - 2, &simulated_time);
+            /* The next ACK applies the new pacing rate */
+            c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+            cnx->congestion_alg->alg_observe(path_x, &state, &max_rtt);
+            if (state != 1 || max_rtt > rtt || path_x->pacing.rate < (PICOQUIC_CWIN_MINIMUM * 1000000ull) / rtt) {
+                DBG_PRINTF("After losses, c4 state %" PRIu64 ", max RTT %" PRIu64 ", pacing rate %" PRIu64, state, max_rtt, path_x->pacing.rate);
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Losses of packets sent during recovery, reported after recovery ends, must not cause a second cut */
+int c4_recovery_loss_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+        uint64_t recovery_start = 0;
+        uint64_t state_after = 0;
+
+        /* Enter recovery on a CE marking rate of 50% */
+        c4_review_test_send(cnx, 16, 0);
+        cnx->path[0]->ecn_ce_total_remote += 8;
+        cnx->path[0]->ecn_ect1_total_remote += 8;
+        c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+        recovery_start = pkt_ctx->send_sequence;
+        /* Send 128 packets in recovery; acking them ends it */
+        c4_review_test_send(cnx, 128, 1);
+        c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+        state_after = c4_review_test_state(cnx);
+        if (state_after == 1) {
+            DBG_PRINTF("%s", "c4 still in recovery after acking the recovery flight");
+            ret = -1;
+        }
+        else {
+            /* Two losses from that flight are reported, no packet sent since */
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, recovery_start + 10, &simulated_time);
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, recovery_start + 11, &simulated_time);
+            if (c4_review_test_state(cnx) != state_after) {
+                DBG_PRINTF("c4 state %" PRIu64 " -> %" PRIu64 " on losses from the recovery flight",
+                    state_after, c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Entering probing keeps the last cruise era in the loss window: 1 loss in 64 cruise packets plus 1 in 8 probe packets is 2.78%, above 2% */
+int c4_probe_loss_window_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+
+        /* Allow probing: the sender is not limited by the application */
+        path_x->last_time_acked_data_frame_sent = simulated_time;
+        path_x->last_sender_limited_time = 0;
+        /* Cruise eras of 64 packets with one loss each, until C4 enters probing (3) */
+        for (int i = 0; i < 10 && c4_review_test_state(cnx) == 2; i++) {
+            c4_review_test_send(cnx, 64, 0);
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, pkt_ctx->send_sequence - 1, &simulated_time);
+            c4_review_test_send(cnx, 0, 1);
+            c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+        }
+        if (c4_review_test_state(cnx) != 3) {
+            DBG_PRINTF("c4 state %" PRIu64 ", expected probing (3)", c4_review_test_state(cnx));
+            ret = -1;
+        }
+        else {
+            c4_review_test_send(cnx, 8, 0);
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, pkt_ctx->send_sequence - 1, &simulated_time);
+            if (c4_review_test_state(cnx) != 1) {
+                DBG_PRINTF("c4 state %" PRIu64 " after a loss while probing, expected recovery (1)", c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Exercise two prague paths that no other test reaches: the per-path sequence numbers used in
+ * multipath mode (picoquic_cc_get_sequence_number's alternate branch), and an explicit reset
  * notification (e.g. sent on PMTU blackhole recovery). */
 int prague_notify_test(void)
 {
@@ -1656,7 +2258,7 @@ int prague_notify_test(void)
 
         picoquic_set_congestion_algorithm(cnx, picoquic_prague_algorithm);
 
-        /* Multipath mode: get_pkt_ctx reads the per-path context instead of the connection's. */
+        /* Multipath mode: sequence numbers come from the per-path context instead of the connection's. */
         cnx->is_multipath_enabled = 1;
 
         /* Explicit reset, e.g. sent on PMTU blackhole recovery. */
@@ -1709,7 +2311,7 @@ int prague_ecn_recovery_test(void)
         for (int i = 0; i < 15; i++) {
             pkt_ctx->send_sequence += 10;
             pkt_ctx->highest_acknowledged = pkt_ctx->send_sequence;
-            pkt_ctx->ecn_ce_total_remote += 100;
+            path_x->ecn_ce_total_remote += 100;
             cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
                 &ack_state, simulated_time);
         }

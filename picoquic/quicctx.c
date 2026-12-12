@@ -4936,9 +4936,9 @@ void picoquic_reset_packet_context(picoquic_cnx_t* cnx,
     pkt_ctx->retransmitted_oldest = NULL;
 
     /* Reset the ECN data */
-    pkt_ctx->ecn_ect0_total_remote = 0;
-    pkt_ctx->ecn_ect1_total_remote = 0;
-    pkt_ctx->ecn_ce_total_remote = 0;
+    pkt_ctx->ecn_ect0_last_reported = 0;
+    pkt_ctx->ecn_ect1_last_reported = 0;
+    pkt_ctx->ecn_ce_last_reported = 0;
 }
 
 /*

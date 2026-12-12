@@ -866,10 +866,10 @@ typedef struct st_picoquic_packet_context_t {
     picoquic_packet_t* preemptive_repeat_ptr;
     /* monitor size of queues */
     uint64_t retransmitted_queue_size;
-    /* ECN Counters */
-    uint64_t ecn_ect0_total_remote;
-    uint64_t ecn_ect1_total_remote;
-    uint64_t ecn_ce_total_remote;
+    /* Last ECN counts in ACK frames for this number space, only used to compute increases. Totals are in the path. */
+    uint64_t ecn_ect0_last_reported;
+    uint64_t ecn_ect1_last_reported;
+    uint64_t ecn_ce_last_reported;
     /* Flags */
 } picoquic_packet_context_t;
 

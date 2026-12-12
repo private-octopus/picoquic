@@ -1102,25 +1102,34 @@ int quic_client(const char* ip_address_text, int server_port,
         fprintf(stdout, "Quic Bit was %sgreased by the client.\n", (cnx_client->quic_bit_greased) ? "" : "NOT ");
         fprintf(stdout, "Quic Bit was %sgreased by the server.\n", (cnx_client->quic_bit_received_0) ? "" : "NOT ");
 
-        if (cnx_client->ack_ctx[picoquic_packet_context_application].ecn_ect0_total_local != 0 ||
-            cnx_client->ack_ctx[picoquic_packet_context_application].ecn_ect1_total_local != 0 ||
-            cnx_client->ack_ctx[picoquic_packet_context_application].ecn_ce_total_local != 0) {
+        /* Received marks are counted per number space: in the path context if multipath is enabled. */
+        uint64_t ect0_local = cnx_client->ack_ctx[picoquic_packet_context_application].ecn_ect0_total_local;
+        uint64_t ect1_local = cnx_client->ack_ctx[picoquic_packet_context_application].ecn_ect1_total_local;
+        uint64_t ce_local = cnx_client->ack_ctx[picoquic_packet_context_application].ecn_ce_total_local;
+        uint64_t ect0_remote = 0;
+        uint64_t ect1_remote = 0;
+        uint64_t ce_remote = 0;
+
+        for (int i = 0; i < cnx_client->nb_paths; i++) {
+            ect0_local += cnx_client->path[i]->ack_ctx.ecn_ect0_total_local;
+            ect1_local += cnx_client->path[i]->ack_ctx.ecn_ect1_total_local;
+            ce_local += cnx_client->path[i]->ack_ctx.ecn_ce_total_local;
+            ect0_remote += cnx_client->path[i]->ecn_ect0_total_remote;
+            ect1_remote += cnx_client->path[i]->ecn_ect1_total_remote;
+            ce_remote += cnx_client->path[i]->ecn_ce_total_remote;
+        }
+
+        if (ect0_local != 0 || ect1_local != 0 || ce_local != 0) {
             fprintf(stdout, "ECN was received (ect0: %" PRIu64 ", ect1: %" PRIu64 ", ce: %" PRIu64 ").\n",
-                cnx_client->ack_ctx[picoquic_packet_context_application].ecn_ect0_total_local,
-                cnx_client->ack_ctx[picoquic_packet_context_application].ecn_ect1_total_local,
-                cnx_client->ack_ctx[picoquic_packet_context_application].ecn_ce_total_local);
+                ect0_local, ect1_local, ce_local);
         }
         else {
             fprintf(stdout, "ECN was not received.\n");
         }
 
-        if (cnx_client->pkt_ctx[picoquic_packet_context_application].ecn_ect0_total_remote != 0 ||
-            cnx_client->pkt_ctx[picoquic_packet_context_application].ecn_ect1_total_remote != 0 ||
-            cnx_client->pkt_ctx[picoquic_packet_context_application].ecn_ce_total_remote != 0) {
+        if (ect0_remote != 0 || ect1_remote != 0 || ce_remote != 0) {
             fprintf(stdout, "ECN was acknowledged (ect0: %" PRIu64 ", ect1: %" PRIu64 ", ce: %" PRIu64 ").\n",
-                cnx_client->pkt_ctx[picoquic_packet_context_application].ecn_ect0_total_remote,
-                cnx_client->pkt_ctx[picoquic_packet_context_application].ecn_ect1_total_remote,
-                cnx_client->pkt_ctx[picoquic_packet_context_application].ecn_ce_total_remote);
+                ect0_remote, ect1_remote, ce_remote);
         }
         else {
             fprintf(stdout, "ECN was not acknowledged.\n");

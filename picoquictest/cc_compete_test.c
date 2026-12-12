@@ -262,6 +262,49 @@ int cc_ns_media_repeat_test(void)
     return ret;
 }
 
+/* Issue 2427: sparse link losses must not make C4 cut a media flow below its rate and then re-enter initial. */
+static char const* cc_c4_sparse_loss_scenario = "=v1:s30:n900:80000:G150:I640000;";
+
+picoquic_ns_link_spec_t cc_c4_sparse_loss_spec[] = {
+    { UINT64_MAX,  0.03,  0.03, 40000, 0, 80000, 0, 2, 1000, 0 }
+};
+
+int cc_ns_c4_sparse_loss_test(void)
+{
+    int ret = 0;
+    picoquic_ns_spec_t spec = { 0 };
+    picoquic_connection_id_t icid = { { 0xcc, 0xc4, 0x24, 0x27, 0, 0, 0, 0}, 8 };
+    FILE* err_fd = NULL;
+    spec.main_cc_algo = c4_algorithm;
+    spec.main_start_time = 0;
+    spec.main_scenario_text = cc_c4_sparse_loss_scenario;
+    spec.nb_connections = 1;
+    spec.data_rate_in_gbps = 0.03;
+    spec.latency = 40000;
+    spec.main_target_time = 32000000;
+    spec.queue_delay_max = 80000;
+    spec.icid = icid;
+    spec.qlog_dir = ".";
+    spec.qperf_log = "./ns_c4_sparse_loss.csv";
+    spec.media_stats_start = 1000000;
+    spec.media_latency_average = 150000;
+    spec.media_latency_max = 400000;
+    spec.link_scenario = link_scenario_none;
+    spec.vary_link_nb = sizeof(cc_c4_sparse_loss_spec) / sizeof(picoquic_ns_link_spec_t);
+    spec.vary_link_spec = cc_c4_sparse_loss_spec;
+
+    err_fd = picoquic_file_open(MEDIA_TEST_LOG, "w");
+    if (err_fd == NULL) {
+        DBG_PRINTF("Cannot open %s\n", MEDIA_TEST_LOG);
+        ret = -1;
+    }
+    else {
+        ret = picoquic_ns(&spec, err_fd);
+        picoquic_file_close(err_fd);
+    }
+    return ret;
+}
+
 /* Check that the picoquic_ns simulations can correctly test the black hole scenario.
  */
 int cc_ns_blackhole_test(void)

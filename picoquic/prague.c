@@ -215,24 +215,11 @@ void picoquic_prague_init(picoquic_path_t* path_x, char const* UNUSED(option_str
     }
 }
 
-static picoquic_packet_context_t* picoquic_prague_get_pkt_ctx(picoquic_cnx_t* cnx,  picoquic_path_t* path_x)
-{
-    picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
-
-    /* Reset the L3S measurement context to the current value */
-    if (cnx->is_multipath_enabled) {
-        pkt_ctx = &path_x->pkt_ctx;
-    }
-
-    return pkt_ctx;
-}
-
 static void picoquic_prague_reset_l3s(picoquic_cnx_t* cnx, picoquic_prague_state_t* pr_state, picoquic_path_t* path_x)
 {
-    picoquic_packet_context_t* pkt_ctx = picoquic_prague_get_pkt_ctx(cnx, path_x);
-    pr_state->l4s_epoch_send = pkt_ctx->send_sequence;
-    pr_state->l4s_epoch_ect1 = pkt_ctx->ecn_ect1_total_remote;
-    pr_state->l4s_epoch_ce = pkt_ctx->ecn_ce_total_remote;
+    pr_state->l4s_epoch_send = picoquic_cc_get_sequence_number(cnx, path_x);
+    pr_state->l4s_epoch_ect1 = path_x->ecn_ect1_total_remote;
+    pr_state->l4s_epoch_ce = path_x->ecn_ce_total_remote;
     pr_state->alpha = 0;
 }
 
@@ -253,11 +240,10 @@ static void picoquic_prague_initialize_era(
     uint64_t current_time)
 {
     /* Initialize the era */
-    picoquic_packet_context_t* pkt_ctx = picoquic_prague_get_pkt_ctx(cnx, path_x);
-    pr_state->l4s_epoch_ect1 = pkt_ctx->ecn_ect1_total_remote;
-    pr_state->l4s_epoch_ce = pkt_ctx->ecn_ce_total_remote;
+    pr_state->l4s_epoch_ect1 = path_x->ecn_ect1_total_remote;
+    pr_state->l4s_epoch_ce = path_x->ecn_ce_total_remote;
     pr_state->recovery_stamp = current_time;
-    pr_state->recovery_sequence = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
+    pr_state->recovery_sequence = picoquic_cc_get_sequence_number(cnx, path_x);
 }
 
 /* Back to the address used before a spurious reset: restore cwin, ssthresh, state and alpha.
@@ -358,13 +344,12 @@ static void picoquic_prague_update_alpha(picoquic_path_t* path_x, picoquic_pragu
 void picoquic_prague_process_ack(picoquic_cnx_t* cnx,
     picoquic_path_t* path_x, picoquic_prague_state_t* pr_state, picoquic_per_ack_state_t* ack_state, uint64_t current_time)
 {
-    picoquic_packet_context_t* pkt_ctx = picoquic_prague_get_pkt_ctx(cnx, path_x);
     uint64_t next_sequence = picoquic_cc_get_ack_number(path_x->cnx, path_x);
 
     if (next_sequence > pr_state->recovery_sequence) {
         /* new period. Update alpha, etc. */
-        int64_t delta_ect1 = pkt_ctx->ecn_ect1_total_remote - pr_state->l4s_epoch_ect1;
-        int64_t delta_ce = pkt_ctx->ecn_ce_total_remote - pr_state->l4s_epoch_ce;
+        int64_t delta_ect1 = path_x->ecn_ect1_total_remote - pr_state->l4s_epoch_ect1;
+        int64_t delta_ce = path_x->ecn_ce_total_remote - pr_state->l4s_epoch_ce;
 
         if (delta_ect1 >= 0 && delta_ce >= 0 && delta_ce + delta_ect1 > 0 &&
             !pr_state->is_reduced_this_era) {
@@ -390,10 +375,10 @@ void picoquic_prague_process_ack(picoquic_cnx_t* cnx,
         pr_state->is_reduced_this_era = 0;
     }
     /* Increment CWND whether in recovery or not */
-    if (pkt_ctx->ecn_ect1_total_remote >= pr_state->l4s_packet_ect1 &&
-        pkt_ctx->ecn_ce_total_remote >= pr_state->l4s_packet_ce) {
-        uint64_t delta_ect1_ack = pkt_ctx->ecn_ect1_total_remote - pr_state->l4s_packet_ect1;
-        uint64_t delta_ce_ack = pkt_ctx->ecn_ce_total_remote - pr_state->l4s_packet_ce;
+    if (path_x->ecn_ect1_total_remote >= pr_state->l4s_packet_ect1 &&
+        path_x->ecn_ce_total_remote >= pr_state->l4s_packet_ce) {
+        uint64_t delta_ect1_ack = path_x->ecn_ect1_total_remote - pr_state->l4s_packet_ect1;
+        uint64_t delta_ce_ack = path_x->ecn_ce_total_remote - pr_state->l4s_packet_ce;
         uint64_t ack_bytes = ack_state->nb_bytes_acknowledged;
         double frac_not_ce = 1.0;
 
@@ -408,12 +393,11 @@ void picoquic_prague_process_ack(picoquic_cnx_t* cnx,
 void picoquic_prague_process_start_ack(picoquic_cnx_t* cnx,
     picoquic_path_t* path_x, picoquic_prague_state_t* pr_state, picoquic_per_ack_state_t* ack_state, uint64_t current_time)
 {
-    picoquic_packet_context_t* pkt_ctx = picoquic_prague_get_pkt_ctx(cnx, path_x);
     if (pr_state->ssthresh == UINT64_MAX) {
         /* Increase cwin based on bandwidth estimation. */
         path_x->cwin = picoquic_cc_update_target_cwin_estimation(path_x);
     }
-    if (pkt_ctx->ecn_ce_total_remote > pr_state->l4s_epoch_ce) {
+    if (path_x->ecn_ce_total_remote > pr_state->l4s_epoch_ce) {
         /* CE mark received in intitial state:
          * exit and enter recovery.
          */
