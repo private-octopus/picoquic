@@ -2223,11 +2223,43 @@ void picoquic_queue_data_repeat_packet(
     }
 }
 
-picoquic_packet_t* picoquic_first_data_repeat_packet(picoquic_cnx_t* cnx)
+/* Path that must resend the current stream frame of the packet: the affinity path of its stream.
+ * NULL if there is none, or if it is in PTO mode (nb_retransmit > 0), demoted, not validated or without peer CID. */
+static picoquic_path_t* picoquic_data_repeat_affinity_path(picoquic_cnx_t* cnx, picoquic_packet_t* packet)
 {
-    picosplay_node_t * first_node = picosplay_first(&cnx->queue_data_repeat_tree);
-    picoquic_packet_t* first_packet = (first_node == NULL) ? NULL : picoquic_queue_data_repeat_node_value(first_node);
-    return first_packet;
+    picoquic_stream_head_t* stream = picoquic_find_stream(cnx, packet->data_repeat_stream_id);
+    picoquic_path_t* affinity_path = (stream == NULL) ? NULL : stream->affinity_path;
+
+    if (affinity_path != NULL && (affinity_path->nb_retransmit > 0 || affinity_path->path_is_demoted ||
+        !affinity_path->first_tuple->challenge_verified || affinity_path->first_tuple->p_remote_cnxid == NULL)) {
+        affinity_path = NULL;
+    }
+    return affinity_path;
+}
+
+/* First packet of the repeat queue that the path can send: a backup path only resends data pinned to it.
+ * If path_x is NULL or multipath is off, first packet of the queue. */
+picoquic_packet_t* picoquic_first_data_repeat_packet(picoquic_cnx_t* cnx, picoquic_path_t* path_x)
+{
+    picosplay_node_t* node = picosplay_first(&cnx->queue_data_repeat_tree);
+    picoquic_packet_t* packet = (node == NULL) ? NULL : picoquic_queue_data_repeat_node_value(node);
+
+    if (cnx->is_multipath_enabled && path_x != NULL) {
+        uint64_t refused_stream_id = UINT64_MAX;
+
+        while (packet != NULL) {
+            if (packet->data_repeat_stream_id != refused_stream_id) {
+                picoquic_path_t* affinity_path = picoquic_data_repeat_affinity_path(cnx, packet);
+                if (affinity_path == path_x || (affinity_path == NULL && !path_x->path_is_backup)) {
+                    break;
+                }
+                refused_stream_id = packet->data_repeat_stream_id;
+            }
+            node = picosplay_next(node);
+            packet = (node == NULL) ? NULL : picoquic_queue_data_repeat_node_value(node);
+        }
+    }
+    return packet;
 }
 
 /* Copy stream frame from packet to specified buffer, and update the
@@ -2413,7 +2445,7 @@ uint8_t* picoquic_copy_single_stream_frame_for_retransmit(picoquic_cnx_t* cnx, p
     return (bytes_next);
 }
 
-uint8_t* picoquic_copy_stream_frames_for_retransmit(picoquic_cnx_t* cnx,
+uint8_t* picoquic_copy_stream_frames_for_retransmit(picoquic_cnx_t* cnx, picoquic_path_t* path_x,
     uint8_t* bytes_next, uint8_t* bytes_max, uint64_t current_priority, int* more_data, int* is_pure_ack)
 {
     int more_retransmit = 0;
@@ -2422,7 +2454,7 @@ uint8_t* picoquic_copy_stream_frames_for_retransmit(picoquic_cnx_t* cnx,
     picoquic_packet_t* packet = NULL;
     do {
         packet_dequeued = 0;
-        packet = picoquic_first_data_repeat_packet(cnx);
+        packet = picoquic_first_data_repeat_packet(cnx, path_x);
         if (packet == NULL) {
             break;
         } else if (packet->data_repeat_priority > current_priority) {
@@ -2446,7 +2478,7 @@ uint8_t* picoquic_copy_stream_frames_for_retransmit(picoquic_cnx_t* cnx,
     }
 
     if (packet_dequeued) {
-        more_retransmit = (picoquic_first_data_repeat_packet(cnx) != NULL);
+        more_retransmit = (picoquic_first_data_repeat_packet(cnx, path_x) != NULL);
     }
 
     *more_data |= more_retransmit;

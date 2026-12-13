@@ -1340,7 +1340,7 @@ uint8_t* picoquic_prepare_stream_and_datagrams(picoquic_cnx_t* cnx, picoquic_pat
         uint64_t datagram_present = cnx->first_datagram != NULL || cnx->is_datagram_ready || path_x->is_datagram_ready;
         picoquic_stream_head_t* first_stream = picoquic_find_ready_stream_path(cnx,
             (cnx->is_multipath_enabled) ? path_x : NULL, 0);
-        picoquic_packet_t* first_repeat = picoquic_first_data_repeat_packet(cnx);
+        picoquic_packet_t* first_repeat = picoquic_first_data_repeat_packet(cnx, path_x);
         uint64_t current_priority = UINT64_MAX;
         uint64_t stream_priority = UINT64_MAX;
         int something_sent = 0;
@@ -1382,7 +1382,7 @@ uint8_t* picoquic_prepare_stream_and_datagrams(picoquic_cnx_t* cnx, picoquic_pat
         if (first_repeat != NULL && first_repeat->data_repeat_priority == current_priority) {
             uint8_t* bytes_first = bytes_next;
             if (bytes_next + 8 < bytes_max) {
-                bytes_next = picoquic_copy_stream_frames_for_retransmit(cnx, bytes_next, bytes_max,
+                bytes_next = picoquic_copy_stream_frames_for_retransmit(cnx, path_x, bytes_next, bytes_max,
                     UINT64_MAX, &more_data_this_round, is_pure_ack);
                 if (bytes_next > bytes_first) {
                     cnx->datagram_conflicts_count = 0;

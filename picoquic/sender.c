@@ -2948,6 +2948,8 @@ int picoquic_prepare_packet_ready(picoquic_cnx_t* cnx, picoquic_path_t* path_x, 
     int more_data = 0;
     int ack_sent = 0;
     int is_challenge_padding_needed = 0;
+    int data_repeat_queue_size = cnx->queue_data_repeat_tree.size;
+    int is_data_repeat_queue_changed = 0;
     int is_nominal_ack_path = (cnx->is_multipath_enabled) ?
         (path_x->is_nominal_ack_path || cnx->nb_paths == 1) : path_x == cnx->path[0];
 
@@ -3016,6 +3018,9 @@ int picoquic_prepare_packet_ready(picoquic_cnx_t* cnx, picoquic_path_t* path_x, 
         DBG_PRINTF("%s", "Retransmission check caused a disconnect");
     }
     else {
+        /* The loss detection above adds to the repeat queue. The code below removes from it. */
+        is_data_repeat_queue_changed = (cnx->queue_data_repeat_tree.size != data_repeat_queue_size);
+        data_repeat_queue_size = cnx->queue_data_repeat_tree.size;
         length = picoquic_predict_packet_header_length(
             cnx, packet_type, pkt_ctx);
         packet->ptype = packet_type;
@@ -3263,6 +3268,13 @@ int picoquic_prepare_packet_ready(picoquic_cnx_t* cnx, picoquic_path_t* path_x, 
                 }
             }
         } /* End of challenge verified */
+    }
+
+    /* A loss queued data, or a removal left data in the queue: that data can belong to another path.
+     * Select the path again. */
+    if (ret == 0 && cnx->is_multipath_enabled &&
+        (is_data_repeat_queue_changed || cnx->queue_data_repeat_tree.size != data_repeat_queue_size)) {
+        more_data = 1;
     }
 
     return picoquic_prepare_packet_ready_finish(cnx, path_x, packet, current_time, send_buffer, send_length, next_wake_time,

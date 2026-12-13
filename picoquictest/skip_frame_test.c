@@ -5068,7 +5068,7 @@ int dataqueue_packet_test_iterate(int test_id, picoquic_cnx_t* cnx, size_t buffe
     uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
     int more_data = 0;
     int is_pure_ack = 1;
-    uint8_t* next_bytes = picoquic_copy_stream_frames_for_retransmit(cnx, buffer, buffer + buffer_size, UINT64_MAX, &more_data, &is_pure_ack);
+    uint8_t* next_bytes = picoquic_copy_stream_frames_for_retransmit(cnx, NULL, buffer, buffer + buffer_size, UINT64_MAX, &more_data, &is_pure_ack);
 
     if (next_bytes == NULL) {
         DBG_PRINTF("Test %d, returns NULL", test_id);
@@ -5246,7 +5246,7 @@ int dataqueue_order_test(void)
     }
 
     for (size_t i = 0; ret == 0 && i < nb_specs; i++) {
-        picoquic_packet_t* packet = picoquic_first_data_repeat_packet(cnx);
+        picoquic_packet_t* packet = picoquic_first_data_repeat_packet(cnx, NULL);
         if (packet == NULL) {
             DBG_PRINTF("Queue empty at rank %zu", i);
             ret = -1;
@@ -5264,7 +5264,7 @@ int dataqueue_order_test(void)
         }
     }
 
-    if (ret == 0 && picoquic_first_data_repeat_packet(cnx) != NULL) {
+    if (ret == 0 && picoquic_first_data_repeat_packet(cnx, NULL) != NULL) {
         DBG_PRINTF("%s", "Queue not empty after dequeuing all packets");
         ret = -1;
     }
