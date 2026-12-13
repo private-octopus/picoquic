@@ -1558,6 +1558,17 @@ int c4_seed_resuming_test(void)
     return ret;
 }
 
+/* Send nb packets, then optionally ack them all, so the next ACK notification ends the era */
+static void c4_review_test_send(picoquic_cnx_t* cnx, uint64_t nb_packets, int ack_all)
+{
+    picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+
+    pkt_ctx->send_sequence += nb_packets;
+    if (ack_all) {
+        pkt_ctx->highest_acknowledged = pkt_ctx->send_sequence - 1;
+    }
+}
+
 /* A seed while nominal_max_rtt equals smoothed_rtt, as right after c4_enter_initial, must still
  * set delay_threshold: the first delay-based congestion signal divides by it. */
 int c4_seed_delay_threshold_test(void)
@@ -1583,6 +1594,7 @@ int c4_seed_delay_threshold_test(void)
 
         /* An RTT above nominal_max_rtt while resuming signals delay congestion. */
         memset(&ack_state, 0, sizeof(ack_state));
+        c4_review_test_send(cnx, 1, 1);
         ack_state.rtt_measurement = 2 * path_x->smoothed_rtt;
         cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement,
             &ack_state, simulated_time);
@@ -1621,6 +1633,7 @@ int c4_seed_backoff_test(void)
             &ack_state, simulated_time);
 
         memset(&ack_state, 0, sizeof(ack_state));
+        c4_review_test_send(cnx, 1, 1);
         ack_state.rtt_measurement = 2 * path_x->smoothed_rtt;
         cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement,
             &ack_state, simulated_time);
@@ -1685,17 +1698,6 @@ int c4_ecn_small_ack_test(void)
     picoquic_test_delete_minimal_cnx(&quic, &cnx);
 
     return ret;
-}
-
-/* Send nb packets, then optionally ack them all, so the next ACK notification ends the era */
-static void c4_review_test_send(picoquic_cnx_t* cnx, uint64_t nb_packets, int ack_all)
-{
-    picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
-
-    pkt_ctx->send_sequence += nb_packets;
-    if (ack_all) {
-        pkt_ctx->highest_acknowledged = pkt_ctx->send_sequence - 1;
-    }
 }
 
 static uint64_t c4_review_test_state(picoquic_cnx_t* cnx)
@@ -2187,6 +2189,97 @@ int c4_recovery_loss_test(void)
             if (c4_review_test_state(cnx) != state_after) {
                 DBG_PRINTF("c4 state %" PRIu64 " -> %" PRIu64 " on losses from the recovery flight",
                     state_after, c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Acknowledge all packets up to the specified number with that RTT, return the nominal max RTT */
+static uint64_t c4_push_rtt_test_ack(picoquic_cnx_t* cnx, uint64_t acked, uint64_t rtt, uint64_t* simulated_time)
+{
+    uint64_t state = 0;
+    uint64_t nominal_max_rtt = 0;
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    cnx->pkt_ctx[picoquic_packet_context_application].highest_acknowledged = acked;
+    cnx->path[0]->rtt_sample = rtt;
+    ack_state.rtt_measurement = rtt;
+    *simulated_time += 1000;
+    cnx->congestion_alg->alg_notify(cnx, cnx->path[0], picoquic_congestion_notification_rtt_measurement, &ack_state, *simulated_time);
+    cnx->congestion_alg->alg_notify(cnx, cnx->path[0], picoquic_congestion_notification_acknowledgement, &ack_state, *simulated_time);
+    cnx->congestion_alg->alg_observe(cnx->path[0], &state, &nominal_max_rtt);
+    return nominal_max_rtt;
+}
+
+/* A long RTT raises the max RTT if the packet was sent at or below the nominal rate. If the packet was sent
+ * in a push, it is a congestion signal, ignored in recovery. What matters is when the packet was sent, not acked. */
+int c4_push_rtt_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+        uint64_t push_first = 0;
+        uint64_t push_end = 0;
+        uint64_t max_rtt = 0;
+        uint64_t new_max_rtt = 0;
+
+        /* Allow probing: the sender is not limited by the application */
+        cnx->path[0]->last_time_acked_data_frame_sent = simulated_time;
+        cnx->path[0]->last_sender_limited_time = 0;
+        /* Cruise with half of the packets in flight at the end of each era, until C4 enters probing (3) */
+        for (int i = 0; i < 20 && c4_review_test_state(cnx) == 2; i++) {
+            c4_review_test_send(cnx, 8, 0);
+            max_rtt = c4_push_rtt_test_ack(cnx, pkt_ctx->send_sequence - 5, 50000, &simulated_time);
+        }
+        push_first = pkt_ctx->send_sequence;
+        c4_review_test_send(cnx, 8, 0);
+        push_end = pkt_ctx->send_sequence;
+        /* A long RTT for the last cruise packet is not a congestion signal */
+        (void)c4_push_rtt_test_ack(cnx, push_first - 1, max_rtt + 30000, &simulated_time);
+        if (c4_review_test_state(cnx) != 3) {
+            DBG_PRINTF("c4 state %" PRIu64 " after ACK of cruise packets, expected probing (3)", c4_review_test_state(cnx));
+            ret = -1;
+        }
+        else {
+            /* The first probing packet ends the era: the max RTT reflects the cruise packet, not that one */
+            new_max_rtt = c4_push_rtt_test_ack(cnx, push_first, max_rtt + 60000, &simulated_time);
+            if (c4_review_test_state(cnx) != 1 || new_max_rtt > max_rtt + 30000) {
+                DBG_PRINTF("c4 state %" PRIu64 " max RTT %" PRIu64 " after ACK of probing packet, was %" PRIu64,
+                    c4_review_test_state(cnx), new_max_rtt, max_rtt);
+                ret = -1;
+            }
+        }
+        if (ret == 0) {
+            /* In recovery, neither a signal nor a reason to raise the max RTT */
+            max_rtt = new_max_rtt;
+            c4_review_test_send(cnx, 8, 0);
+            (void)c4_push_rtt_test_ack(cnx, push_end - 1, max_rtt + 60000, &simulated_time);
+            new_max_rtt = c4_push_rtt_test_ack(cnx, push_end, max_rtt - 10000, &simulated_time);
+            if (c4_review_test_state(cnx) != 2 || new_max_rtt > max_rtt) {
+                DBG_PRINTF("c4 state %" PRIu64 " max RTT %" PRIu64 " after recovery, was %" PRIu64,
+                    c4_review_test_state(cnx), new_max_rtt, max_rtt);
+                ret = -1;
+            }
+        }
+        if (ret == 0) {
+            /* For packets sent in recovery, a long RTT raises the max RTT */
+            max_rtt = new_max_rtt;
+            c4_review_test_send(cnx, 8, 0);
+            new_max_rtt = c4_push_rtt_test_ack(cnx, pkt_ctx->send_sequence - 1, max_rtt + 30000, &simulated_time);
+            if (c4_review_test_state(cnx) == 1 || new_max_rtt != max_rtt + 30000) {
+                DBG_PRINTF("c4 state %" PRIu64 " max RTT %" PRIu64 " after cruising, was %" PRIu64,
+                    c4_review_test_state(cnx), new_max_rtt, max_rtt);
                 ret = -1;
             }
         }
