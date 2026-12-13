@@ -735,6 +735,7 @@ int c4_ecn_reordered_ack_test(void);
 int c4_ecn_incomplete_sample_test(void);
 int c4_recovery_loss_test(void);
 int c4_probe_loss_window_test(void);
+int c4_initial_growth_test(void);
 int prague_notify_test(void);
 int prague_ecn_recovery_test(void);
 int cubic_abe_test(void);
