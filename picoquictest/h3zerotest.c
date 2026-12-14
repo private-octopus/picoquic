@@ -5944,7 +5944,7 @@ static int h3zero_stream_end_one(stream_end_case_t end_case)
     uint64_t loss_mask = 0;
     picoquic_test_tls_api_ctx_t* test_ctx = NULL;
     picoquic_connection_id_t initial_cid = { {0x24, 0x54, 0xe9, 0xd0, 0, 0, 0, 0}, 8 };
-    picohttp_server_path_item_t path_table[1] = { { "/baton", 6, wt_baton_callback, NULL, "webtransport", 12 } };
+    picohttp_server_path_item_t path_item = { 0 };
     picohttp_server_parameters_t server_param = { 0 };
     uint64_t first_stream = (end_case == stream_end_reset_unidir) ? 2 : 0;
     uint64_t nb_streams_before = 0;
@@ -5952,7 +5952,12 @@ static int h3zero_stream_end_one(stream_end_case_t end_case)
     int ret = 0;
 
     initial_cid.id[4] = (uint8_t)end_case;
-    server_param.path_table = path_table;
+    path_item.path = "/baton";
+    path_item.path_length = 6;
+    path_item.path_callback = wt_baton_callback;
+    path_item.connect_protocol = "webtransport";
+    path_item.connect_protocol_length = 12;
+    server_param.path_table = &path_item;
     server_param.path_table_nb = 1;
 
     ret = tls_api_init_ctx_ex(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
