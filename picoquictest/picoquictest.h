@@ -898,6 +898,7 @@ int multipath_stream_af_backup_test(void);
 int multipath_stream_af_repeat_test(void);
 int multipath_stream_af_break_test(void);
 int multipath_stream_af_backup_loss_test(void);
+int multipath_stream_af_promote_test(void);
 int multipath_standup_test(void);
 int multipath_discovery_test(void);
 int multipath_keep_alive_test(void);

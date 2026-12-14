@@ -272,6 +272,12 @@ static test_api_stream_desc_t test_scenario_multipath_af_single[] = {
     { 4, 0, 257, 1000000 }
 };
 
+/* Stream 4 is pinned to the backup path and ends late. Stream 8 has no affinity and ends early. */
+static test_api_stream_desc_t test_scenario_multipath_af_promote[] = {
+    { 4, 0, 257, 6000000 },
+    { 8, 0, 257, 820000 }
+};
+
 static test_api_stream_desc_t test_scenario_multipath_long[] = {
     { 4, 0, 257, 1000000 },
     { 8, 0, 257, 1000000 },
@@ -1575,6 +1581,7 @@ typedef enum {
     multipath_test_stream_af_repeat,
     multipath_test_stream_af_break,
     multipath_test_stream_af_backup_loss,
+    multipath_test_stream_af_promote,
 } multipath_test_enum_t;
 
 #ifdef _WINDOWS
@@ -2245,6 +2252,64 @@ static int multipath_test_flood_challenges(picoquic_test_tls_api_ctx_t* test_ctx
     return ret;
 }
 
+static void multipath_test_drop_queued_packets(picoquictest_sim_link_t* link)
+{
+    picoquictest_sim_packet_t* packet;
+
+    while ((packet = link->first_packet) != NULL) {
+        link->first_packet = packet->next_packet;
+        link->packets_dropped++;
+        free(packet);
+    }
+    link->last_packet = NULL;
+}
+
+/* Break path 0 just after the server sends the last byte of stream 8, which has no affinity.
+ * Stream 4 is pinned to the backup path 1 and still sends, but the lost data of stream 8 must not wait. */
+static int multipath_test_af_promote_break(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t* simulated_time)
+{
+    int ret = 0;
+    uint64_t time_limit = *simulated_time + 3000000;
+    picoquic_stream_head_t* stream = NULL;
+    test_api_stream_t* stream_8 = &test_ctx->test_stream[1];
+    test_api_stream_t* stream_4 = &test_ctx->test_stream[0];
+
+    while (ret == 0 && *simulated_time < time_limit &&
+        ((stream = picoquic_find_stream(test_ctx->cnx_server, 8)) == NULL || !stream->fin_sent)) {
+        int was_active = 0;
+        ret = tls_api_one_sim_round(test_ctx, simulated_time, 0, &was_active);
+    }
+    if (ret == 0 && (stream == NULL || !stream->fin_sent || stream_8->r_recv_nb >= stream_8->r_len)) {
+        DBG_PRINTF("%s", "Stream 8 is not fully sent, or already received, before the break.");
+        ret = -1;
+    }
+    else if (ret == 0 && (test_ctx->cnx_server->nb_paths < 2 || !test_ctx->cnx_server->path[1]->path_is_backup)) {
+        DBG_PRINTF("%s", "Path 1 is not a backup path before the break.");
+        ret = -1;
+    }
+    if (ret == 0) {
+        /* The packets on the link are lost too */
+        multipath_test_drop_queued_packets(test_ctx->s_to_c_link);
+        multipath_test_drop_queued_packets(test_ctx->c_to_s_link);
+        multipath_test_kill_links(test_ctx, 0);
+        time_limit = *simulated_time + 1000000;
+        while (ret == 0 && *simulated_time < time_limit && stream_8->r_recv_nb < stream_8->r_len) {
+            int was_active = 0;
+            ret = tls_api_one_sim_round(test_ctx, simulated_time, 0, &was_active);
+        }
+        if (ret == 0 && stream_8->r_recv_nb < stream_8->r_len) {
+            DBG_PRINTF("One second after the break, stream 8 has %" PRIu64 " of %" PRIu64 " bytes.",
+                (uint64_t)stream_8->r_recv_nb, (uint64_t)stream_8->r_len);
+            ret = -1;
+        }
+        else if (ret == 0 && stream_4->r_recv_nb >= stream_4->r_len) {
+            DBG_PRINTF("%s", "Stream 4 ended before stream 8, so the backup path did not stay pinned.");
+            ret = -1;
+        }
+    }
+    return ret;
+}
+
 int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t test_id)
 {
     uint64_t simulated_time = 0;
@@ -2375,6 +2440,8 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         } else if (test_id == multipath_test_stream_af_repeat || test_id == multipath_test_stream_af_break ||
             test_id == multipath_test_stream_af_backup_loss) {
             ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_multipath_af_single, sizeof(test_scenario_multipath_af_single));
+        } else if (test_id == multipath_test_stream_af_promote) {
+            ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_multipath_af_promote, sizeof(test_scenario_multipath_af_promote));
         } else {
             ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_multipath, sizeof(test_scenario_multipath));
         }
@@ -2537,7 +2604,8 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
             test_id == multipath_test_standup) {
             ret = picoquic_set_path_status(test_ctx->cnx_client, 1, picoquic_path_status_backup);
         }
-        else if (test_id == multipath_test_stream_af_backup || test_id == multipath_test_stream_af_backup_loss) {
+        else if (test_id == multipath_test_stream_af_backup || test_id == multipath_test_stream_af_backup_loss ||
+            test_id == multipath_test_stream_af_promote) {
             /* Path 1 is marked backup, but stream 4's affinity is pinned to it anyway.
              * Affinity should win: the stream's data must still go out on path 1. */
             ret = picoquic_set_path_status(test_ctx->cnx_client, 1, picoquic_path_status_backup);
@@ -2552,6 +2620,10 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
                 test_ctx->s_to_c_link_2->loss_mask = &loss_mask_backup;
             }
         }
+    }
+
+    if (ret == 0 && test_id == multipath_test_stream_af_promote) {
+        ret = multipath_test_af_promote_break(test_ctx, &simulated_time);
     }
 
     if (ret == 0 && (test_id == multipath_test_drop_first || test_id == multipath_test_drop_second ||
@@ -3822,6 +3894,13 @@ int multipath_stream_af_backup_loss_test(void)
     uint64_t max_completion_microsec = 5500000;
 
     return multipath_test_one(max_completion_microsec, multipath_test_stream_af_backup_loss);
+}
+
+int multipath_stream_af_promote_test(void)
+{
+    uint64_t max_completion_microsec = 6200000;
+
+    return multipath_test_one(max_completion_microsec, multipath_test_stream_af_promote);
 }
 
 int multipath_stream_af_backup_test(void)

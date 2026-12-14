@@ -483,6 +483,7 @@ int picoquic_verify_path_available(picoquic_cnx_t* cnx, picoquic_path_t** next_p
     int nb_available = 0;
     uint64_t best_available_retransmit = UINT64_MAX;
     uint64_t best_backup_retransmit = UINT64_MAX;
+    uint64_t best_non_backup_retransmit = UINT64_MAX;
     picoquic_stream_head_t* next_stream = picoquic_find_ready_stream(cnx);
 
     *min_retransmit = 0;
@@ -495,20 +496,18 @@ int picoquic_verify_path_available(picoquic_cnx_t* cnx, picoquic_path_t** next_p
             if (cnx->congestion_alg != NULL && path_x->congestion_alg_state == NULL) {
                 cnx->congestion_alg->alg_init(path_x, cnx->congestion_alg_option_string, current_time);
             }
-            /* track the available paths. A backup path that the next ready stream, or lost
-             * data to send again, is explicitly pinned to (picoquic_set_stream_path_affinity) is treated as
-             * available here, not backup: affinity is a deliberate per-stream override,
-             * and letting it fall into the backup bucket means it would only ever be
-             * picked via the retransmit-count promotion below, never because the stream
-             * is waiting on it. */
-            if (path_x->path_is_backup && !picoquic_is_backup_path_pinned(path_x, next_stream)) {
+            /* Every backup path is a promotion candidate. A backup path with pinned data
+             * (picoquic_set_stream_path_affinity) is also available, so that the pinned data does not wait. */
+            if (path_x->path_is_backup) {
                 if (backup_index < 0 || path_x->nb_retransmit < best_backup_retransmit) {
                     best_backup_retransmit = path_x->nb_retransmit;
                     backup_index = path_index;
                 }
             }
-            else
-            {
+            else if (path_x->nb_retransmit < best_non_backup_retransmit) {
+                best_non_backup_retransmit = path_x->nb_retransmit;
+            }
+            if (!path_x->path_is_backup || picoquic_is_backup_path_pinned(path_x, next_stream)) {
                 if (path_x->nb_retransmit < best_available_retransmit) {
                     best_available_retransmit = path_x->nb_retransmit;
                     *next_path = path_x;
@@ -518,7 +517,9 @@ int picoquic_verify_path_available(picoquic_cnx_t* cnx, picoquic_path_t** next_p
             }
         }
     }
-    if (best_available_retransmit > 0 && best_backup_retransmit < best_available_retransmit) {
+    /* Promote the best backup path if every path that is not backup is in PTO mode, with a higher nb_retransmit
+     * than that backup path. Pinned data does not change this decision. */
+    if (best_non_backup_retransmit > 0 && best_backup_retransmit < best_non_backup_retransmit) {
         cnx->path[backup_index]->path_is_backup = 0;
         *next_path = cnx->path[backup_index];
         nb_available = 1;

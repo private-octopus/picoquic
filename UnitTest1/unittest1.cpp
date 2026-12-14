@@ -5150,6 +5150,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(multipath_stream_af_promote) {
+            int ret = multipath_stream_af_promote_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(multipath_standup) {
             int ret = multipath_standup_test();
 
