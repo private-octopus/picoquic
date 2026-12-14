@@ -2297,6 +2297,98 @@ int c4_probe_loss_window_test(void)
     return ret;
 }
 
+/* Feed C4 one RTT sample and one ACK every 5 ms, return the pacing rate as a percentage of the bandwidth */
+static uint64_t c4_initial_growth_feed(picoquic_cnx_t* cnx, int nb_acks, uint64_t rate, uint64_t delivered, uint64_t* simulated_time)
+{
+    picoquic_path_t* path_x = cnx->path[0];
+    picoquic_per_ack_state_t ack_state = { 0 };
+
+    path_x->bandwidth_estimate = rate;
+    ack_state.nb_bytes_acknowledged = 1000;
+    ack_state.nb_bytes_delivered_since_packet_sent = delivered;
+    for (int i = 0; i < nb_acks; i++) {
+        *simulated_time += 5000;
+        /* High delay jitter, which should not matter */
+        ack_state.rtt_measurement = ((i & 1) == 0) ? 40000 : 80000;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement, &ack_state, *simulated_time);
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, &ack_state, *simulated_time);
+    }
+    return (100 * path_x->pacing.rate + rate / 2) / rate;
+}
+
+/* In Initial, the pacing follows the growth obtained from the push, and lack of growth ends Initial.
+ * This only depends on the growth per quarter-RTT interval, not on the eras or on the RTT samples.
+ */
+int c4_initial_growth_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 1000000;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t rate = 500000;
+        uint64_t pacing = 0;
+
+        picoquic_set_congestion_algorithm(cnx, c4_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+        path_x->smoothed_rtt = 40000;
+        path_x->rtt_min = 40000;
+        /* An interval lasts 3 ACKs. If the rate doubles every RTT, keep pacing at twice the nominal rate */
+        for (int i = 0; ret == 0 && i < 12; i++) {
+            rate += rate / 5;
+            pacing = c4_initial_growth_feed(cnx, 3, rate, 10000000, &simulated_time);
+            if (pacing != 200 || c4_review_test_state(cnx) != 0) {
+                DBG_PRINTF("Fast growth, step %d: pacing %" PRIu64 "%%, c4 state %" PRIu64, i, pacing, c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+        /* If it grows by about half per RTT, slow down but stay in Initial */
+        for (int i = 0; ret == 0 && i < 12; i++) {
+            rate += rate / 10;
+            pacing = c4_initial_growth_feed(cnx, 3, rate, 10000000, &simulated_time);
+            if (c4_review_test_state(cnx) != 0) {
+                DBG_PRINTF("Slow growth, step %d: c4 state %" PRIu64, i, c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+        if (ret == 0 && (pacing <= 120 || pacing >= 190)) {
+            DBG_PRINTF("Slow growth: pacing %" PRIu64 "%%", pacing);
+            ret = -1;
+        }
+        /* If the application does not send enough to prove anything, stay in Initial */
+        if (ret == 0) {
+            pacing = c4_initial_growth_feed(cnx, 60, rate, 1000, &simulated_time);
+            if (pacing != 113 || c4_review_test_state(cnx) != 0) {
+                DBG_PRINTF("App limited: pacing %" PRIu64 "%%, c4 state %" PRIu64, pacing, c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+        /* If the push is real, exit after 4 intervals without growth, even if an era ends just before the last one */
+        for (int i = 0; ret == 0 && i < 3; i++) {
+            const int nb_acks[3] = { 8, 1, 1 };
+            const uint64_t delivered[3] = { 10000000, 10000000, 1000 };
+            uint64_t expected_state = (i == 2) ? 1 : 0;
+
+            if (i == 1) {
+                c4_review_test_send(cnx, 10, 1);
+            }
+            (void)c4_initial_growth_feed(cnx, nb_acks[i], rate, delivered[i], &simulated_time);
+            if (c4_review_test_state(cnx) != expected_state) {
+                DBG_PRINTF("No growth, step %d: c4 state %" PRIu64 ", expected %" PRIu64, i, c4_review_test_state(cnx), expected_state);
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 /* Exercise two prague paths that no other test reaches: the per-path sequence numbers used in
  * multipath mode (picoquic_cc_get_sequence_number's alternate branch), and an explicit reset
  * notification (e.g. sent on PMTU blackhole recovery). */

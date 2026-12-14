@@ -762,6 +762,7 @@ static const picoquic_test_def_t test_table[] = {
     { "c4_ecn_incomplete_sample", c4_ecn_incomplete_sample_test },
     { "c4_recovery_loss", c4_recovery_loss_test },
     { "c4_probe_loss_window", c4_probe_loss_window_test },
+    { "c4_initial_growth", c4_initial_growth_test },
     { "prague_notify", prague_notify_test },
     { "prague_ecn_recovery", prague_ecn_recovery_test },
     { "cubic_abe", cubic_abe_test },
