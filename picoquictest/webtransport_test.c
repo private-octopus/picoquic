@@ -2015,3 +2015,191 @@ int picowt_send_close_session_already_closed_test(void)
 
     return ret;
 }
+
+/* The FIN of a CONNECT stream ends the session, however the client sends it:
+ * the server application gets all the data, then exactly one FIN, and the
+ * connection can accept another session. */
+typedef enum {
+    connect_fin_bare = 0,
+    connect_fin_with_connect,
+    connect_fin_with_capsule,
+    connect_fin_after_capsule,
+    connect_fin_split_capsule,
+    connect_fin_then_empty_frame,
+    connect_fin_nb_cases
+} connect_fin_case_t;
+
+typedef struct st_connect_fin_ctx_t {
+    int nb_connect;
+    int nb_fin;
+    int nb_after_fin;
+    size_t nb_bytes;
+} connect_fin_ctx_t;
+
+static int connect_fin_callback(picoquic_cnx_t* cnx,
+    uint8_t* UNUSED(bytes), size_t length,
+    picohttp_call_back_event_t event,
+    struct st_h3zero_stream_ctx_t* stream_ctx,
+    void* path_app_ctx)
+{
+    connect_fin_ctx_t* fin_ctx = (connect_fin_ctx_t*)path_app_ctx;
+#ifdef _WINDOWS
+    UNREFERENCED_PARAMETER(bytes);
+#endif
+
+    if (event == picohttp_callback_connect) {
+        fin_ctx->nb_connect++;
+    }
+    else if (event == picohttp_callback_post_data || event == picohttp_callback_post_fin) {
+        fin_ctx->nb_bytes += length;
+        if (fin_ctx->nb_fin >= fin_ctx->nb_connect) {
+            fin_ctx->nb_after_fin++;
+        }
+        if (event == picohttp_callback_post_fin) {
+            fin_ctx->nb_fin++;
+            picowt_deregister(cnx, (h3zero_callback_ctx_t*)picoquic_get_callback_context(cnx), stream_ctx);
+        }
+    }
+    return 0;
+}
+
+static int connect_fin_client_callback(picoquic_cnx_t* UNUSED(cnx),
+    uint64_t UNUSED(stream_id), uint8_t* UNUSED(bytes), size_t UNUSED(length),
+    picoquic_call_back_event_t UNUSED(fin_or_event), void* UNUSED(callback_ctx), void* UNUSED(stream_ctx))
+{
+#ifdef _WINDOWS
+    UNREFERENCED_PARAMETER(cnx);
+    UNREFERENCED_PARAMETER(stream_id);
+    UNREFERENCED_PARAMETER(bytes);
+    UNREFERENCED_PARAMETER(length);
+    UNREFERENCED_PARAMETER(fin_or_event);
+    UNREFERENCED_PARAMETER(callback_ctx);
+    UNREFERENCED_PARAMETER(stream_ctx);
+#endif
+    return 0;
+}
+
+/* Open a session on a new stream, and close it as specified */
+static int connect_fin_one_session(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t* simulated_time,
+    connect_fin_case_t fin_case, uint64_t stream_id)
+{
+    const uint64_t delay = 200000;
+    /* Capsule CLOSE_WEBTRANSPORT_SESSION, error code 0, in one or two data frames, or followed by an empty one */
+    const uint8_t capsule[] = { h3zero_frame_data, 7, 0x68, 0x43, 4, 0, 0, 0, 0 };
+    const uint8_t split_capsule[] = { h3zero_frame_data, 3, 0x68, 0x43, 4, h3zero_frame_data, 4, 0, 0, 0, 0 };
+    const uint8_t capsule_then_empty[] = { h3zero_frame_data, 7, 0x68, 0x43, 4, 0, 0, 0, 0, h3zero_frame_data, 0 };
+    uint8_t buffer[512];
+    uint8_t* bytes = buffer + 3;
+    uint8_t* bytes_max = buffer + sizeof(buffer);
+    picoquic_cnx_t* cnx = test_ctx->cnx_client;
+    int ret = 0;
+
+    bytes = h3zero_create_connect_header_frame(bytes, bytes_max, PICOQUIC_TEST_SNI,
+        (const uint8_t*)"/fin", 4, "webtransport", NULL, NULL, NULL);
+    if (bytes == NULL) {
+        ret = -1;
+    }
+    else {
+        size_t frame_length = bytes - buffer - 3;
+        buffer[0] = h3zero_frame_header;
+        buffer[1] = (uint8_t)((frame_length >> 8) | 0x40);
+        buffer[2] = (uint8_t)(frame_length & 0xFF);
+        ret = picoquic_add_to_stream(cnx, stream_id, buffer, bytes - buffer, fin_case == connect_fin_with_connect);
+    }
+    if (ret == 0) {
+        ret = tls_api_wait_for_timeout(test_ctx, simulated_time, delay);
+    }
+    if (ret == 0) {
+        switch (fin_case) {
+        case connect_fin_bare:
+            ret = picoquic_add_to_stream(cnx, stream_id, NULL, 0, 1);
+            break;
+        case connect_fin_with_capsule:
+            ret = picoquic_add_to_stream(cnx, stream_id, capsule, sizeof(capsule), 1);
+            break;
+        case connect_fin_after_capsule:
+            if ((ret = picoquic_add_to_stream(cnx, stream_id, capsule, sizeof(capsule), 0)) == 0 &&
+                (ret = tls_api_wait_for_timeout(test_ctx, simulated_time, delay)) == 0) {
+                ret = picoquic_add_to_stream(cnx, stream_id, NULL, 0, 1);
+            }
+            break;
+        case connect_fin_split_capsule:
+            ret = picoquic_add_to_stream(cnx, stream_id, split_capsule, sizeof(split_capsule), 1);
+            break;
+        case connect_fin_then_empty_frame:
+            ret = picoquic_add_to_stream(cnx, stream_id, capsule_then_empty, sizeof(capsule_then_empty), 1);
+            break;
+        default:
+            break;
+        }
+    }
+    if (ret == 0) {
+        ret = tls_api_wait_for_timeout(test_ctx, simulated_time, delay);
+    }
+    return ret;
+}
+
+static int connect_fin_one(connect_fin_case_t fin_case)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_connection_id_t initial_cid = { {0xc0, 0x44, 0xec, 0xf1, 0, 0, 0, 0}, 8 };
+    connect_fin_ctx_t fin_ctx = { 0 };
+    picohttp_server_path_item_t path_item = { 0 };
+    picohttp_server_parameters_t server_param = { 0 };
+    const int nb_sessions = 2;
+    size_t expected_bytes = (fin_case == connect_fin_bare || fin_case == connect_fin_with_connect) ? 0 : 7 * (size_t)nb_sessions;
+    int ret = 0;
+
+    initial_cid.id[4] = (uint8_t)fin_case;
+    path_item.path = "/fin";
+    path_item.path_length = 4;
+    path_item.path_callback = connect_fin_callback;
+    path_item.path_app_ctx = &fin_ctx;
+    path_item.connect_protocol = "webtransport";
+    path_item.connect_protocol_length = 12;
+    server_param.path_table = &path_item;
+    server_param.path_table_nb = 1;
+
+    ret = tls_api_init_ctx_ex(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOHTTP_ALPN_H3_LATEST, &simulated_time, NULL, NULL, 0, 1, 0, &initial_cid);
+    if (ret == 0 && (test_ctx == NULL || test_ctx->cnx_client == NULL || test_ctx->qserver == NULL)) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        picoquic_set_alpn_select_fn_v2(test_ctx->qserver, picoquic_demo_server_callback_select_alpn);
+        picoquic_set_default_callback(test_ctx->qserver, h3zero_callback, &server_param);
+        picoquic_set_callback(test_ctx->cnx_client, connect_fin_client_callback, NULL);
+        ret = picoquic_start_client_cnx(test_ctx->cnx_client);
+    }
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    for (int i = 0; ret == 0 && i < nb_sessions; i++) {
+        ret = connect_fin_one_session(test_ctx, &simulated_time, fin_case, 4 * (uint64_t)i);
+    }
+    if (ret == 0 && (fin_ctx.nb_connect != nb_sessions || fin_ctx.nb_fin != nb_sessions ||
+        fin_ctx.nb_after_fin != 0 || fin_ctx.nb_bytes != expected_bytes)) {
+        DBG_PRINTF("Case %d, %d sessions, %d FIN, %d events after FIN, %zu bytes", (int)fin_case,
+            fin_ctx.nb_connect, fin_ctx.nb_fin, fin_ctx.nb_after_fin, fin_ctx.nb_bytes);
+        ret = -1;
+    }
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+int picowt_connect_fin_test(void)
+{
+    int ret = 0;
+
+    for (int i = 0; i < (int)connect_fin_nb_cases; i++) {
+        if (connect_fin_one((connect_fin_case_t)i) != 0) {
+            DBG_PRINTF("Connect FIN test case %d fails", i);
+            ret = -1;
+        }
+    }
+    return ret;
+}
