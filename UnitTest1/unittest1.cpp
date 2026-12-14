@@ -4218,6 +4218,18 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(c4_stale_peak_rate) {
+            int ret = c4_stale_peak_rate_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(cubic_stale_peak_rate) {
+            int ret = cubic_stale_peak_rate_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(c4_ecn_partial_sample) {
             int ret = c4_ecn_partial_sample_test();
 

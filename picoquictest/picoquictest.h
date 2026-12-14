@@ -729,6 +729,8 @@ int c4_ecn_small_ack_test(void);
 int c4_ecn_split_ack_test(void);
 int c4_ecn_partial_sample_test(void);
 int c4_app_limited_exit_test(void);
+int c4_stale_peak_rate_test(void);
+int cubic_stale_peak_rate_test(void);
 int c4_ecn_recovery_ack_test(void);
 int c4_ecn_reset_baseline_test(void);
 int c4_ecn_reordered_ack_test(void);
