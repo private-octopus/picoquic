@@ -873,10 +873,10 @@ void picowt_deregister(picoquic_cnx_t* cnx,
     control_stream_ctx->path_callback = NULL;
     control_stream_ctx->path_callback_ctx = NULL;
     if (!control_stream_ctx->ps.stream_state.is_fin_sent) {
-        picoquic_add_to_stream(cnx, control_stream_ctx->stream_id, NULL, 0, 1);
+        (void)picoquic_add_to_stream_with_ctx(cnx, control_stream_ctx->stream_id, NULL, 0, 1, control_stream_ctx);
         control_stream_ctx->ps.stream_state.is_fin_sent = 1;
     }
-    picoquic_unlink_app_stream_ctx(cnx, control_stream_ctx->stream_id);
+    /* The control stream remains linked to its context, which is deleted when the stream is released. */
     /* Then reduce the count of concurrent wt_connections */
     picowt_uncount_session(h3_ctx, control_stream_ctx);
 

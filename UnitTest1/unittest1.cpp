@@ -5453,6 +5453,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(h3zero_stream_end) {
+            int ret = h3zero_stream_end_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(h3zero_uri) {
             int ret = h3zero_uri_test();
 
