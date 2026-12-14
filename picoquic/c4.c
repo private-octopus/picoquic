@@ -1093,11 +1093,6 @@ void c4_update_min_max_rtt(c4_state_t* c4_state)
         /* Recompute the delay threshold as the max RTT was updated. */
         c4_state->delay_threshold = c4_delay_threshold(c4_state);
     }
-    else if (c4_state->nominal_max_rtt == 0) {
-        /* Initialize the max RTT and the delay threshold. */
-        c4_state->nominal_max_rtt = c4_state->era_max_rtt;
-        c4_state->delay_threshold = c4_delay_threshold(c4_state);
-    }
 
     if (c4_state->nominal_max_rtt < C4_MAX_RTT_MIN) {
         c4_state->backlog_1024 = 0;
