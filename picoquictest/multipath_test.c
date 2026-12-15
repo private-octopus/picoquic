@@ -267,6 +267,17 @@ static test_api_stream_desc_t test_scenario_multipath_af_backup[] = {
     { 8, 0, 257, 1000000 }
 };
 
+/* A single stream, so that stream data on the other path can only be lost data of stream 4. */
+static test_api_stream_desc_t test_scenario_multipath_af_single[] = {
+    { 4, 0, 257, 1000000 }
+};
+
+/* Stream 4 is pinned to the backup path and ends late. Stream 8 has no affinity and ends early. */
+static test_api_stream_desc_t test_scenario_multipath_af_promote[] = {
+    { 4, 0, 257, 6000000 },
+    { 8, 0, 257, 820000 }
+};
+
 static test_api_stream_desc_t test_scenario_multipath_long[] = {
     { 4, 0, 257, 1000000 },
     { 8, 0, 257, 1000000 },
@@ -1567,6 +1578,10 @@ typedef enum {
     multipath_test_abandon_unused,
     multipath_test_ack_break,
     multipath_test_ack_break_c2s,
+    multipath_test_stream_af_repeat,
+    multipath_test_stream_af_break,
+    multipath_test_stream_af_backup_loss,
+    multipath_test_stream_af_promote,
 } multipath_test_enum_t;
 
 #ifdef _WINDOWS
@@ -2237,10 +2252,69 @@ static int multipath_test_flood_challenges(picoquic_test_tls_api_ctx_t* test_ctx
     return ret;
 }
 
+static void multipath_test_drop_queued_packets(picoquictest_sim_link_t* link)
+{
+    picoquictest_sim_packet_t* packet;
+
+    while ((packet = link->first_packet) != NULL) {
+        link->first_packet = packet->next_packet;
+        link->packets_dropped++;
+        free(packet);
+    }
+    link->last_packet = NULL;
+}
+
+/* Break path 0 just after the server sends the last byte of stream 8, which has no affinity.
+ * Stream 4 is pinned to the backup path 1 and still sends, but the lost data of stream 8 must not wait. */
+static int multipath_test_af_promote_break(picoquic_test_tls_api_ctx_t* test_ctx, uint64_t* simulated_time)
+{
+    int ret = 0;
+    uint64_t time_limit = *simulated_time + 3000000;
+    picoquic_stream_head_t* stream = NULL;
+    test_api_stream_t* stream_8 = &test_ctx->test_stream[1];
+    test_api_stream_t* stream_4 = &test_ctx->test_stream[0];
+
+    while (ret == 0 && *simulated_time < time_limit &&
+        ((stream = picoquic_find_stream(test_ctx->cnx_server, 8)) == NULL || !stream->fin_sent)) {
+        int was_active = 0;
+        ret = tls_api_one_sim_round(test_ctx, simulated_time, 0, &was_active);
+    }
+    if (ret == 0 && (stream == NULL || !stream->fin_sent || stream_8->r_recv_nb >= stream_8->r_len)) {
+        DBG_PRINTF("%s", "Stream 8 is not fully sent, or already received, before the break.");
+        ret = -1;
+    }
+    else if (ret == 0 && (test_ctx->cnx_server->nb_paths < 2 || !test_ctx->cnx_server->path[1]->path_is_backup)) {
+        DBG_PRINTF("%s", "Path 1 is not a backup path before the break.");
+        ret = -1;
+    }
+    if (ret == 0) {
+        /* The packets on the link are lost too */
+        multipath_test_drop_queued_packets(test_ctx->s_to_c_link);
+        multipath_test_drop_queued_packets(test_ctx->c_to_s_link);
+        multipath_test_kill_links(test_ctx, 0);
+        time_limit = *simulated_time + 1000000;
+        while (ret == 0 && *simulated_time < time_limit && stream_8->r_recv_nb < stream_8->r_len) {
+            int was_active = 0;
+            ret = tls_api_one_sim_round(test_ctx, simulated_time, 0, &was_active);
+        }
+        if (ret == 0 && stream_8->r_recv_nb < stream_8->r_len) {
+            DBG_PRINTF("One second after the break, stream 8 has %" PRIu64 " of %" PRIu64 " bytes.",
+                (uint64_t)stream_8->r_recv_nb, (uint64_t)stream_8->r_len);
+            ret = -1;
+        }
+        else if (ret == 0 && stream_4->r_recv_nb >= stream_4->r_len) {
+            DBG_PRINTF("%s", "Stream 4 ended before stream 8, so the backup path did not stay pinned.");
+            ret = -1;
+        }
+    }
+    return ret;
+}
+
 int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t test_id)
 {
     uint64_t simulated_time = 0;
     uint64_t loss_mask = 0;
+    uint64_t loss_mask_backup = 0x0421084210842108ull; /* One packet in 5 */
     picoquic_test_tls_api_ctx_t* test_ctx = NULL;
     test_datagram_send_recv_ctx_t dg_ctx = { 0 };
     picoquic_connection_id_t initial_cid = { {0x1b, 0x11, 0xc0, 4, 5, 6, 7, 8}, 8 };
@@ -2363,6 +2437,11 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
             ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_multipath_long, sizeof(test_scenario_multipath_long));
         } else if (test_id == multipath_test_stream_af_backup) {
             ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_multipath_af_backup, sizeof(test_scenario_multipath_af_backup));
+        } else if (test_id == multipath_test_stream_af_repeat || test_id == multipath_test_stream_af_break ||
+            test_id == multipath_test_stream_af_backup_loss) {
+            ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_multipath_af_single, sizeof(test_scenario_multipath_af_single));
+        } else if (test_id == multipath_test_stream_af_promote) {
+            ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_multipath_af_promote, sizeof(test_scenario_multipath_af_promote));
         } else {
             ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_multipath, sizeof(test_scenario_multipath));
         }
@@ -2508,7 +2587,8 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
     }
      if (ret == 0){
         if (test_id == multipath_test_stream_af || test_id == multipath_test_ack_break ||
-            test_id == multipath_test_ack_break_c2s) {
+            test_id == multipath_test_ack_break_c2s || test_id == multipath_test_stream_af_repeat ||
+            test_id == multipath_test_stream_af_break) {
             /* On a slow path 0, wait until the request for stream 4 reaches the server */
             for (int i = 0; ret == 0 && i < 100 && picoquic_find_stream(test_ctx->cnx_server, 4) == NULL; i++) {
                 ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 10000);
@@ -2524,7 +2604,8 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
             test_id == multipath_test_standup) {
             ret = picoquic_set_path_status(test_ctx->cnx_client, 1, picoquic_path_status_backup);
         }
-        else if (test_id == multipath_test_stream_af_backup) {
+        else if (test_id == multipath_test_stream_af_backup || test_id == multipath_test_stream_af_backup_loss ||
+            test_id == multipath_test_stream_af_promote) {
             /* Path 1 is marked backup, but stream 4's affinity is pinned to it anyway.
              * Affinity should win: the stream's data must still go out on path 1. */
             ret = picoquic_set_path_status(test_ctx->cnx_client, 1, picoquic_path_status_backup);
@@ -2534,7 +2615,15 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
             if (ret != 0) {
                 DBG_PRINTF("Cannot set backup path and stream affinity, ret = %d", ret);
             }
+            if (test_id == multipath_test_stream_af_backup_loss) {
+                /* Server to client losses on the backup path, until the end of the transfer */
+                test_ctx->s_to_c_link_2->loss_mask = &loss_mask_backup;
+            }
         }
+    }
+
+    if (ret == 0 && test_id == multipath_test_stream_af_promote) {
+        ret = multipath_test_af_promote_break(test_ctx, &simulated_time);
     }
 
     if (ret == 0 && (test_id == multipath_test_drop_first || test_id == multipath_test_drop_second ||
@@ -2544,7 +2633,7 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         test_id == multipath_test_abandon || test_id == multipath_test_tunnel || test_id == multipath_test_break_both ||
         test_id == multipath_test_drop_first_c2s || test_id == multipath_test_drop_first_s2c ||
         test_id == multipath_test_nat_abandon || test_id == multipath_test_ack_break ||
-        test_id == multipath_test_ack_break_c2s)) {
+        test_id == multipath_test_ack_break_c2s || test_id == multipath_test_stream_af_break)) {
         /* If testing a final link drop before completion, perform a 
          * partial sending loop and then kill the initial link.
          * For the tunnel scenario, do the same but kill both links.
@@ -2626,9 +2715,36 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
                 multipath_test_kill_server_links(test_ctx, 0);
             } else {
                 multipath_test_kill_links(test_ctx, 
-                    (test_id == multipath_test_drop_first ||
+                    (test_id == multipath_test_drop_first || test_id == multipath_test_stream_af_break ||
                         test_id == multipath_test_standup) ? 0 : 1);
             }
+        }
+    }
+    if (ret == 0 && test_id == multipath_test_stream_af_break) {
+        /* One second later, path 0 is in PTO mode. The lost data of stream 4 must have arrived
+         * through path 1, and the stream stays pinned to path 0. */
+        picoquic_stream_head_t* stream = NULL;
+
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 1000000);
+        if (ret == 0 && ((stream = picoquic_find_stream(test_ctx->cnx_server, 4)) == NULL ||
+            stream->affinity_path != test_ctx->cnx_server->path[0])) {
+            DBG_PRINTF("%s", "Stream 4 is not pinned to server path 0 after the break.");
+            ret = -1;
+        }
+        else if (ret == 0 && (test_ctx->test_finished || test_ctx->cnx_server->path[0]->nb_losses_found == 0)) {
+            DBG_PRINTF("%s", "The transfer ended before the break, or server path 0 lost nothing.");
+            ret = -1;
+        }
+        else if (ret == 0 && test_ctx->test_stream[0].r_recv_nb < stream->sent_offset) {
+            DBG_PRINTF("Client received %" PRIu64 " bytes of the %" PRIu64 " sent on stream 4.",
+                (uint64_t)test_ctx->test_stream[0].r_recv_nb, stream->sent_offset);
+            ret = -1;
+        }
+        else if (ret == 0) {
+            /* The application moves the stream away from the broken path.
+             * picoquic_set_stream_path_affinity does not wake the connection, so the test wakes it. */
+            ret = picoquic_set_stream_path_affinity(test_ctx->cnx_server, 4, UINT64_MAX);
+            picoquic_reinsert_by_wake_time(test_ctx->qserver, test_ctx->cnx_server, simulated_time);
         }
     }
     /* For the "backup scenario", wait a small interval, then bring the path # 1 back up
@@ -2839,6 +2955,38 @@ int multipath_test_one(uint64_t max_completion_microsec, multipath_test_enum_t t
         else if (test_ctx->cnx_server->path[1]->delivered > 600000) {
             DBG_PRINTF("Too much data delivered on server path 1 (%" PRIu64 ").\n",
                 test_ctx->cnx_server->path[1]->delivered);
+            ret = -1;
+        }
+    }
+
+    if (ret == 0 && test_id == multipath_test_stream_af_backup_loss) {
+        /* Stream 4 is pinned to the backup path 1, so path 1 must resend its lost data */
+        if (test_ctx->cnx_server->nb_paths != 2) {
+            DBG_PRINTF("%d paths on server connection.", test_ctx->cnx_server->nb_paths);
+            ret = -1;
+        }
+        else if (test_ctx->cnx_server->path[1]->nb_losses_found == 0) {
+            DBG_PRINTF("%s", "No loss on server path 1, nothing to retransmit.");
+            ret = -1;
+        }
+        else if (test_ctx->cnx_server->path[0]->delivered > 50000) {
+            DBG_PRINTF("Too much data delivered on server path 0 (%" PRIu64 ").", test_ctx->cnx_server->path[0]->delivered);
+            ret = -1;
+        }
+    }
+
+    if (ret == 0 && test_id == multipath_test_stream_af_repeat) {
+        /* Stream 4 is pinned to path 0, so path 0 must resend its lost data */
+        if (test_ctx->cnx_server->nb_paths != 2) {
+            DBG_PRINTF("%d paths on server connection.", test_ctx->cnx_server->nb_paths);
+            ret = -1;
+        }
+        else if (test_ctx->cnx_server->path[0]->nb_losses_found == 0) {
+            DBG_PRINTF("%s", "No loss on server path 0, nothing to retransmit.");
+            ret = -1;
+        }
+        else if (test_ctx->cnx_server->path[1]->delivered > 10000) {
+            DBG_PRINTF("Too much data delivered on server path 1 (%" PRIu64 ").", test_ctx->cnx_server->path[1]->delivered);
             ret = -1;
         }
     }
@@ -3725,6 +3873,34 @@ int multipath_backup_test(void)
     uint64_t max_completion_microsec = 2000000;
 
     return multipath_test_one(max_completion_microsec, multipath_test_backup);
+}
+
+int multipath_stream_af_repeat_test(void)
+{
+    uint64_t max_completion_microsec = 1500000;
+
+    return multipath_test_one(max_completion_microsec, multipath_test_stream_af_repeat);
+}
+
+int multipath_stream_af_break_test(void)
+{
+    uint64_t max_completion_microsec = 2200000;
+
+    return multipath_test_one(max_completion_microsec, multipath_test_stream_af_break);
+}
+
+int multipath_stream_af_backup_loss_test(void)
+{
+    uint64_t max_completion_microsec = 5500000;
+
+    return multipath_test_one(max_completion_microsec, multipath_test_stream_af_backup_loss);
+}
+
+int multipath_stream_af_promote_test(void)
+{
+    uint64_t max_completion_microsec = 6200000;
+
+    return multipath_test_one(max_completion_microsec, multipath_test_stream_af_promote);
 }
 
 int multipath_stream_af_backup_test(void)

@@ -2097,11 +2097,11 @@ void picoquic_queue_data_repeat_packet(
     picoquic_cnx_t* cnx, picoquic_packet_t* packet);
 void picoquic_dequeue_data_repeat_packet(
     picoquic_cnx_t* cnx, picoquic_packet_t* packet);
-picoquic_packet_t* picoquic_first_data_repeat_packet(picoquic_cnx_t* cnx);
+picoquic_packet_t* picoquic_first_data_repeat_packet(picoquic_cnx_t* cnx, picoquic_path_t* path_x);
 uint8_t* picoquic_copy_stream_frame_for_retransmit(
     picoquic_cnx_t* cnx, picoquic_packet_t* packet,
     uint8_t* bytes_next, uint8_t* bytes_max);
-uint8_t* picoquic_copy_stream_frames_for_retransmit(picoquic_cnx_t* cnx,
+uint8_t* picoquic_copy_stream_frames_for_retransmit(picoquic_cnx_t* cnx, picoquic_path_t* path_x,
     uint8_t* bytes_next, uint8_t* bytes_max, uint64_t current_priority, int* more_data, int* is_pure_ack);
 /* Processing of packets considered lost: queueing frames
  * that need to be repeated as "misc" frames, setting the
