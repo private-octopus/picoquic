@@ -5068,7 +5068,8 @@ int dataqueue_packet_test_iterate(int test_id, picoquic_cnx_t* cnx, size_t buffe
     uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
     int more_data = 0;
     int is_pure_ack = 1;
-    uint8_t* next_bytes = picoquic_copy_stream_frames_for_retransmit(cnx, NULL, buffer, buffer + buffer_size, UINT64_MAX, &more_data, &is_pure_ack);
+    int try_again = 0;
+    uint8_t* next_bytes = picoquic_copy_stream_frames_for_retransmit(cnx, NULL, buffer, buffer + buffer_size, UINT64_MAX, &more_data, &is_pure_ack, &try_again);
 
     if (next_bytes == NULL) {
         DBG_PRINTF("Test %d, returns NULL", test_id);
@@ -5177,6 +5178,117 @@ int dataqueue_packet_test(void)
 
     if (qtest != NULL) {
         picoquic_free(qtest);
+    }
+    return ret;
+}
+
+/* Queue lost data of stream 12, which no longer exists, then prepare stream data and datagrams.
+ * If has_ready_stream, stream 8 has data at the default priority and must be sent.
+ * If not, nothing is sent and no_data_to_send is set. In both cases the lost data is dropped. */
+static int dataqueue_dead_stream_one(int has_ready_stream)
+{
+    picoquic_quic_t* qtest = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    struct sockaddr_in saddr;
+
+    memset(&saddr, 0, sizeof(struct sockaddr_in));
+    qtest = picoquic_create(8, NULL, NULL, NULL, NULL, picoquic_test_permissive_callback,
+        NULL, NULL, NULL, NULL, simulated_time, &simulated_time, NULL, NULL, 0);
+    if (qtest == NULL || (cnx = picoquic_create_cnx(qtest, picoquic_null_connection_id, picoquic_null_connection_id,
+        (struct sockaddr*)&saddr, simulated_time, 0, "test-sni", "test-alpn", 1)) == NULL) {
+        DBG_PRINTF("%s", "Cannot create the connection");
+        ret = -1;
+    }
+    else {
+        cnx->maxdata_remote = 0x10000;
+        cnx->max_streams_bidir_remote = 16;
+    }
+
+    if (ret == 0 && has_ready_stream) {
+        uint8_t data[256];
+        picoquic_stream_head_t* stream;
+
+        memset(data, 8, sizeof(data));
+        if ((ret = picoquic_add_to_stream(cnx, 8, data, sizeof(data), 1)) != 0 ||
+            (stream = picoquic_find_stream(cnx, 8)) == NULL) {
+            DBG_PRINTF("%s", "Cannot create stream 8");
+            ret = -1;
+        }
+        else {
+            stream->maxdata_remote = 0x10000;
+            picoquic_update_output_stream(cnx, stream);
+        }
+    }
+
+    if (ret == 0) {
+        picoquic_packet_t* packet = picoquic_create_packet(qtest);
+
+        if (packet == NULL || picoquic_find_stream(cnx, 12) != NULL) {
+            DBG_PRINTF("%s", "Cannot create the lost packet, or stream 12 exists");
+            ret = -1;
+        }
+        else {
+            (void)dataqueue_prepare_packet(packet, 1, 0, 12, 0, 256);
+            picoquic_queue_data_repeat_packet(cnx, packet);
+            if (cnx->queue_data_repeat_tree.size != 1) {
+                DBG_PRINTF("%s", "The lost packet is not queued");
+                ret = -1;
+            }
+        }
+    }
+
+    if (ret == 0) {
+        uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
+        uint8_t* bytes_next;
+        int more_data = 0;
+        int is_pure_ack = 1;
+        int no_data_to_send = 0;
+        uint64_t stream_id = UINT64_MAX;
+        uint64_t offset = 0;
+        size_t data_length = 0;
+        size_t consumed = 0;
+        int fin = 0;
+
+        bytes_next = picoquic_prepare_stream_and_datagrams(cnx, cnx->path[0], buffer, buffer + 1200, 1, UINT64_MAX,
+            &more_data, &is_pure_ack, &no_data_to_send, &ret);
+        if (ret != 0 || bytes_next == NULL) {
+            DBG_PRINTF("Prepare fails, ret = %d", ret);
+            ret = -1;
+        }
+        else if (cnx->queue_data_repeat_tree.size != 0) {
+            DBG_PRINTF("%s", "The lost data of stream 12 is still queued");
+            ret = -1;
+        }
+        else if (!has_ready_stream && (bytes_next != buffer || !no_data_to_send)) {
+            DBG_PRINTF("Without ready stream, %zu bytes sent, no_data_to_send = %d", (size_t)(bytes_next - buffer), no_data_to_send);
+            ret = -1;
+        }
+        else if (has_ready_stream && (bytes_next == buffer ||
+            picoquic_parse_stream_header(buffer, bytes_next - buffer, &stream_id, &offset, &data_length, &fin, &consumed) != 0 ||
+            stream_id != 8 || data_length != 256 || !fin)) {
+            DBG_PRINTF("Stream 8 not sent: %zu bytes, stream %" PRIu64 ", length %zu",
+                (size_t)(bytes_next - buffer), stream_id, data_length);
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_delete_cnx(cnx);
+    }
+    if (qtest != NULL) {
+        picoquic_free(qtest);
+    }
+    return ret;
+}
+
+int dataqueue_dead_stream_test(void)
+{
+    int ret = dataqueue_dead_stream_one(1);
+
+    if (ret == 0) {
+        ret = dataqueue_dead_stream_one(0);
     }
     return ret;
 }
