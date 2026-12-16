@@ -2276,7 +2276,7 @@ static uint64_t c4_push_rtt_test_ack(picoquic_cnx_t* cnx, uint64_t acked, uint64
 }
 
 /* A long RTT raises the max RTT if the packet was sent at or below the nominal rate. If the packet was sent
- * in a push, it is a congestion signal, ignored in recovery. What matters is when the packet was sent, not acked. */
+ * in a push, it is a congestion signal, also in recovery. What matters is when the packet was sent, not acked. */
 int c4_push_rtt_test(void)
 {
     int ret = 0;
@@ -2321,15 +2321,24 @@ int c4_push_rtt_test(void)
             }
         }
         if (ret == 0) {
-            /* In recovery, neither a signal nor a reason to raise the max RTT */
+            /* In recovery, a long RTT of a pushed packet is a congestion signal: recovery lasts one more era */
             max_rtt = new_max_rtt;
             c4_review_test_send(cnx, 8, 0);
             (void)c4_push_rtt_test_ack(cnx, push_end - 1, max_rtt + 60000, &simulated_time);
             new_max_rtt = c4_push_rtt_test_ack(cnx, push_end, max_rtt - 10000, &simulated_time);
-            if (c4_review_test_state(cnx) != 2 || new_max_rtt > max_rtt) {
-                DBG_PRINTF("c4 state %" PRIu64 " max RTT %" PRIu64 " after recovery, was %" PRIu64,
+            if (c4_review_test_state(cnx) != 1 || new_max_rtt > max_rtt) {
+                DBG_PRINTF("c4 state %" PRIu64 " max RTT %" PRIu64 " after delay signal in recovery, was %" PRIu64,
                     c4_review_test_state(cnx), new_max_rtt, max_rtt);
                 ret = -1;
+            }
+            else {
+                c4_review_test_send(cnx, 8, 0);
+                new_max_rtt = c4_push_rtt_test_ack(cnx, pkt_ctx->send_sequence - 1, max_rtt - 10000, &simulated_time);
+                if (c4_review_test_state(cnx) != 2 || new_max_rtt > max_rtt) {
+                    DBG_PRINTF("c4 state %" PRIu64 " max RTT %" PRIu64 " after recovery, was %" PRIu64,
+                        c4_review_test_state(cnx), new_max_rtt, max_rtt);
+                    ret = -1;
+                }
             }
         }
         if (ret == 0) {
@@ -2382,20 +2391,40 @@ int c4_push_rtt_test(void)
             }
         }
         if (ret == 0) {
-            /* A long RTT for a packet of that push is a congestion signal, and does not raise the max RTT */
+            /* A long RTT for a packet of that push is a congestion signal, and does not raise the max RTT.
+             * The excess is small, so beta is small and the cap of the rate is above the nominal rate. */
+            uint64_t threshold = (max_rtt / 16 < 25000) ? max_rtt / 16 : 25000;
+            uint64_t rate_before = 0;
             max_rtt = new_max_rtt;
-            (void)c4_push_rtt_test_ack(cnx, push_first + 1, max_rtt + 60000, &simulated_time);
+            (void)c4_push_rtt_test_ack(cnx, push_first + 1, max_rtt + threshold + 3000, &simulated_time);
+            rate_before = cnx->path[0]->pacing.rate;
             if (c4_review_test_state(cnx) != 1) {
                 DBG_PRINTF("c4 state %" PRIu64 " after long RTT of pushed packet, expected recovery (1)", c4_review_test_state(cnx));
                 ret = -1;
             }
-            c4_review_test_send(cnx, 8, 0);
-            (void)c4_push_rtt_test_ack(cnx, push_end - 1, max_rtt + 60000, &simulated_time);
-            new_max_rtt = c4_push_rtt_test_ack(cnx, push_end, 50000, &simulated_time);
-            if (c4_review_test_state(cnx) == 1 || new_max_rtt > max_rtt) {
-                DBG_PRINTF("c4 state %" PRIu64 " max RTT %" PRIu64 " after second recovery, was %" PRIu64,
-                    c4_review_test_state(cnx), new_max_rtt, max_rtt);
-                ret = -1;
+            else {
+                /* After congestion, rate samples count up to the push rate reduced by beta */
+                cnx->path[0]->bandwidth_estimate = 1000000000;
+                (void)c4_push_rtt_test_ack(cnx, push_first + 2, 50000, &simulated_time);
+                if (c4_review_test_state(cnx) != 1 || cnx->path[0]->pacing.rate <= rate_before ||
+                    cnx->path[0]->pacing.rate > rate_before + rate_before / 4) {
+                    DBG_PRINTF("c4 state %" PRIu64 " pacing rate %" PRIu64 " after a high sample in recovery, was %" PRIu64,
+                        c4_review_test_state(cnx), cnx->path[0]->pacing.rate, rate_before);
+                    ret = -1;
+                }
+            }
+            if (ret == 0) {
+                /* A second signal makes the recovery last one more era */
+                c4_review_test_send(cnx, 8, 0);
+                (void)c4_push_rtt_test_ack(cnx, push_end - 1, max_rtt + 60000, &simulated_time);
+                new_max_rtt = c4_push_rtt_test_ack(cnx, push_end, 50000, &simulated_time);
+                c4_review_test_send(cnx, 8, 0);
+                new_max_rtt = c4_push_rtt_test_ack(cnx, pkt_ctx->send_sequence - 1, 50000, &simulated_time);
+                if (c4_review_test_state(cnx) == 1 || new_max_rtt > max_rtt) {
+                    DBG_PRINTF("c4 state %" PRIu64 " max RTT %" PRIu64 " after second recovery, was %" PRIu64,
+                        c4_review_test_state(cnx), new_max_rtt, max_rtt);
+                    ret = -1;
+                }
             }
         }
     }
