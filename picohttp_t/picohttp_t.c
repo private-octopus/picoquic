@@ -293,6 +293,8 @@ static const picoquic_test_def_t test_table[] = {
     { "cc_ns_bad_qperf_log", cc_ns_bad_qperf_log_test },
     { "cc_ns_target_time_exceeded", cc_ns_target_time_exceeded_test },
     { "cc_ns_connection_error", cc_ns_connection_error_test },
+    { "cc_ns_start_jitter_draw", cc_ns_start_jitter_draw_test },
+    { "cc_ns_start_jitter", cc_ns_start_jitter_test },
     { "cc_ns_varylink_zero_rate", cc_ns_varylink_zero_rate_test }
 };
 

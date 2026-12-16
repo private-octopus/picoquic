@@ -116,6 +116,8 @@ typedef struct st_picoquic_ns_ctx_t {
     uint64_t next_vary_link_time;
     size_t vary_link_index;
     uint64_t next_cnx_start_time;
+    uint64_t main_start_delay;
+    uint64_t background_start_delay;
     picoquic_ns_client_t* client_ctx[PICOQUIC_NS_MAX_CLIENTS];
     int packet_ecn_support;
     uint8_t packet_ecn_default;
@@ -175,6 +177,24 @@ int picoquic_ns_server_callback(picoquic_cnx_t* cnx,
     return ret;
 }
 
+/* Draw a start offset in [-start_jitter, +start_jitter], fixed per repeat: positive delays main, negative delays background */
+void picoquic_ns_start_jitter(uint64_t start_jitter, int rep_id, uint64_t* main_start_delay, uint64_t* background_start_delay)
+{
+    *main_start_delay = 0;
+    *background_start_delay = 0;
+    if (rep_id > 0 && start_jitter > 0) {
+        uint64_t random_context = 0x5354415254ull + (uint64_t)rep_id;
+        uint64_t r = picoquic_test_uniform_random(&random_context, 2 * start_jitter + 1);
+
+        if (r > start_jitter) {
+            *main_start_delay = r - start_jitter;
+        }
+        else {
+            *background_start_delay = start_jitter - r;
+        }
+    }
+}
+
 int picoquic_ns_create_client_ctx(picoquic_ns_ctx_t* cc_ctx, picoquic_ns_spec_t* spec, int client_id, int rep_id, FILE* err_fd)
 {
     int ret = 0;
@@ -214,7 +234,7 @@ int picoquic_ns_create_client_ctx(picoquic_ns_ctx_t* cc_ctx, picoquic_ns_spec_t*
         }
 
         if (client_id == 0) {
-            client_ctx->start_time = spec->main_start_time;
+            client_ctx->start_time = spec->main_start_time + cc_ctx->main_start_delay;
             client_ctx->cc_algo = spec->main_cc_algo;
             client_ctx->cc_option_string = spec->main_cc_options;
             client_ctx->seed_cwin = spec->seed_cwin;
@@ -222,7 +242,7 @@ int picoquic_ns_create_client_ctx(picoquic_ns_ctx_t* cc_ctx, picoquic_ns_spec_t*
             scenario_text = spec->main_scenario_text;
         }
         else {
-            client_ctx->start_time = spec->background_start_time;
+            client_ctx->start_time = spec->background_start_time + cc_ctx->background_start_delay;
             client_ctx->cc_algo = spec->background_cc_algo;
             client_ctx->cc_option_string = spec->background_cc_options;
             scenario_text = spec->background_scenario_text;
@@ -235,7 +255,8 @@ int picoquic_ns_create_client_ctx(picoquic_ns_ctx_t* cc_ctx, picoquic_ns_spec_t*
         }
         else{
             /* Set log and trigger for media statistics and file. */
-            client_ctx->quicperf_ctx->stats_start = spec->media_stats_start;
+            client_ctx->quicperf_ctx->stats_start = spec->media_stats_start +
+                ((client_id == 0) ? cc_ctx->main_start_delay : cc_ctx->background_start_delay);
             if (spec->qperf_log != NULL && client_id == 0) {
                 /* scenario requires a performance log */
                 char const* p_log = spec->qperf_log;
@@ -614,6 +635,7 @@ picoquic_ns_ctx_t* picoquic_ns_create_ctx(picoquic_ns_spec_t* spec, FILE* err_fd
         }
         else {
             cc_ctx->nb_connections = spec->nb_connections;
+            picoquic_ns_start_jitter(spec->start_jitter, rep_id, &cc_ctx->main_start_delay, &cc_ctx->background_start_delay);
             for (int i = 0; ret == 0 && i < cc_ctx->nb_connections; i++) {
                 ret = picoquic_ns_create_client_ctx(cc_ctx, spec, i, rep_id, err_fd);
                 if (ret != 0 && err_fd != NULL) {
@@ -1047,6 +1069,7 @@ int picoquic_ns_one(picoquic_ns_spec_t* spec, FILE* err_fd, int rep_id, char con
     int nb_inactive = 0;
     uint64_t delay_average = 0;
     uint64_t delay_max = 0;
+    uint64_t completion_time = 0;
     int is_success = 1;
 
     if (cc_ctx == NULL) {
@@ -1112,12 +1135,16 @@ int picoquic_ns_one(picoquic_ns_spec_t* spec, FILE* err_fd, int rep_id, char con
     }
 
     /* TODO: check the completion. Should it be done there or inside each test? */
-    if (ret == 0 && cc_ctx->simulated_time > spec->main_target_time) {
-        if (err_fd != NULL) {
-            fprintf(err_fd, "Simulated time %" PRIu64 ", expected %" PRIu64 "\n",
-                cc_ctx->simulated_time, spec->main_target_time);
+    /* Completion time is counted from the nominal schedule, without the main start delay */
+    if (ret == 0) {
+        completion_time = cc_ctx->simulated_time - cc_ctx->main_start_delay;
+        if (completion_time > spec->main_target_time) {
+            if (err_fd != NULL) {
+                fprintf(err_fd, "Simulated time %" PRIu64 ", expected %" PRIu64 "\n",
+                    completion_time, spec->main_target_time);
+            }
+            is_success = 0;
         }
-        is_success = 0;
     }
 
     if (ret == 0 && cc_ctx->client_ctx[0] != NULL) {
@@ -1129,7 +1156,7 @@ int picoquic_ns_one(picoquic_ns_spec_t* spec, FILE* err_fd, int rep_id, char con
     if (ret == 0) {
         printf("%s, %d, %" PRIu64 ", %" PRIu64 ", %" PRIu64 ", %s\n",
             is_success ? "Success" : "Fail", rep_id,
-            cc_ctx->simulated_time, delay_average, delay_max,
+            completion_time, delay_average, delay_max,
             spec_name);
         if (!is_success) {
             ret = -1;

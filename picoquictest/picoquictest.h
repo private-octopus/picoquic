@@ -507,6 +507,8 @@ int cc_ns_bad_link_scenario_test(void);
 int cc_ns_bad_qperf_log_test(void);
 int cc_ns_target_time_exceeded_test(void);
 int cc_ns_connection_error_test(void);
+int cc_ns_start_jitter_draw_test(void);
+int cc_ns_start_jitter_test(void);
 int cc_ns_varylink_zero_rate_test(void);
 int satellite_basic_test(void);
 int satellite_seeded_test(void);
