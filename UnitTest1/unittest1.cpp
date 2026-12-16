@@ -4238,6 +4238,16 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+        TEST_METHOD(c4_push_initial_ce) {
+            int ret = c4_push_initial_ce_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_ecn_ect0) {
+            int ret = c4_ecn_ect0_test();
+
+            Assert::AreEqual(ret, 0);
+        }
         TEST_METHOD(c4_ecn_small_ack) {
             int ret = c4_ecn_small_ack_test();
 
