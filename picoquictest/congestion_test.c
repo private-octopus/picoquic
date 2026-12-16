@@ -2266,6 +2266,8 @@ static uint64_t c4_push_rtt_test_ack(picoquic_cnx_t* cnx, uint64_t acked, uint64
     cnx->pkt_ctx[picoquic_packet_context_application].highest_acknowledged = acked;
     cnx->path[0]->rtt_sample = rtt;
     ack_state.rtt_measurement = rtt;
+    /* Let C4 consider the bandwidth estimate, which is zero unless the test sets it */
+    ack_state.nb_bytes_delivered_since_packet_sent = 1;
     *simulated_time += 1000;
     cnx->congestion_alg->alg_notify(cnx, cnx->path[0], picoquic_congestion_notification_rtt_measurement, &ack_state, *simulated_time);
     cnx->congestion_alg->alg_notify(cnx, cnx->path[0], picoquic_congestion_notification_acknowledgement, &ack_state, *simulated_time);
@@ -2337,6 +2339,61 @@ int c4_push_rtt_test(void)
             new_max_rtt = c4_push_rtt_test_ack(cnx, pkt_ctx->send_sequence - 1, max_rtt + 30000, &simulated_time);
             if (c4_review_test_state(cnx) == 1 || new_max_rtt != max_rtt + 30000) {
                 DBG_PRINTF("c4 state %" PRIu64 " max RTT %" PRIu64 " after cruising, was %" PRIu64,
+                    c4_review_test_state(cnx), new_max_rtt, max_rtt);
+                ret = -1;
+            }
+        }
+        if (ret == 0) {
+            /* Probe again, this time finding a higher rate: pushing (4) starts right after recovery */
+            for (int i = 0; i < 20 && c4_review_test_state(cnx) == 2; i++) {
+                c4_review_test_send(cnx, 8, 0);
+                (void)c4_push_rtt_test_ack(cnx, pkt_ctx->send_sequence - 5, 50000, &simulated_time);
+            }
+            push_first = pkt_ctx->send_sequence;
+            c4_review_test_send(cnx, 8, 0);
+            push_end = pkt_ctx->send_sequence;
+            (void)c4_push_rtt_test_ack(cnx, push_first, 50000, &simulated_time);
+            c4_review_test_send(cnx, 8, 0);
+            cnx->path[0]->bandwidth_estimate = 100000000;
+            max_rtt = c4_push_rtt_test_ack(cnx, push_end, 50000, &simulated_time);
+            if (c4_review_test_state(cnx) != 4) {
+                DBG_PRINTF("c4 state %" PRIu64 " after successful probe, expected pushing (4)", c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+        if (ret == 0) {
+            /* A long RTT for the last recovery packet is not a congestion signal */
+            push_first = pkt_ctx->send_sequence;
+            c4_review_test_send(cnx, 8, 0);
+            push_end = pkt_ctx->send_sequence;
+            (void)c4_push_rtt_test_ack(cnx, push_first - 1, max_rtt + 30000, &simulated_time);
+            if (c4_review_test_state(cnx) != 4) {
+                DBG_PRINTF("c4 state %" PRIu64 " after ACK of recovery packets, expected pushing (4)", c4_review_test_state(cnx));
+                ret = -1;
+            }
+            else {
+                /* It raises the max RTT at the end of the first era of the push */
+                new_max_rtt = c4_push_rtt_test_ack(cnx, push_first, 50000, &simulated_time);
+                if (c4_review_test_state(cnx) != 4 || new_max_rtt != max_rtt + 30000) {
+                    DBG_PRINTF("c4 state %" PRIu64 " max RTT %" PRIu64 " after first push era, was %" PRIu64,
+                        c4_review_test_state(cnx), new_max_rtt, max_rtt);
+                    ret = -1;
+                }
+            }
+        }
+        if (ret == 0) {
+            /* A long RTT for a packet of that push is a congestion signal, and does not raise the max RTT */
+            max_rtt = new_max_rtt;
+            (void)c4_push_rtt_test_ack(cnx, push_first + 1, max_rtt + 60000, &simulated_time);
+            if (c4_review_test_state(cnx) != 1) {
+                DBG_PRINTF("c4 state %" PRIu64 " after long RTT of pushed packet, expected recovery (1)", c4_review_test_state(cnx));
+                ret = -1;
+            }
+            c4_review_test_send(cnx, 8, 0);
+            (void)c4_push_rtt_test_ack(cnx, push_end - 1, max_rtt + 60000, &simulated_time);
+            new_max_rtt = c4_push_rtt_test_ack(cnx, push_end, 50000, &simulated_time);
+            if (c4_review_test_state(cnx) == 1 || new_max_rtt > max_rtt) {
+                DBG_PRINTF("c4 state %" PRIu64 " max RTT %" PRIu64 " after second recovery, was %" PRIu64,
                     c4_review_test_state(cnx), new_max_rtt, max_rtt);
                 ret = -1;
             }
@@ -2479,6 +2536,119 @@ int c4_initial_growth_test(void)
     }
     picoquic_test_delete_minimal_cnx(&quic, &cnx);
 
+    return ret;
+}
+
+/* Send ACKs, 8 per RTT, while the rate grows linearly to rate_end. Each ACK acknowledges a packet sent one RTT before.
+ * Return the number of ACKs received before the state changes, nb_max if it does not. */
+static int c4_push_growth_test_acks(picoquic_cnx_t* cnx, int nb_max, uint64_t rate_end, uint64_t* simulated_time)
+{
+    picoquic_path_t* path_x = cnx->path[0];
+    picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+    uint64_t rate_start = path_x->bandwidth_estimate;
+    uint64_t state = c4_review_test_state(cnx);
+    picoquic_per_ack_state_t ack_state = { 0 };
+    int nb_acks = 0;
+
+    ack_state.nb_bytes_acknowledged = 10000;
+    ack_state.nb_bytes_delivered_since_packet_sent = 10000000;
+    ack_state.rtt_measurement = 40000;
+    while (nb_acks < nb_max && c4_review_test_state(cnx) == state) {
+        *simulated_time += 5000;
+        pkt_ctx->send_sequence++;
+        pkt_ctx->highest_acknowledged = pkt_ctx->send_sequence - 8;
+        path_x->bandwidth_estimate = rate_start + (rate_end - rate_start) * (nb_acks + 1) / nb_max;
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement, &ack_state, *simulated_time);
+        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, &ack_state, *simulated_time);
+        nb_acks += (c4_review_test_state(cnx) == state) ? 1 : 0;
+    }
+    return nb_acks;
+}
+
+/* Pushing lasts two RTT. If the growth follows the push, C4 moves to Initial and increases the push progressively.
+ * Without growth, it slows down and stops pushing before the end of the second RTT. */
+static int c4_push_growth_test_one(int is_growing)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 1000000;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t rate = 1000000;
+        int nb_acks = 0;
+
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence += 8;
+        path_x->smoothed_rtt = 40000;
+        path_x->rtt_min = 40000;
+        path_x->last_sender_limited_time = 0;
+        path_x->last_time_acked_data_frame_sent = simulated_time;
+        path_x->bandwidth_estimate = rate;
+        /* Cruise, then probe. The rate only grows after the probe, so C4 starts pushing (4) */
+        for (int i = 0; i < 20 && c4_review_test_state(cnx) != 4; i++) {
+            if (c4_review_test_state(cnx) == 3) {
+                rate += rate / 16;
+            }
+            (void)c4_push_growth_test_acks(cnx, 8, rate, &simulated_time);
+        }
+        if (c4_review_test_state(cnx) != 4) {
+            DBG_PRINTF("c4 state %" PRIu64 ", expected pushing (4)", c4_review_test_state(cnx));
+            ret = -1;
+        }
+        else {
+            /* First RTT: no growth yet, which is not a reason to stop */
+            rate = path_x->bandwidth_estimate;
+            nb_acks = c4_push_growth_test_acks(cnx, 8, rate, &simulated_time);
+            if (nb_acks != 8 || path_x->pacing.rate < rate + rate / 5) {
+                DBG_PRINTF("Push: state %" PRIu64 " after %d acks, pacing %" PRIu64 ", rate %" PRIu64,
+                    c4_review_test_state(cnx), nb_acks, path_x->pacing.rate, rate);
+                ret = -1;
+            }
+        }
+        if (ret == 0 && is_growing) {
+            /* Half an RTT later, half of the growth is visible: keep pushing */
+            (void)c4_push_growth_test_acks(cnx, 4, rate + rate / 8, &simulated_time);
+            if (c4_review_test_state(cnx) != 4 || path_x->pacing.rate < (path_x->bandwidth_estimate * 6) / 5) {
+                DBG_PRINTF("Growing: state %" PRIu64 ", pacing %" PRIu64 ", rate %" PRIu64,
+                    c4_review_test_state(cnx), path_x->pacing.rate, path_x->bandwidth_estimate);
+                ret = -1;
+            }
+            /* At the end of the RTT, move to Initial (0), without pushing at 200% immediately */
+            (void)c4_push_growth_test_acks(cnx, 5, rate + rate / 4, &simulated_time);
+            for (int i = 0; ret == 0 && i < 3; i++) {
+                rate = path_x->bandwidth_estimate;
+                if (c4_review_test_state(cnx) != 0 || path_x->pacing.rate < (rate * 6) / 5 || path_x->pacing.rate > (rate * 25) / 16) {
+                    DBG_PRINTF("Initial after push: state %" PRIu64 ", pacing %" PRIu64 ", rate %" PRIu64,
+                        c4_review_test_state(cnx), path_x->pacing.rate, rate);
+                    ret = -1;
+                }
+                (void)c4_push_growth_test_acks(cnx, 1, rate + rate / 32, &simulated_time);
+            }
+        }
+        else if (ret == 0) {
+            nb_acks = c4_push_growth_test_acks(cnx, 8, rate, &simulated_time);
+            if (c4_review_test_state(cnx) != 1 || nb_acks < 3 || nb_acks > 6) {
+                DBG_PRINTF("No growth: state %" PRIu64 " after %d acks", c4_review_test_state(cnx), nb_acks);
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+int c4_push_growth_test(void)
+{
+    int ret = c4_push_growth_test_one(0);
+
+    if (ret == 0) {
+        ret = c4_push_growth_test_one(1);
+    }
     return ret;
 }
 
