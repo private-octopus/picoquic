@@ -2445,11 +2445,14 @@ uint8_t* picoquic_copy_single_stream_frame_for_retransmit(picoquic_cnx_t* cnx, p
     return (bytes_next);
 }
 
+/* try_again: nothing copied, but frames left the queue, so the next frame or a ready stream may go out. */
 uint8_t* picoquic_copy_stream_frames_for_retransmit(picoquic_cnx_t* cnx, picoquic_path_t* path_x,
-    uint8_t* bytes_next, uint8_t* bytes_max, uint64_t current_priority, int* more_data, int* is_pure_ack)
+    uint8_t* bytes_next, uint8_t* bytes_max, uint64_t current_priority, int* more_data, int* is_pure_ack,
+    int* try_again)
 {
     int more_retransmit = 0;
     int packet_dequeued = 0;
+    int is_queue_changed = 0;
     uint8_t* bytes_first = bytes_next;
     picoquic_packet_t* packet = NULL;
     do {
@@ -2462,9 +2465,12 @@ uint8_t* picoquic_copy_stream_frames_for_retransmit(picoquic_cnx_t* cnx, picoqui
             break;
         }
         else {
+            size_t last_frame = packet->data_repeat_frame;
             more_retransmit = 0;
-            bytes_next = picoquic_copy_single_stream_frame_for_retransmit(cnx, packet, 
+            bytes_next = picoquic_copy_single_stream_frame_for_retransmit(cnx, packet,
                 bytes_next, bytes_max, &more_retransmit, &packet_dequeued, is_pure_ack);
+            /* A dequeued packet may be recycled: do not read it */
+            is_queue_changed |= (packet_dequeued || packet->data_repeat_frame != last_frame);
         }
     } while (bytes_next != NULL && packet_dequeued /* bytes_first < bytes_next */ && bytes_next < bytes_max);
 
@@ -2475,6 +2481,9 @@ uint8_t* picoquic_copy_stream_frames_for_retransmit(picoquic_cnx_t* cnx, picoqui
     if (bytes_next == NULL) {
         (void)picoquic_connection_error_ex(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR, 0, "data frame was fuzzed, cannot be resent");
         bytes_next = bytes_first;
+    }
+    else if (bytes_next == bytes_first && is_queue_changed) {
+        *try_again = 1;
     }
 
     if (packet_dequeued) {

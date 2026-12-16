@@ -1345,6 +1345,7 @@ uint8_t* picoquic_prepare_stream_and_datagrams(picoquic_cnx_t* cnx, picoquic_pat
         uint64_t stream_priority = UINT64_MAX;
         int something_sent = 0;
         int conflict_found = 0;
+        int retransmit_try_again = 0;
 
         more_data_this_round = 0;
 
@@ -1383,7 +1384,7 @@ uint8_t* picoquic_prepare_stream_and_datagrams(picoquic_cnx_t* cnx, picoquic_pat
             uint8_t* bytes_first = bytes_next;
             if (bytes_next + 8 < bytes_max) {
                 bytes_next = picoquic_copy_stream_frames_for_retransmit(cnx, path_x, bytes_next, bytes_max,
-                    UINT64_MAX, &more_data_this_round, is_pure_ack);
+                    UINT64_MAX, &more_data_this_round, is_pure_ack, &retransmit_try_again);
                 if (bytes_next > bytes_first) {
                     cnx->datagram_conflicts_count = 0;
                     something_sent = 1;
@@ -1436,8 +1437,9 @@ uint8_t* picoquic_prepare_stream_and_datagrams(picoquic_cnx_t* cnx, picoquic_pat
             *no_data_to_send = ((first_stream == NULL && first_repeat == NULL) || stream_tried_and_failed) &&
                 (!datagram_present || datagram_tried_and_failed);
         }
-        is_first_round = 0;
-        if (!something_sent) {
+        /* A round that only removed data no longer needed does not count as the first round. */
+        is_first_round &= !something_sent;
+        if (!something_sent && !retransmit_try_again) {
             break;
         }
     }

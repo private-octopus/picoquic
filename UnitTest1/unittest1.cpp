@@ -757,6 +757,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(dataqueue_dead_stream)
+        {
+            int ret = dataqueue_dead_stream_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(dataqueue_order)
         {
             int ret = dataqueue_order_test();
