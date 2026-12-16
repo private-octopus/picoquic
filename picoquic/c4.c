@@ -58,8 +58,8 @@
 #define C4_ALPHA_PUSH_12_5 1152 /* 112.5 % */
 #define C4_ALPHA_PUSH_25 1280 /* 125 % */
 #define C4_ALPHA_PUSH_50_0 1536 /* 150.0% % */
-#define C4_ALPHA_PUSH_100_0 2048 /* 150.0% % */
-#define C4_ALPHA_PUSH_200_0 3072 /* 150.0% % */
+#define C4_ALPHA_PUSH_100_0 2048 /* 200.0% % */
+#define C4_ALPHA_PUSH_200_0 3072 /* 300.0% % */
 
 #define C4_INITIAL_PACING 0x20000 /* 1,048,576 bit/s */
 #define C4_INITIAL_INTERVALS 4 /* Initial tracks growth per quarter-RTT interval */
@@ -129,9 +129,6 @@ typedef struct st_c4_state_t {
     * inside the pushing state instead. */
     int nb_eras_no_increase;
     int nb_era_resuming;
-    /* TODO: measure the number of eras in pushing state, to ensure the
-     * code only exits after at least 2 eras.
-     */
     uint64_t push_rate_old;
     uint64_t push_alpha;
     uint64_t push_growth_start; /* Arrival time of the first ACK of the push, 0 before that */
