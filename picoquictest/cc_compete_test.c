@@ -747,3 +747,63 @@ int cc_ns_varylink_zero_rate_test(void)
 
     return picoquic_ns(&spec, NULL);
 }
+
+/* The start offset is zero for the first repeat, within limits, fixed per repeat, and delays either main or background */
+int cc_ns_start_jitter_draw_test(void)
+{
+    int ret = 0;
+    uint64_t const start_jitter = 250000;
+    uint64_t main_delay = 1;
+    uint64_t background_delay = 1;
+    int nb_main = 0;
+    int nb_background = 0;
+
+    picoquic_ns_start_jitter(start_jitter, 0, &main_delay, &background_delay);
+    if (main_delay != 0 || background_delay != 0) {
+        DBG_PRINTF("Repeat 0 delayed: %" PRIu64 ", %" PRIu64, main_delay, background_delay);
+        ret = -1;
+    }
+    picoquic_ns_start_jitter(0, 7, &main_delay, &background_delay);
+    if (ret == 0 && (main_delay != 0 || background_delay != 0)) {
+        DBG_PRINTF("No jitter but delayed: %" PRIu64 ", %" PRIu64, main_delay, background_delay);
+        ret = -1;
+    }
+    for (int rep_id = 1; ret == 0 && rep_id <= 1000; rep_id++) {
+        uint64_t main_again = 0;
+        uint64_t background_again = 0;
+
+        picoquic_ns_start_jitter(start_jitter, rep_id, &main_delay, &background_delay);
+        picoquic_ns_start_jitter(start_jitter, rep_id, &main_again, &background_again);
+        if (main_delay > start_jitter || background_delay > start_jitter ||
+            (main_delay > 0 && background_delay > 0) ||
+            main_delay != main_again || background_delay != background_again) {
+            DBG_PRINTF("Repeat %d, bad delays: %" PRIu64 ", %" PRIu64, rep_id, main_delay, background_delay);
+            ret = -1;
+        }
+        nb_main += (main_delay > 0);
+        nb_background += (background_delay > 0);
+    }
+    if (ret == 0 && (nb_main < 400 || nb_background < 400)) {
+        DBG_PRINTF("Unbalanced delays: %d main, %d background", nb_main, nb_background);
+        ret = -1;
+    }
+    return ret;
+}
+
+/* The main start delay is not counted against the target: repeat 1 delays main by 160 ms, target margin is 42 ms */
+int cc_ns_start_jitter_test(void)
+{
+    picoquic_ns_spec_t spec = { 0 };
+    picoquic_connection_id_t icid = { { 0xba, 0xd5, 0xc5, 0, 0, 0, 0, 0}, 8 };
+    spec.main_cc_algo = picoquic_cubic_algorithm;
+    spec.main_start_time = 0;
+    spec.main_scenario_text = cc_compete_batch_scenario_4M;
+    spec.nb_connections = 1;
+    spec.data_rate_in_gbps = 0.01;
+    spec.latency = 5000;
+    spec.main_target_time = 3350000;
+    spec.start_jitter = 250000;
+    spec.icid = icid;
+
+    return picoquic_ns_n(&spec, NULL, 3, "start_jitter");
+}

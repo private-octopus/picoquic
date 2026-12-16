@@ -63,6 +63,7 @@ typedef struct st_picoquic_ns_spec_t {
     uint64_t main_start_time;
     uint64_t main_target_time;
     uint64_t background_start_time;
+    uint64_t start_jitter; /* if specified, delay main or background start by up to that many microseconds, repeats after the first */
     const char* main_scenario_text;
     const char* background_scenario_text;
     picoquic_congestion_algorithm_t const* main_cc_algo;
@@ -99,6 +100,7 @@ typedef struct st_picoquic_ns_spec_t {
 
 int picoquic_ns(picoquic_ns_spec_t* spec, FILE* err_fd);
 int picoquic_ns_n(picoquic_ns_spec_t* spec, FILE* err_fd, int nb_repeats, char const * spec_name);
+void picoquic_ns_start_jitter(uint64_t start_jitter, int rep_id, uint64_t* main_start_delay, uint64_t* background_start_delay);
 
 #ifdef __cplusplus
 }
