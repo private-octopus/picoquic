@@ -465,7 +465,7 @@ typedef struct st_picoquic_tp_t {
     uint8_t ack_delay_exponent;
     unsigned int migration_disabled;
     picoquic_tp_preferred_address_t preferred_address;
-    uint32_t max_datagram_frame_size;
+    int64_t max_datagram_frame_size; /* -1 if the transport parameter is absent */
     int enable_loss_bit;
     int enable_time_stamp; /* (x&1) want, (x&2) can */
     uint64_t min_ack_delay;

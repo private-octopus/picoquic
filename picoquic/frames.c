@@ -5426,16 +5426,18 @@ const uint8_t* picoquic_decode_datagram_frame(picoquic_cnx_t* cnx, picoquic_path
     if (has_length) {
         if ((bytes = picoquic_frames_varint_decode(bytes, bytes_max, &length)) == NULL ||
             length > (uint64_t)(bytes_max - bytes) ||
-            length > cnx->local_parameters.max_datagram_frame_size) {
-            picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_FRAME_FORMAT_ERROR,
+            (int64_t)length > cnx->local_parameters.max_datagram_frame_size) {
+            picoquic_connection_error(cnx,
+                (cnx->local_parameters.max_datagram_frame_size < 0) ? PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION : PICOQUIC_TRANSPORT_FRAME_FORMAT_ERROR,
                 frame_id);
             bytes = NULL;
         }
     }
     else {
         length = bytes_max - bytes;
-        if (length > cnx->local_parameters.max_datagram_frame_size) {
-            picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_FRAME_FORMAT_ERROR,
+        if ((int64_t)length > cnx->local_parameters.max_datagram_frame_size) {
+            picoquic_connection_error(cnx,
+                (cnx->local_parameters.max_datagram_frame_size < 0) ? PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION : PICOQUIC_TRANSPORT_FRAME_FORMAT_ERROR,
                 frame_id);
             bytes = NULL;
         }
@@ -5479,8 +5481,8 @@ int picoquic_queue_datagram_frame(picoquic_cnx_t * cnx, size_t length, const uin
     PICOQUIC_THREAD_CHECK(cnx->quic);
 
     if (length > PICOQUIC_DATAGRAM_QUEUE_CAUTIOUS_LENGTH) {
-        if (length > cnx->local_parameters.max_datagram_frame_size ||
-            length > cnx->remote_parameters.max_datagram_frame_size ||
+        if ((int64_t)length > cnx->local_parameters.max_datagram_frame_size ||
+            (int64_t)length > cnx->remote_parameters.max_datagram_frame_size ||
             length + 21 + cnx->quic->local_cnxid_length > cnx->path[0]->send_mtu) {
             ret = PICOQUIC_ERROR_DATAGRAM_TOO_LONG;
         }
@@ -5652,8 +5654,11 @@ uint8_t* picoquic_format_ready_datagram_frame(picoquic_cnx_t* cnx, picoquic_path
         size_t allowed_space = bytes_max - bytes;
         picoquic_datagram_buffer_argument_t datagram_data_context;
 
-        if (allowed_space > cnx->remote_parameters.max_datagram_frame_size) {
-            allowed_space = cnx->remote_parameters.max_datagram_frame_size;
+        if (cnx->remote_parameters.max_datagram_frame_size < 0) {
+            allowed_space = 0;
+        }
+        else if ((int64_t)allowed_space > cnx->remote_parameters.max_datagram_frame_size) {
+            allowed_space = (size_t)cnx->remote_parameters.max_datagram_frame_size;
         }
 
         datagram_data_context.cnx = cnx;

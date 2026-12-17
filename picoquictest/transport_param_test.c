@@ -74,7 +74,7 @@
 
 static picoquic_tp_t transport_param_test1 = {
     65535, 0, 0, 0x400000, 16384, 16384, 30, 1480, PICOQUIC_ACK_DELAY_MAX_DEFAULT,
-    PICOQUIC_NB_PATH_TARGET, 3, 0,  TRANSPORT_PREFERRED_ADDRESS_NULL, 0, 0, 0, 0, 0, { 0 }, 0, 0, 3, 0, 1
+    PICOQUIC_NB_PATH_TARGET, 3, 0,  TRANSPORT_PREFERRED_ADDRESS_NULL, -1, 0, 0, 0, 0, { 0 }, 0, 0, 3, 0, 1
 };
 
 static picoquic_tp_t transport_param_test2 = {
@@ -84,32 +84,32 @@ static picoquic_tp_t transport_param_test2 = {
 
 static picoquic_tp_t transport_param_test3 = {
     0x1000000, 0, 0, 0x1000000, 1, 0, 255, 0, PICOQUIC_ACK_DELAY_MAX_DEFAULT, 0, 3, 0, 
-    TRANSPORT_PREFERRED_ADDRESS_NULL, 0, 0, 3, 0x3e8, 0, { 0 }, 0, 0, 0, 0, 0
+    TRANSPORT_PREFERRED_ADDRESS_NULL, -1, 0, 3, 0x3e8, 0, { 0 }, 0, 0, 0, 0, 0
 };
 
 static picoquic_tp_t transport_param_test4 = {
     65535, 0, 0, 0x400000, 16384, 0, 30, 1480, PICOQUIC_ACK_DELAY_MAX_DEFAULT, 0, 3, 0,
-    TRANSPORT_PREFERRED_ADDRESS_NULL, 0, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0, 0
+    TRANSPORT_PREFERRED_ADDRESS_NULL, -1, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0, 0
 };
 
 static picoquic_tp_t transport_param_test5 = {
     0x1000000, 0, 0, 0x1000000, 2, 0, 255, 1480, PICOQUIC_ACK_DELAY_MAX_DEFAULT, 0, 3, 0, 
-    TRANSPORT_PREFERRED_ADDRESS_NULL, 0, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0, 0
+    TRANSPORT_PREFERRED_ADDRESS_NULL, -1, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0, 0
 };
 
 static picoquic_tp_t transport_param_test6 = {
     0x10000, 0, 0, 0xffffffff, 0, 0, 30, 1480, PICOQUIC_ACK_DELAY_MAX_DEFAULT, 0, 3, 0,
-    TRANSPORT_PREFERRED_ADDRESS_NULL, 0, 0, 0, 0, 0, { 0 }, 0, 4, 0, 0, 0
+    TRANSPORT_PREFERRED_ADDRESS_NULL, -1, 0, 0, 0, 0, { 0 }, 0, 4, 0, 0, 0
 };
 
 static picoquic_tp_t transport_param_test7 = {
     8192, 0, 0, 16384, 2, 0, 10, 1472, PICOQUIC_ACK_DELAY_MAX_DEFAULT, 0, 17, 0, 
-    TRANSPORT_PREFERRED_ADDRESS_NULL, 0, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0, 0
+    TRANSPORT_PREFERRED_ADDRESS_NULL, -1, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0, 0
 };
 
 static picoquic_tp_t transport_param_test8 = {
     65535, 0, 0, 0x400000, 0, 0, 30, 1480, PICOQUIC_ACK_DELAY_MAX_DEFAULT, 0, 3, 0, 
-    TRANSPORT_PREFERRED_ADDRESS_NULL, 0, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0, 0
+    TRANSPORT_PREFERRED_ADDRESS_NULL, -1, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0, 0
 };
 
 static picoquic_tp_t transport_param_test9 = {
@@ -117,17 +117,17 @@ static picoquic_tp_t transport_param_test9 = {
     { 1, { 10, 0, 0, 1}, 4433, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0,
     {{1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },4},
         { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }},
-        0, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0, 0
+        -1, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0, 0
 };
 
 static picoquic_tp_t transport_param_test10 = {
     65535, 0, 0, 0x400000, 16384, 16384, 30, 1480, PICOQUIC_ACK_DELAY_MAX_DEFAULT, 0, 3, 1,
-    TRANSPORT_PREFERRED_ADDRESS_NULL, 0, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0, 0
+    TRANSPORT_PREFERRED_ADDRESS_NULL, -1, 0, 0, 0, 0, { 0 }, 0, 0, 0, 0, 0
 };
 
 static picoquic_tp_t transport_param_test11 = {
     65535, 0, 0, 0x400000, 16384, 16384, 30, 1480, PICOQUIC_ACK_DELAY_MAX_DEFAULT,
-    PICOQUIC_NB_PATH_TARGET, 3, 0,  TRANSPORT_PREFERRED_ADDRESS_NULL, 0, 0, 0, 0, 1, { 0 }, 0, 0, 0, 0, 0
+    PICOQUIC_NB_PATH_TARGET, 3, 0,  TRANSPORT_PREFERRED_ADDRESS_NULL, -1, 0, 0, 0, 1, { 0 }, 0, 0, 0, 0, 0
 };
 
 #define LOCAL_CONNECTION_ID  2, 3, 4, 5, 6, 7, 8, 9
@@ -586,7 +586,7 @@ static int transport_param_compare(picoquic_tp_t* param, picoquic_tp_t* ref) {
         ret = -1;
     }
     else if (param->max_datagram_frame_size != ref->max_datagram_frame_size) {
-        DBG_PRINTF("max_datagram_frame_size: got %d, expected %d\n",
+        DBG_PRINTF("max_datagram_frame_size: got %" PRId64 ", expected %" PRId64 "\n",
             param->max_datagram_frame_size, ref->max_datagram_frame_size);
         ret = -1;
     }
@@ -1491,7 +1491,7 @@ int tp_value_check(picoquic_quic_t * quic, uint64_t tp_type, uint64_t tp_value)
         }
         break;
     case picoquic_tp_max_datagram_frame_size:
-        if (quic->default_tp.max_datagram_frame_size != tp_value) {
+        if (quic->default_tp.max_datagram_frame_size != (int64_t)tp_value) {
             ret = -1;
         }
         break;

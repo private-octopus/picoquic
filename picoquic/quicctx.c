@@ -893,7 +893,7 @@ static int picoquic_set_tp_value_by_type(picoquic_tp_t* tp, uint64_t tp_type, ui
         tp->active_connection_id_limit = (uint32_t)tp_value;
         break;
     case picoquic_tp_max_datagram_frame_size:
-        tp->max_datagram_frame_size = (uint32_t)tp_value;
+        tp->max_datagram_frame_size = (int64_t)tp_value;
         break;
     case picoquic_tp_enable_loss_bit:
         tp->enable_loss_bit = (tp_value != 0);
@@ -1448,7 +1448,7 @@ void picoquic_init_transport_parameters(picoquic_tp_t* tp)
     tp->initial_max_streams_uni = 512;
     tp->max_idle_timeout = PICOQUIC_MICROSEC_HANDSHAKE_MAX/1000;
     tp->max_packet_size = PICOQUIC_PRACTICAL_MAX_MTU;
-    tp->max_datagram_frame_size = 0;
+    tp->max_datagram_frame_size = -1;
     tp->ack_delay_exponent = 3;
     tp->active_connection_id_limit = PICOQUIC_NB_TUPLE_TARGET;
     tp->max_ack_delay = PICOQUIC_ACK_DELAY_MAX;
@@ -4107,6 +4107,7 @@ picoquic_cnx_t* picoquic_create_cnx_internal(picoquic_quic_t* quic,
 
     if (cnx != NULL) {
         memcpy(&cnx->local_parameters, &quic->default_tp, sizeof(picoquic_tp_t));
+        cnx->remote_parameters.max_datagram_frame_size = -1;
         /* If the default parameters include preferred address, document it */
         if (cnx->local_parameters.preferred_address.is_defined) {
             /* Create an additional CID -- always for path 0, even if multipath */

@@ -55,7 +55,7 @@ int picoquic_mark_datagram_ready(picoquic_cnx_t* cnx, int is_ready)
 
     cnx->is_datagram_ready = is_ready;
     if (!was_ready && is_ready) {
-        if (cnx->remote_parameters.max_datagram_frame_size == 0) {
+        if (cnx->remote_parameters.max_datagram_frame_size < 0) {
             ret = -1;
         }
         else {
@@ -74,7 +74,7 @@ int picoquic_mark_datagram_ready_path(picoquic_cnx_t* cnx, uint64_t unique_path_
         int was_ready = cnx->path[path_id]->is_datagram_ready;
         cnx->path[path_id]->is_datagram_ready = is_path_ready;
         if (!was_ready && is_path_ready) {
-            if (cnx->remote_parameters.max_datagram_frame_size == 0) {
+            if (cnx->remote_parameters.max_datagram_frame_size < 0) {
                 ret = -1;
             }
             else {
