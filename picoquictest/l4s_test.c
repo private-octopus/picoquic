@@ -249,7 +249,7 @@ int l4s_bbr_updown_test(void)
 #else
     picoquic_congestion_algorithm_t* ccalgo = picoquic_bbr_algorithm;
 
-    int ret = l4s_congestion_test(ccalgo, 1, 5800000, 80, 3000, nb_l4s_link_updown, l4s_link_updown, NULL);
+    int ret = l4s_congestion_test(ccalgo, 1, 5800000, 85, 3600, nb_l4s_link_updown, l4s_link_updown, NULL);
 
     return ret;
 #endif

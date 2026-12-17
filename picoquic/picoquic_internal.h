@@ -51,6 +51,7 @@ extern "C" {
 #define PICOQUIC_MAX_PACKETS_IN_POOL 0x2000
 #define PICOQUIC_STORED_IP_MAX 16
 #define PICOQUIC_INITIAL_FLOW_CONTROL_MAX 0x100000
+#define PICOQUIC_MAX_DATA_GAP_MAX (1ull << 40) /* Bound on the autotuned window, only to avoid overflows */
 
 #define PICOQUIC_INITIAL_RTT 250000ull /* 250 ms */
 #define PICOQUIC_TARGET_RENO_RTT 100000ull /* 100 ms */
@@ -768,6 +769,7 @@ typedef struct st_picoquic_stream_head_t {
     uint64_t stream_id;
     struct st_picoquic_path_t * affinity_path; /* Path for which affinity is set, or NULL if none */
     uint64_t consumed_offset; /* amount of data consumed by the application */
+    uint64_t data_node_bytes; /* Bytes held in stream_data_tree */
     uint64_t fin_offset; /* If the fin mark is received, index of the byte after last */
     uint64_t reset_offset; /* Size guaranteed by relaible reset */
     uint64_t maxdata_local; /* flow control limit of how much the peer is authorized to send */
@@ -1515,7 +1517,11 @@ typedef struct st_picoquic_cnx_t {
     /* Flow control information */
     uint64_t data_sent;
     uint64_t data_received;
+    uint64_t data_reset; /* Part of data_received credited by stream resets, not consumed */
     uint64_t offset_received;
+    uint64_t max_data_gap; /* Autotuned flow control window, used if max_data_limit is 0 */
+    uint64_t max_data_gap_epoch_end; /* End of the current autotuning epoch, 0 if not started */
+    uint64_t max_data_gap_epoch_consumed; /* Data consumed at the start of the epoch */
     uint64_t maxdata_local; /* Highest value sent to the peer */
     uint64_t maxdata_local_acked; /* Highest value acked by the peer */
     uint64_t maxdata_remote; /* Highest value received from the peer */
@@ -1537,6 +1543,7 @@ typedef struct st_picoquic_cnx_t {
     /* Management of streams */
     picosplay_tree_t stream_tree;
     uint64_t nb_stream_data_nodes; /* Sum of stream_data_tree.size over all data streams */
+    uint64_t stream_data_node_bytes; /* Sum of data_node_bytes over all data streams */
     picoquic_output_stream_t output_streams;
     uint64_t high_priority_stream_id;
     uint64_t next_stream_id[4];
@@ -2166,6 +2173,9 @@ uint8_t* picoquic_format_connection_close_frame(picoquic_cnx_t* cnx, uint8_t* by
 uint8_t* picoquic_format_application_close_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack);
 uint8_t* picoquic_format_required_max_stream_data_frames(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack);
 uint8_t* picoquic_format_max_data_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack, uint64_t maxdata_increase);
+void picoquic_update_max_data_gap(picoquic_cnx_t* cnx, uint64_t current_time);
+uint64_t picoquic_max_data_increase(picoquic_cnx_t* cnx, uint64_t current_time);
+int picoquic_is_stream_data_excessive(picoquic_cnx_t* cnx);
 uint8_t* picoquic_format_max_stream_data_frame(picoquic_cnx_t* cnx, picoquic_stream_head_t* stream, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack, uint64_t new_max_data);
 const uint8_t* picoquic_skip_0len_frame(const uint8_t* bytes, const uint8_t* bytes_max);
 const uint8_t* picoquic_decode_time_stamp_frame(const uint8_t* bytes, const uint8_t* bytes_max, picoquic_cnx_t* cnx,
