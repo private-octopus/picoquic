@@ -732,6 +732,7 @@ int c4_push_rtt_test(void);
 int c4_push_growth_test(void);
 int c4_push_initial_ce_test(void);
 int c4_ecn_ect0_test(void);
+int c4_push_ce_cruise_test(void);
 int c4_ecn_small_ack_test(void);
 int c4_ecn_split_ack_test(void);
 int c4_ecn_partial_sample_test(void);

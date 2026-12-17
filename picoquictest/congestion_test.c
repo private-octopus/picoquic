@@ -2776,6 +2776,79 @@ int c4_push_initial_ce_test(void)
     return ret;
 }
 
+/* A push that grows too little for Initial ends in Recovery. With growth, C4 pushes again (4),
+ * unless CE marks arrived during that Recovery: then it cruises (2). */
+static int c4_push_ce_cruise_test_one(int with_ce)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 1000000;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t rate = 1000000;
+        uint64_t expected_state = (with_ce) ? 2 : 4;
+
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence += 8;
+        path_x->smoothed_rtt = 40000;
+        path_x->rtt_min = 40000;
+        path_x->last_sender_limited_time = 0;
+        path_x->last_time_acked_data_frame_sent = simulated_time;
+        path_x->bandwidth_estimate = rate;
+        for (int i = 0; i < 20 && c4_review_test_state(cnx) != 4; i++) {
+            if (c4_review_test_state(cnx) == 3) {
+                rate += rate / 16;
+            }
+            (void)c4_push_growth_test_acks(cnx, 8, rate, &simulated_time);
+        }
+        if (c4_review_test_state(cnx) != 4) {
+            DBG_PRINTF("c4 state %" PRIu64 ", expected pushing (4)", c4_review_test_state(cnx));
+            ret = -1;
+        }
+        else {
+            /* First RTT without growth, then 12.5%: half the push, below the 75% needed for Initial */
+            rate = path_x->bandwidth_estimate;
+            (void)c4_push_growth_test_acks(cnx, 8, rate, &simulated_time);
+            (void)c4_push_growth_test_acks(cnx, 8, rate + rate / 8, &simulated_time);
+            if (c4_review_test_state(cnx) != 1) {
+                DBG_PRINTF("Push: state %" PRIu64 ", expected recovery (1)", c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+        if (ret == 0) {
+            if (with_ce) {
+                /* One sample of 16 packets, half of them CE */
+                path_x->ecn_ect1_total_remote += 8;
+                path_x->ecn_ce_total_remote += 8;
+                cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_ecn_ec, NULL, simulated_time);
+            }
+            (void)c4_push_growth_test_acks(cnx, 40, path_x->bandwidth_estimate, &simulated_time);
+            if (c4_review_test_state(cnx) != expected_state) {
+                DBG_PRINTF("After recovery, CE %d: state %" PRIu64 ", expected %" PRIu64,
+                    with_ce, c4_review_test_state(cnx), expected_state);
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+int c4_push_ce_cruise_test(void)
+{
+    int ret = c4_push_ce_cruise_test_one(0);
+
+    if (ret == 0) {
+        ret = c4_push_ce_cruise_test_one(1);
+    }
+    return ret;
+}
+
 /* Exercise two prague paths that no other test reaches: the per-path sequence numbers used in
  * multipath mode (picoquic_cc_get_sequence_number's alternate branch), and an explicit reset
  * notification (e.g. sent on PMTU blackhole recovery). */
