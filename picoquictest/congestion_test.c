@@ -2027,7 +2027,7 @@ int c4_ecn_ect0_test(void)
         path_x->ecn_ce_total_remote += 1;
         path_x->ecn_ect0_total_remote += 15;
         c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &time);
-        if (c4_review_test_state(cnx) != 1 || path_x->pacing.rate >= rate_before) {
+        if (c4_review_test_state(cnx) != 1 || path_x->pacing.rate >= rate_before * 15 / 16) {
             DBG_PRINTF("After one CE in 16: state %" PRIu64 ", pacing %" PRIu64 " -> %" PRIu64,
                 c4_review_test_state(cnx), rate_before, path_x->pacing.rate);
             ret = -1;
