@@ -730,6 +730,7 @@ int c4_seed_delay_threshold_test(void);
 int c4_seed_backoff_test(void);
 int c4_push_rtt_test(void);
 int c4_push_growth_test(void);
+int c4_push_ce_cruise_test(void);
 int c4_ecn_small_ack_test(void);
 int c4_ecn_split_ack_test(void);
 int c4_ecn_partial_sample_test(void);

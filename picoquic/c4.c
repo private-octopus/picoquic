@@ -68,7 +68,7 @@
 #define C4_ALPHA_PUSH_MIN 1088 /* 106.25%, lowest pacing after the first era of a push */
 #define C4_PUSH_NO_GROWTH_MAX 1536 /* Stop pushing after 1.5 intervals without growth, in 1/1024th */
 #define C4_PUSH_EFFICIENCY_MIN 768 /* 75%, efficiency of the push required to move from Pushing to Initial */
-#define C4_ALPHA_DRAINING 758 /* 75 % */ /* was 896 */
+#define C4_ALPHA_DRAINING 768 /* 75 % */ /* was 896 */
 #define C4_ALPHA_DRAINING_MID 896 /* 7/8th -- as used in initial draining tests */
 
 uint64_t c4_push_rate_by_probe_level[C4_PROBE_LEVEL_MAX + 1] = {
@@ -130,6 +130,7 @@ typedef struct st_c4_state_t {
     int nb_eras_no_increase;
     int nb_era_resuming;
     uint64_t push_rate_old;
+    uint64_t recovery_rate_cap; /* after congestion in a push, rate samples in recovery count up to this rate */
     uint64_t push_alpha;
     uint64_t push_growth_start; /* Arrival time of the first ACK of the push, 0 before that */
     uint64_t push_efficiency; /* Growth obtained from the push, as a fraction of the expected growth */
@@ -860,6 +861,9 @@ static void c4_enter_recovery(
     if (c4_state->alg_state == c4_initial) {
         c4_growth_reset(c4_state);
     }
+    if (c_mode == c4_congestion_none) {
+        c4_state->recovery_rate_cap = 0;
+    }
     /* There may be multiple congestion signals coming in, but we 
     * will not reinitialize the state if C4 is already in recovery.
      */
@@ -904,15 +908,19 @@ static void c4_exit_recovery(
         c4_state->backlog_1024 = 0;
     }
 
-    if (is_growing) {
-        if (!c4_state->excess_ce_after_push) {
-            if (c4_state->nb_era_resuming == 0) {
-                c4_state->probe_level++;
-            }
-            else if (c4_state->probe_level <= C4_PROBE_LEVEL_DEFAULT) {
-                /* The seed was too low: reenter Initial if growth was fast, push otherwise */
-                c4_state->probe_level = (is_growing == c4_growing_fast) ? C4_PROBE_LEVEL_MAX + 1 : C4_PROBE_LEVEL_DEFAULT + 1;
-            }
+    if (is_growing && c4_state->excess_ce_after_push) {
+        /* The rate grew, but the CE marks say the queue is full: cruise instead of pushing again */
+        c4_state->probe_level = C4_PROBE_LEVEL_DEFAULT;
+        c4_state->recent_congestions = 0;
+        c4_state->previous_maximum_rate = c4_state->recent_maximum_rate;
+    }
+    else if (is_growing) {
+        if (c4_state->nb_era_resuming == 0) {
+            c4_state->probe_level++;
+        }
+        else if (c4_state->probe_level <= C4_PROBE_LEVEL_DEFAULT) {
+            /* The seed was too low: reenter Initial if growth was fast, push otherwise */
+            c4_state->probe_level = (is_growing == c4_growing_fast) ? C4_PROBE_LEVEL_MAX + 1 : C4_PROBE_LEVEL_DEFAULT + 1;
         }
         c4_state->recent_congestions = 0;
         c4_state->previous_maximum_rate = c4_state->recent_maximum_rate;
@@ -1270,6 +1278,15 @@ void c4_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_a
             c4_state->recent_maximum_rate = rate_measurement;
         }
 
+        if (c4_state->alg_state == c4_recovery && c4_state->congestion_notified != 0 && !c4_state->recovery_takes_samples) {
+            /* The samples measure the path, but the congestion signals competition: count them up to the cap */
+            uint64_t capped_rate = (rate_measurement < c4_state->recovery_rate_cap) ? rate_measurement : c4_state->recovery_rate_cap;
+            if (capped_rate > c4_state->nominal_rate) {
+                c4_state->nominal_rate = capped_rate;
+                c4_state->delay_threshold = c4_delay_threshold(c4_state);
+            }
+        }
+
         /* Assessment of rate limited status */
         if (rate_measurement > c4_state->nominal_rate &&
             !(c4_state->alg_state == c4_recovery && c4_state->congestion_notified != 0 && !c4_state->recovery_takes_samples)) {
@@ -1402,6 +1419,10 @@ static void c4_notify_congestion(
     beta = (beta + MULT1024(c4_sensitivity_1024(c4_state), beta)) / 2;
 
     if (c4_state->alg_state == c4_recovery) {
+        if (c4_state->recovery_rate_cap == 0 && c4_state->push_alpha > 1024) {
+            /* First signal in the recovery that follows a push: cap the rate at the push rate, reduced by beta */
+            c4_state->recovery_rate_cap = MULT1024(1024 - beta, MULT1024(c4_state->push_alpha, c4_state->nominal_rate));
+        }
         if (c4_state->alpha_1024_current == C4_ALPHA_RECOVER_1024) {
             /* Congestion notification after entering recovery 
              * indicates that queues are building up. It is thus
@@ -1417,6 +1438,9 @@ static void c4_notify_congestion(
     }
     else
     {
+        /* Congestion during a push: cap the rate at the pacing rate of the push, reduced by beta */
+        c4_state->recovery_rate_cap = (c4_state->alg_state == c4_pushing || c4_state->alg_state == c4_probing) ?
+            MULT1024(1024 - beta, MULT1024(c4_state->alpha_1024_current, c4_state->nominal_rate)) : 0;
         if (c4_state->alg_state == c4_resuming) {
             c4_state->recovery_takes_samples = 1;
         }
@@ -1486,9 +1510,8 @@ static void c4_handle_rtt_excess(
     picoquic_path_t* path_x,
     c4_state_t* c4_state)
 {
-    /* Delays are ignored in recovery and cruising, or if the packet was not sent in a push */
-    if (c4_state->recent_delay_excess > 0 &&
-        c4_state->alg_state != c4_recovery && c4_state->alg_state != c4_cruising &&
+    /* Delays are ignored in cruising, or if the packet was not sent in a push */
+    if (c4_state->recent_delay_excess > 0 && c4_state->alg_state != c4_cruising &&
         c4_is_push_sample(path_x, c4_state)) {
         /* May well be congested */
         c4_notify_congestion(path_x, c4_state, c4_congestion_delay);
