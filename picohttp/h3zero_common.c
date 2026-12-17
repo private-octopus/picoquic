@@ -1464,8 +1464,11 @@ int h3zero_client_close_stream(picoquic_cnx_t * UNUSED(cnx),
 			stream_ctx->F = picoquic_file_close(stream_ctx->F);
 			ctx->nb_open_files--;
 		}
-		stream_ctx->is_open = 0;
-		ctx->nb_open_streams--; 
+		if (stream_ctx->is_open) {
+			/* A stop sending followed by a reset closes the stream twice: count it once */
+			stream_ctx->is_open = 0;
+			ctx->nb_open_streams--;
+		}
 		ret = 1;
 	}
 	return ret;
