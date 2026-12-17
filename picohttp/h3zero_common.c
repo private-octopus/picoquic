@@ -1017,6 +1017,21 @@ int h3zero_post_data_or_fin(picoquic_cnx_t* cnx, const uint8_t* bytes, size_t le
 * application.
 */
 
+static int h3zero_is_critical_unidir_stream(uint64_t stream_id, const h3zero_stream_ctx_t* stream_ctx)
+{
+	if (IS_BIDIR_STREAM_ID(stream_id) || stream_ctx == NULL) {
+		return 0;
+	}
+	switch (stream_ctx->ps.stream_state.stream_type) {
+	case h3zero_stream_type_control:
+	case h3zero_stream_type_qpack_encoder:
+	case h3zero_stream_type_qpack_decoder:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 int h3zero_process_remote_stream(picoquic_cnx_t* cnx,
 	uint64_t stream_id, const uint8_t* bytes, size_t length,
 	picoquic_call_back_event_t fin_or_event,
@@ -1030,16 +1045,20 @@ int h3zero_process_remote_stream(picoquic_cnx_t* cnx,
 		ret = -1;
 	}
 	else {
-		const uint8_t* bytes_max = bytes + length;
+		const uint8_t* bytes_max = (bytes != NULL) ? (bytes + length) : NULL;
+		int parse_error = 0;
 
-		if (IS_BIDIR_STREAM_ID(stream_id)) {
-			bytes = h3zero_parse_remote_bidir_stream(bytes, bytes_max, stream_ctx, ctx);
-		}
-		else {
-			bytes = h3zero_parse_remote_unidir_stream(bytes, bytes_max, stream_ctx, ctx, &error_found, cnx);
+		if (length > 0 && bytes != NULL) {
+			if (IS_BIDIR_STREAM_ID(stream_id)) {
+				bytes = h3zero_parse_remote_bidir_stream(bytes, bytes_max, stream_ctx, ctx);
+			}
+			else {
+				bytes = h3zero_parse_remote_unidir_stream(bytes, bytes_max, stream_ctx, ctx, &error_found, cnx);
+			}
+			parse_error = (bytes == NULL);
 		}
 
-		if (bytes == NULL && stream_ctx->ps.stream_state.control_stream_id != UINT64_MAX &&
+		if (parse_error && stream_ctx->ps.stream_state.control_stream_id != UINT64_MAX &&
 			h3zero_find_stream_prefix(ctx, stream_ctx->ps.stream_state.control_stream_id) == NULL) {
 			/* WT stream for a closed or unknown session: reject the stream, not the connection. */
 			picoquic_log_app_message(cnx, "Stream %" PRIu64 " refers to closed WT session %" PRIu64 ", rejected",
@@ -1049,10 +1068,14 @@ int h3zero_process_remote_stream(picoquic_cnx_t* cnx,
 				(void)h3zero_reset_stream(cnx, stream_ctx, H3ZERO_WEBTRANSPORT_SESSION_GONE);
 			}
 		}
-		else if (bytes == NULL) {
+		else if (parse_error) {
 			picoquic_log_app_message(cnx, "Cannot parse incoming stream: %" PRIu64", error: %" PRIu64,
 				stream_id, error_found);
 			ret = picoquic_close(cnx, error_found);
+		}
+		else if (fin_or_event == picoquic_callback_stream_fin && h3zero_is_critical_unidir_stream(stream_id, stream_ctx)) {
+			/* RFC 9114 Section 6.2.1 & RFC 9204 Section 4.2: closure of critical stream MUST close connection */
+			ret = picoquic_close(cnx, H3ZERO_CLOSED_CRITICAL_STREAM);
 		}
 		else if (bytes < bytes_max || fin_or_event == picoquic_callback_stream_fin) {
 			ret = h3zero_post_data_or_fin(cnx, bytes, bytes_max - bytes, fin_or_event, stream_ctx);
@@ -2101,6 +2124,10 @@ int h3zero_callback(picoquic_cnx_t* cnx,
 				stream_ctx = h3zero_find_stream(ctx, stream_id);
 			}
 			if (stream_ctx != NULL) {
+				if (fin_or_event == picoquic_callback_stream_reset && h3zero_is_critical_unidir_stream(stream_id, stream_ctx)) {
+					ret = picoquic_close(cnx, H3ZERO_CLOSED_CRITICAL_STREAM);
+					break;
+				}
 				if (stream_ctx->is_h3 && fin_or_event == picoquic_callback_stream_reset) {
 					/* No more bytes will arrive: release the buffer of a partial frame */
 					h3zero_free_current_frame(&stream_ctx->ps.stream_state);

@@ -1201,3 +1201,66 @@ int h3zero_capsule_test(void)
 
     return ret;
 }
+
+static int h3zero_closed_critical_stream_case(uint64_t stream_id, uint64_t stream_type,
+    picoquic_call_back_event_t ev, uint64_t expected_err)
+{
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    h3zero_callback_ctx_t* h3_ctx = NULL;
+    uint64_t simulated_time = 0;
+    int ret = h3zero_set_test_context(&quic, &cnx, &h3_ctx, &simulated_time);
+    uint8_t buf[64];
+    uint8_t* p = buf;
+
+    if (ret == 0) {
+        cnx->cnx_state = picoquic_state_ready;
+        if (stream_type != UINT64_MAX) {
+            p = picoquic_frames_varint_encode(p, buf + sizeof(buf), stream_type);
+            if (stream_type == h3zero_stream_type_control && p != NULL) {
+                p = h3zero_test_get_setting_frame(p, buf + sizeof(buf));
+            }
+            if (p == NULL) {
+                ret = -1;
+            }
+            else {
+                ret = h3zero_callback(cnx, stream_id, buf, (size_t)(p - buf),
+                    picoquic_callback_stream_data, h3_ctx, NULL);
+            }
+        }
+    }
+    if (ret == 0) {
+        h3zero_stream_ctx_t* s_ctx = h3zero_find_or_create_stream(cnx, stream_id, h3_ctx, 1, 1);
+        if (s_ctx == NULL) {
+            ret = -1;
+        }
+        else {
+            (void)h3zero_callback(cnx, stream_id, NULL, 0, ev, h3_ctx, s_ctx);
+            if (cnx->application_error != expected_err) {
+                ret = -1;
+            }
+        }
+    }
+    picoquic_set_callback(cnx, NULL, NULL);
+    h3zero_callback_delete_context(cnx, h3_ctx);
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
+int h3zero_closed_critical_stream_test(void)
+{
+    int ret = h3zero_closed_critical_stream_case(3, h3zero_stream_type_control, picoquic_callback_stream_fin, H3ZERO_CLOSED_CRITICAL_STREAM);
+    if (ret == 0) {
+        ret = h3zero_closed_critical_stream_case(7, h3zero_stream_type_qpack_encoder, picoquic_callback_stream_reset, H3ZERO_CLOSED_CRITICAL_STREAM);
+    }
+    if (ret == 0) {
+        ret = h3zero_closed_critical_stream_case(11, h3zero_stream_type_qpack_decoder, picoquic_callback_stream_fin, H3ZERO_CLOSED_CRITICAL_STREAM);
+    }
+    if (ret == 0) {
+        ret = h3zero_closed_critical_stream_case(15, 123456789ULL, picoquic_callback_stream_fin, 0);
+    }
+    if (ret == 0) {
+        ret = h3zero_closed_critical_stream_case(19, UINT64_MAX, picoquic_callback_stream_fin, 0);
+    }
+    return ret;
+}
