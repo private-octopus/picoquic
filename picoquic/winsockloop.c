@@ -248,6 +248,7 @@ typedef struct st_picoquic_sendmsg_ctx_t {
     int dest_if;
     size_t send_length;
     size_t send_msg_size;
+    uint8_t ecn_value;
     int bytes_sent;
     int ret;
     int last_err;
@@ -296,8 +297,8 @@ int picoquic_sendmsg_start(picoquic_recvmsg_async_ctx_t* sock_ctx, picoquic_send
         send_ctx->msg.Control.len = sizeof(send_ctx->cmsg_buffer);
 
         /* Format the control message */
-        picoquic_socks_cmsg_format(&send_ctx->msg, send_ctx->send_length, send_ctx->send_msg_size,
-            (struct sockaddr*) & send_ctx->addr_from, send_ctx->dest_if);
+        picoquic_socks_cmsg_format_ex(&send_ctx->msg, send_ctx->send_length, send_ctx->send_msg_size,
+            (struct sockaddr*) & send_ctx->addr_from, send_ctx->dest_if, send_ctx->ecn_value);
 
         /* Send the message */
         /* TODO: allo for immediate termination. */
@@ -653,6 +654,7 @@ int picoquic_packet_loop_win(picoquic_quic_t* quic,
                                 else {
                                     send_ctx->local_cnxid.id_len = 0;
                                 }
+                                send_ctx->ecn_value = (quic->default_congestion_alg == NULL) ? 0 : quic->default_congestion_alg->ecn_mark;
                                 ret = picoquic_sendmsg_start(sock_ctx_send, send_ctx);
                             }
 

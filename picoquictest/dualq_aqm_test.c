@@ -613,3 +613,48 @@ int dualq_aqm_test(void)
 
     return ret;
 }
+
+/* The L4S AQM applies to a packet that had another packet queued ahead of it at enqueue,
+ * even if that packet left in the same microsecond as this one arrived. */
+int dualq_backlog_test(void)
+{
+    dualq_test_ctx dqt_ctx;
+    int ret = dualq_test_get_ctx(&dqt_ctx);
+
+    if (ret == 0) {
+        picoquictest_sim_packet_t* first = dualq_test_get_packet(PICOQUIC_ECN_ECT_1, 1000);
+        picoquictest_sim_packet_t* second = dualq_test_get_packet(PICOQUIC_ECN_ECT_1, 1000);
+        picoquictest_sim_packet_t* out = NULL;
+        uint64_t t0 = dqt_ctx.simulated_time;
+        int should_drop = 0;
+
+        if (first == NULL || second == NULL) {
+            ret = -1;
+            free(first);
+            free(second);
+        }
+        else {
+            dualq_enqueue(dqt_ctx.dqs, dqt_ctx.link, first, t0);
+            dualq_enqueue(dqt_ctx.dqs, dqt_ctx.link, second, t0 + 1000);
+            /* The first packet leaves when the second arrives: alone in the queue, it is not marked */
+            out = dualq_dequeue_one(dqt_ctx.dqs, t0 + 1000, &should_drop);
+            if (out != first || dqt_ctx.dqs->pprime_L != 0) {
+                DBG_PRINTF("First packet: %s, pprime_L %f", (out == first) ? "ok" : "wrong", dqt_ctx.dqs->pprime_L);
+                ret = -1;
+            }
+            free(out);
+            /* The second waited maxTh behind the first */
+            out = dualq_dequeue_one(dqt_ctx.dqs, t0 + 1000 + dqt_ctx.dqs->maxTh, &should_drop);
+            if (ret == 0 && (out != second || dqt_ctx.dqs->pprime_L != 1.0)) {
+                DBG_PRINTF("Second packet: %s, pprime_L %f", (out == second) ? "ok" : "wrong", dqt_ctx.dqs->pprime_L);
+                ret = -1;
+            }
+            free(out);
+            while ((out = dualq_dequeue_one(dqt_ctx.dqs, t0 + 1000 + dqt_ctx.dqs->maxTh, &should_drop)) != NULL) {
+                free(out);
+            }
+        }
+        dualq_test_release_ctx(&dqt_ctx);
+    }
+    return ret;
+}
