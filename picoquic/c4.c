@@ -153,7 +153,7 @@ typedef struct st_c4_state_t {
     double loss_rate; /* Loss rate over the current and previous eras */
 
     uint64_t ecn_alpha; /* average marking rate */
-    uint64_t ecn_ect1; /* running total of ect1 marks */
+    uint64_t ecn_ect; /* running total of ECT(0) and ECT(1) marks */
     uint64_t ecn_ce; /* running total of ce marks */
 
     unsigned int congestion_notified : 1;
@@ -240,7 +240,6 @@ void c4_logger(picoquic_path_t* path_x, uint64_t rate_measurement, c4_state_t* c
 #define C4_SENSITIVITY_RATE_MIN 64000 /* 512 kb/s, sensitivity 0 */
 #define C4_SENSITIVITY_RATE_MAX 12500000 /* 100 Mb/s, sensitivity 1024 */
 #define C4_DELAY_THRESHOLD_1024 64 /* Delay threshold, 1/16th of nominal max RTT */
-#define C4_ECN_THRESHOLD_1024 96 /* CE marking rate that signals congestion, 9.4% */
 #define C4_ECN_MIN_SAMPLE 16 /* ECN counts needed to update alpha: small ACKs of slow flows would over-weight a single mark */
 
 /* Log2 of x times 16, with linear interpolation between powers of 2 */
@@ -345,7 +344,7 @@ static void c4_loss_window_clear(picoquic_path_t* path_x, c4_state_t* c4_state)
 static void c4_ecn_clear(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
     c4_state->ecn_alpha = 0;
-    c4_state->ecn_ect1 = path_x->ecn_ect1_total_remote;
+    c4_state->ecn_ect = path_x->ecn_ect0_total_remote + path_x->ecn_ect1_total_remote;
     c4_state->ecn_ce = path_x->ecn_ce_total_remote;
 }
 
@@ -358,13 +357,13 @@ static int c4_update_ecn_alpha(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
     int has_ce_sample = 0;
     uint64_t frac = 0;
-    int64_t delta_ect1 = path_x->ecn_ect1_total_remote - c4_state->ecn_ect1;
+    int64_t delta_ect = (path_x->ecn_ect0_total_remote + path_x->ecn_ect1_total_remote) - c4_state->ecn_ect;
     int64_t delta_ce = path_x->ecn_ce_total_remote - c4_state->ecn_ce;
 
-    if (delta_ce + delta_ect1 >= C4_ECN_MIN_SAMPLE) {
-        c4_state->ecn_ect1 = path_x->ecn_ect1_total_remote;
+    if (delta_ce + delta_ect >= C4_ECN_MIN_SAMPLE) {
+        c4_state->ecn_ect = path_x->ecn_ect0_total_remote + path_x->ecn_ect1_total_remote;
         c4_state->ecn_ce = path_x->ecn_ce_total_remote;
-        frac = (delta_ce * 1024) / (delta_ce + delta_ect1);
+        frac = (delta_ce * 1024) / (delta_ce + delta_ect);
         has_ce_sample = (delta_ce > 0);
 
         if (frac > c4_state->ecn_alpha && frac >= 512) {
@@ -1392,12 +1391,7 @@ static void c4_notify_congestion(
     c4_state->congestion_notified = 1;
 
     if (c_mode == c4_congestion_ecn) {
-        /* Apply proportional reduction. */
-        beta = (c4_state->ecn_alpha - C4_ECN_THRESHOLD_1024) * 1024 / C4_ECN_THRESHOLD_1024;
-        if (beta > C4_BETA_LOSS_1024) {
-            /* capping beta to the standard 1/4th. */
-            beta = C4_BETA_LOSS_1024;
-        }
+        /* C4 sends ECT(0): CE gets the same reduction as a loss (RFC 3168) */
         /* Do not try to apply backlog reduction if ECN drives it */
         c4_state->backlog_1024 = 0;
     }
@@ -1550,14 +1544,17 @@ static void c4_reset_spurious(c4_state_t* c4_state, picoquic_path_t* path_x)
     }
 }
 
-/* React to the ECN alpha, whether the sample was completed by a CE report or by a later ACK */
+/* React to a sample with CE marks, whether it was completed by a CE report or by a later ACK */
 static void c4_update_and_check_ecn(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
-    if (c4_update_ecn_alpha(path_x, c4_state) && c4_state->ecn_alpha > C4_ECN_THRESHOLD_1024) {
+    if (c4_update_ecn_alpha(path_x, c4_state)) {
         if (c4_state->alg_state == c4_initial) {
-            if (c4_state->recent_delay_excess > 0
+            /* An Initial entered from a push starts near the path rate: CE ends it, as a loss would */
+            if ((c4_state->is_initial_after_push
+                && c4_state->nb_packets_in_startup > C4_NB_PACKETS_BEFORE_LOSS) ||
+                (c4_state->recent_delay_excess > 0
                 && c4_state->nb_eras_no_increase > 1
-                && c4_state->push_rate_old >= c4_state->nominal_rate) {
+                && c4_state->push_rate_old >= c4_state->nominal_rate)) {
                 c4_exit_initial(path_x, c4_state);
             }
         }
@@ -1680,7 +1677,7 @@ void c4_observe(picoquic_path_t* path_x, uint64_t* cc_state, uint64_t* cc_param)
 #define C4_ID "c4" 
 
 picoquic_congestion_algorithm_t c4_algorithm_struct = {
-    C4_ID, PICOQUIC_CC_ALGO_NUMBER_C4, PICOQUIC_ECN_ECT_1,
+    C4_ID, PICOQUIC_CC_ALGO_NUMBER_C4, PICOQUIC_ECN_ECT_0,
     c4_init,
     c4_notify,
     c4_delete,

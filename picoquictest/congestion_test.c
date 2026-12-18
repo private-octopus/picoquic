@@ -2002,6 +2002,42 @@ int c4_ecn_incomplete_sample_test(void)
     return ret;
 }
 
+/* C4 sends ECT(0), so a single CE mark gets the same reaction as a loss (RFC 3168) */
+int c4_ecn_ect0_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t time = 0;
+
+    if (c4_review_test_start(&quic, &cnx, &time) != 0) {
+        ret = -1;
+    }
+    else if (cnx->congestion_alg->ecn_mark != PICOQUIC_ECN_ECT_0) {
+        DBG_PRINTF("C4 ECN mark %d, expected ECT(0)", cnx->congestion_alg->ecn_mark);
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t rate_before = 0;
+
+        c4_review_seed_rate(cnx, ++time);
+        rate_before = path_x->pacing.rate;
+        c4_review_test_send(cnx, 16, 0);
+        path_x->ecn_ce_total_remote += 1;
+        path_x->ecn_ect0_total_remote += 15;
+        c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &time);
+        if (c4_review_test_state(cnx) != 1 || path_x->pacing.rate >= rate_before * 15 / 16) {
+            DBG_PRINTF("After one CE in 16: state %" PRIu64 ", pacing %" PRIu64 " -> %" PRIu64,
+                c4_review_test_state(cnx), rate_before, path_x->pacing.rate);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 /* The same ECN feedback must cause the same reaction, whether reported in one ACK or split, the clean ACK completing the sample */
 int c4_ecn_split_ack_test(void)
 {
@@ -2678,6 +2714,65 @@ int c4_push_growth_test(void)
     if (ret == 0) {
         ret = c4_push_growth_test_one(1);
     }
+    return ret;
+}
+
+/* An Initial entered from a push starts near the path rate: CE ends it, as losses would */
+int c4_push_initial_ce_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 1000000;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t rate = 1000000;
+
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence += 8;
+        path_x->smoothed_rtt = 40000;
+        path_x->rtt_min = 40000;
+        path_x->last_sender_limited_time = 0;
+        path_x->last_time_acked_data_frame_sent = simulated_time;
+        path_x->bandwidth_estimate = rate;
+        /* Cruise, probe, then push (4) as in c4_push_growth_test */
+        for (int i = 0; i < 20 && c4_review_test_state(cnx) != 4; i++) {
+            if (c4_review_test_state(cnx) == 3) {
+                rate += rate / 16;
+            }
+            (void)c4_push_growth_test_acks(cnx, 8, rate, &simulated_time);
+        }
+        /* The push grows the rate, so C4 moves to Initial (0) */
+        rate = path_x->bandwidth_estimate;
+        (void)c4_push_growth_test_acks(cnx, 8, rate, &simulated_time);
+        (void)c4_push_growth_test_acks(cnx, 4, rate + rate / 8, &simulated_time);
+        (void)c4_push_growth_test_acks(cnx, 5, rate + rate / 4, &simulated_time);
+        /* Keep growing for more than C4_NB_PACKETS_BEFORE_LOSS acks */
+        for (int i = 0; i < 24 && c4_review_test_state(cnx) == 0; i++) {
+            rate = path_x->bandwidth_estimate;
+            (void)c4_push_growth_test_acks(cnx, 1, rate + rate / 32, &simulated_time);
+        }
+        if (c4_review_test_state(cnx) != 0) {
+            DBG_PRINTF("c4 state %" PRIu64 ", expected Initial after push (0)", c4_review_test_state(cnx));
+            ret = -1;
+        }
+        else {
+            /* One CE mark in the next ECN sample */
+            c4_review_test_send(cnx, 16, 0);
+            path_x->ecn_ce_total_remote += 1;
+            path_x->ecn_ect0_total_remote += 15;
+            c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+            if (c4_review_test_state(cnx) != 1) {
+                DBG_PRINTF("c4 state %" PRIu64 " after CE, expected recovery (1)", c4_review_test_state(cnx));
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
     return ret;
 }
 

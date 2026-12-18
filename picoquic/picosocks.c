@@ -577,17 +577,21 @@ static void* cmsg_format_header_return_data_ptr(struct msghdr* msg, struct cmsgh
 #endif
 
 #ifdef _WINDOWS
-void picoquic_socks_cmsg_format(
+void picoquic_socks_cmsg_format_ex(
     void* vmsg,
     size_t message_length,
     size_t send_msg_size,
     struct sockaddr* addr_from,
-    int dest_if)
+    int dest_if,
+    uint8_t ecn_value)
 {
     WSAMSG* msg = (WSAMSG*)vmsg;
     int control_length = 0;
     struct cmsghdr* last_cmsg = NULL;
     int is_null = 0;
+#if !defined(IP_ECN) && !defined(IPV6_ECN)
+    UNREFERENCED_PARAMETER(ecn_value);
+#endif
     /* Format the control message */
     if (addr_from != NULL && addr_from->sa_family != 0) {
         if (addr_from->sa_family == AF_INET) {
@@ -611,12 +615,12 @@ void picoquic_socks_cmsg_format(
                 }
             }
 #ifdef IP_ECN
-            if (!is_null) {
-                /* Request setting ECN_ECT_1 in outgoing packets */
+            if (!is_null && ecn_value != 0) {
+                /* Windows sets the ECN codepoint per packet, not per socket */
                 DWORD* p_ecn = (DWORD*)cmsg_format_header_return_data_ptr(msg, &last_cmsg,
                     &control_length, IPPROTO_IP, IP_ECN, sizeof(DWORD));
                 if (p_ecn != NULL) {
-                    *p_ecn = PICOQUIC_ECN_ECT_1;
+                    *p_ecn = ecn_value;
                 }
                 else {
                     is_null = 1;
@@ -645,12 +649,12 @@ void picoquic_socks_cmsg_format(
                 }
             }
 #ifdef IPV6_ECN
-            if (!is_null) {
-                /* Request setting ECN_ECT_1 in outgoing packets */
+            if (!is_null && ecn_value != 0) {
+                /* Windows sets the ECN codepoint per packet, not per socket */
                 DWORD* p_ecn = (DWORD*)cmsg_format_header_return_data_ptr(msg, &last_cmsg,
                     &control_length, IPPROTO_IPV6, IPV6_ECN, sizeof(DWORD));
                 if (p_ecn != NULL) {
-                    *p_ecn = PICOQUIC_ECN_ECT_1;
+                    *p_ecn = ecn_value;
                 }
                 else {
                     is_null = 1;
@@ -673,20 +677,23 @@ void picoquic_socks_cmsg_format(
     }
 }
 #else
+/* The ECN codepoint is set per socket, see picoquic_socket_set_ecn_options_ex */
 #if defined(UDP_SEGMENT)
-void picoquic_socks_cmsg_format(
+void picoquic_socks_cmsg_format_ex(
     void* vmsg,
     size_t message_length,
     size_t send_msg_size,
     struct sockaddr* addr_from,
-    int dest_if)
+    int dest_if,
+    uint8_t UNUSED(ecn_value))
 #else
-void picoquic_socks_cmsg_format(
+void picoquic_socks_cmsg_format_ex(
     void* vmsg,
     size_t UNUSED(message_length),
     size_t UNUSED(send_msg_size),
     struct sockaddr* addr_from,
-    int dest_if)
+    int dest_if,
+    uint8_t UNUSED(ecn_value))
 #endif
 {
     struct msghdr* msg = (struct msghdr*)vmsg;
@@ -1101,6 +1108,16 @@ int picoquic_recvmsg(SOCKET_TYPE fd,
         buffer, buffer_max, 0);
 }
 
+void picoquic_socks_cmsg_format(
+    void* vmsg,
+    size_t message_length,
+    size_t send_msg_size,
+    struct sockaddr* addr_from,
+    int dest_if)
+{
+    picoquic_socks_cmsg_format_ex(vmsg, message_length, send_msg_size, addr_from, dest_if, PICOQUIC_ECN_ECT_1);
+}
+
 int picoquic_sendmsg(SOCKET_TYPE fd,
     struct sockaddr* addr_dest,
     struct sockaddr* addr_from,
@@ -1108,6 +1125,18 @@ int picoquic_sendmsg(SOCKET_TYPE fd,
     const char* bytes, int length,
     int send_msg_size,
     int * sock_err)
+{
+    return picoquic_sendmsg_ex(fd, addr_dest, addr_from, dest_if, bytes, length, send_msg_size, sock_err, PICOQUIC_ECN_ECT_1);
+}
+
+int picoquic_sendmsg_ex(SOCKET_TYPE fd,
+    struct sockaddr* addr_dest,
+    struct sockaddr* addr_from,
+    int dest_if,
+    const char* bytes, int length,
+    int send_msg_size,
+    int * sock_err,
+    uint8_t ecn_value)
 #ifdef _WINDOWS
 {
     GUID WSASendMsg_GUID = WSAID_WSASENDMSG;
@@ -1145,7 +1174,7 @@ int picoquic_sendmsg(SOCKET_TYPE fd,
         msg.Control.len = sizeof(cmsg_buffer);
 
         /* Format the control message */
-        picoquic_socks_cmsg_format(&msg, length, send_msg_size, addr_from, dest_if);
+        picoquic_socks_cmsg_format_ex(&msg, length, send_msg_size, addr_from, dest_if, ecn_value);
 
         /* Send the message */
         ret = WSASendMsg(fd, &msg, 0, &dwBytesSent, NULL, NULL);
@@ -1194,7 +1223,7 @@ int picoquic_sendmsg(SOCKET_TYPE fd,
     msg.msg_controllen = sizeof(cmsg_buffer);
 
     /* Format the control message */
-    picoquic_socks_cmsg_format(&msg, length, send_msg_size, addr_from, dest_if);
+    picoquic_socks_cmsg_format_ex(&msg, length, send_msg_size, addr_from, dest_if, ecn_value);
 
     bytes_sent = sendmsg(fd, &msg, 0);
 

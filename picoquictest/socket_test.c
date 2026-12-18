@@ -373,3 +373,92 @@ int socket_cloexec_test(void)
 #endif
     return ret;
 }
+
+#if defined(_WINDOWS) && defined(IP_ECN) && defined(IPV6_ECN)
+/* Find the ECN codepoint requested in a formatted control message, -1 if absent */
+static int socket_ecn_mark_find(WSAMSG* msg, int level, int type)
+{
+    int ecn = -1;
+    WSACMSGHDR* cmsg;
+
+    for (cmsg = WSA_CMSG_FIRSTHDR(msg); cmsg != NULL; cmsg = WSA_CMSG_NXTHDR(msg, cmsg)) {
+        if (cmsg->cmsg_level == level && cmsg->cmsg_type == type) {
+            ecn = (int)*((DWORD*)WSA_CMSG_DATA(cmsg));
+        }
+    }
+    return ecn;
+}
+#endif
+
+/* The ECN codepoint of the congestion control algorithm must be set on outgoing packets */
+static int socket_ecn_mark_test_one(int af_domain, uint8_t ecn_value)
+{
+    int ret = 0;
+#ifdef _WINDOWS
+#if defined(IP_ECN) && defined(IPV6_ECN)
+    struct sockaddr_storage addr_from;
+    char cmsg_buffer[1024];
+    WSAMSG msg;
+    int level = (af_domain == AF_INET) ? IPPROTO_IP : IPPROTO_IPV6;
+    int type = (af_domain == AF_INET) ? IP_ECN : IPV6_ECN;
+    int found;
+
+    memset(&addr_from, 0, sizeof(addr_from));
+    addr_from.ss_family = (ADDRESS_FAMILY)af_domain;
+    memset(&msg, 0, sizeof(msg));
+    msg.Control.buf = cmsg_buffer;
+    msg.Control.len = sizeof(cmsg_buffer);
+    /* On Windows, the codepoint is set per packet in the control message */
+    picoquic_socks_cmsg_format_ex(&msg, 1200, 0, (struct sockaddr*)&addr_from, 0, ecn_value);
+    found = socket_ecn_mark_find(&msg, level, type);
+    if (found != ((ecn_value == 0) ? -1 : (int)ecn_value)) {
+        DBG_PRINTF("af = %d, ECN %d requested, %d in control message", af_domain, ecn_value, found);
+        ret = -1;
+    }
+#else
+    /* No ECN control message in this SDK, nothing to check */
+    UNREFERENCED_PARAMETER(af_domain);
+    UNREFERENCED_PARAMETER(ecn_value);
+#endif
+#else
+    /* Elsewhere, the codepoint is set per socket */
+    SOCKET_TYPE fd = picoquic_open_client_socket(af_domain);
+
+    if (fd == INVALID_SOCKET) {
+        ret = -1;
+    }
+    else {
+        int recv_set = 0;
+        int send_set = 0;
+        int tos = 0;
+        socklen_t tos_length = sizeof(tos);
+
+        if (picoquic_socket_set_ecn_options_ex(fd, af_domain, &recv_set, &send_set, ecn_value) != 0) {
+            ret = -1;
+        }
+        else if (ecn_value != 0 &&
+            getsockopt(fd, (af_domain == AF_INET) ? IPPROTO_IP : IPPROTO_IPV6,
+                (af_domain == AF_INET) ? IP_TOS : IPV6_TCLASS, &tos, &tos_length) == 0 &&
+            (tos & 3) != ecn_value) {
+            DBG_PRINTF("af = %d, ECN %d requested, %d set", af_domain, ecn_value, tos & 3);
+            ret = -1;
+        }
+        SOCKET_CLOSE(fd);
+    }
+#endif
+    return ret;
+}
+
+int socket_ecn_mark_test(void)
+{
+    int ret = 0;
+    int af[2] = { AF_INET, AF_INET6 };
+    uint8_t ecn[3] = { PICOQUIC_ECN_ECT_0, PICOQUIC_ECN_ECT_1, 0 };
+
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        for (int j = 0; ret == 0 && j < 3; j++) {
+            ret = socket_ecn_mark_test_one(af[i], ecn[j]);
+        }
+    }
+    return ret;
+}
