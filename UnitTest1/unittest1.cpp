@@ -1679,6 +1679,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(test_sockets_ecn_mark)
+        {
+            int ret = socket_ecn_mark_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(test_sockets_cloexec)
         {
             int ret = socket_cloexec_test();
@@ -5836,6 +5843,12 @@ namespace UnitTest1
 
         TEST_METHOD(get_tls_errors) {
             int ret = get_tls_errors_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(dualq_backlog) {
+            int ret = dualq_backlog_test();
 
             Assert::AreEqual(ret, 0);
         }

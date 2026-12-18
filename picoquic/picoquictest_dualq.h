@@ -65,7 +65,6 @@ extern "C" {
         int64_t curq; /* Current length of the classic queue, in microsecond */
         int64_t prevq; /* Previous length of the classic queue, in microsecond */
         uint64_t update_next; /* last time the pi2 parameters should be updated */
-        uint64_t lq_last_dequeue; /* time the previous L4S packet left the queue */
         uint64_t lq_average_queue;
         double pprime; /* the p' coefficent in RFC9332, nominal mark rate of L4S queue derived from length of classic queue */
         double pprime_L; /* the p'_L coefficient in RFC9332, mark rate of L4S queue computed from L4S queue length, before coupling */
@@ -77,6 +76,7 @@ extern "C" {
     } dualq_state_t;
 
     void dualq_enqueue_queue(dualq_queue_t* xq, picoquictest_sim_packet_t* packet);
+    void dualq_enqueue(dualq_state_t* dualq, picoquictest_sim_link_t* link, picoquictest_sim_packet_t* packet, uint64_t current_time);
     picoquictest_sim_packet_t* dualq_dequeue_one(dualq_state_t* dualq, uint64_t current_time, int* should_drop);
     void dualq_pi2_update(dualq_state_t* dualq, uint64_t current_time);
 #ifdef __cplusplus
