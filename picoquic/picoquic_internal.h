@@ -1520,6 +1520,7 @@ typedef struct st_picoquic_cnx_t {
     uint64_t data_reset; /* Part of data_received credited by stream resets, not consumed */
     uint64_t offset_received;
     uint64_t max_data_gap; /* Autotuned flow control window, used if max_data_limit is 0 */
+    uint64_t max_data_gap_min; /* Floor of the gap, 0 until the application opens the window */
     uint64_t max_data_gap_epoch_end; /* End of the current autotuning epoch, 0 if not started */
     uint64_t max_data_gap_epoch_consumed; /* Data consumed at the start of the epoch */
     uint64_t maxdata_local; /* Highest value sent to the peer */

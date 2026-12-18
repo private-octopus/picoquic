@@ -142,6 +142,10 @@ int picoquic_open_flow_control(picoquic_cnx_t* cnx, uint64_t stream_id, uint64_t
                 /* If the application has not set an explicit flow control limit, we also increase the "max_data" */
                 if (cnx->quic->max_data_limit == 0 && bytes_next != NULL) {
                     bytes_next = picoquic_format_max_data_frame(cnx, bytes_next, bytes_max, &more_data, &is_pure_ack, expected_data_size);
+                    /* The application opened the window: autotuning starts from at least that size */
+                    if (expected_data_size > cnx->max_data_gap) {
+                        cnx->max_data_gap = expected_data_size;
+                    }
                 }
                 if (bytes_next == NULL) {
                     ret = PICOQUIC_ERROR_UNEXPECTED_ERROR;

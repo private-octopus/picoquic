@@ -4723,38 +4723,41 @@ static uint64_t picoquic_max_data_gap_epoch(picoquic_cnx_t* cnx)
 void picoquic_update_max_data_gap(picoquic_cnx_t* cnx, uint64_t current_time)
 {
     uint64_t consumed = cnx->data_received - cnx->data_reset;
+    int is_active = 4 * (consumed - cnx->max_data_gap_epoch_consumed) >= cnx->max_data_gap;
     uint64_t epoch_duration = 0;
     int is_new_epoch = 1;
 
     if (cnx->max_data_gap_epoch_end == 0) {
         /* First call, start the first epoch */
     }
-    else if (4 * (consumed - cnx->max_data_gap_epoch_consumed) >= cnx->max_data_gap) {
-        if (current_time <= cnx->max_data_gap_epoch_end && cnx->max_data_gap < PICOQUIC_MAX_DATA_GAP_MAX) {
+    else if (current_time <= cnx->max_data_gap_epoch_end) {
+        if (!is_active) {
+            is_new_epoch = 0;
+        }
+        else if (cnx->max_data_gap < PICOQUIC_MAX_DATA_GAP_MAX) {
             cnx->max_data_gap += picoquic_cc_increased_window(cnx, cnx->max_data_gap);
+            if (cnx->max_data_gap > PICOQUIC_MAX_DATA_GAP_MAX) {
+                cnx->max_data_gap = PICOQUIC_MAX_DATA_GAP_MAX;
+            }
         }
     }
-    else if (current_time > cnx->max_data_gap_epoch_end) {
-        uint64_t initial_gap = cnx->local_parameters.initial_max_data;
+    else {
+        /* Late update: consumption can spare the expired epoch, not the epochs missed after it */
+        uint64_t nb_epochs;
 
-        if (cnx->max_data_gap > initial_gap) {
-            uint64_t nb_epochs;
+        epoch_duration = picoquic_max_data_gap_epoch(cnx);
+        nb_epochs = (current_time - cnx->max_data_gap_epoch_end) / epoch_duration + ((is_active) ? 0 : 1);
 
-            epoch_duration = picoquic_max_data_gap_epoch(cnx);
-            nb_epochs = 1 + (current_time - cnx->max_data_gap_epoch_end) / epoch_duration;
-
+        if (nb_epochs > 0 && cnx->max_data_gap > cnx->max_data_gap_min) {
             cnx->max_data_gap = (nb_epochs >= 64) ? 0 : (cnx->max_data_gap >> nb_epochs);
-            if (cnx->max_data_gap < initial_gap) {
-                cnx->max_data_gap = initial_gap;
+            if (cnx->max_data_gap < cnx->max_data_gap_min) {
+                cnx->max_data_gap = cnx->max_data_gap_min;
             }
             /* Nodes accepted under the larger gap must fit the reduced one */
             if (picoquic_is_stream_data_excessive(cnx)) {
                 picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR, 0);
             }
         }
-    }
-    else {
-        is_new_epoch = 0;
     }
 
     if (is_new_epoch) {
@@ -4774,9 +4777,22 @@ uint64_t picoquic_max_data_increase(picoquic_cnx_t* cnx, uint64_t current_time)
     uint64_t increase = 0;
 
     if (window == 0) {
-        picoquic_update_max_data_gap(cnx, current_time);
-        window = cnx->max_data_gap;
-        credit_min = window / 2;
+        if (cnx->max_data_gap_min == 0) {
+            /* Zero until the application opens the window, then latched */
+            cnx->max_data_gap_min = cnx->max_data_gap;
+        }
+        if (cnx->max_data_gap_min > 0) {
+            /* Credit at least one packet, so small windows cannot stall or send tiny updates */
+            if (cnx->max_data_gap_min < PICOQUIC_MAX_PACKET_SIZE) {
+                cnx->max_data_gap_min = PICOQUIC_MAX_PACKET_SIZE;
+            }
+            if (cnx->max_data_gap < cnx->max_data_gap_min) {
+                cnx->max_data_gap = cnx->max_data_gap_min;
+            }
+            picoquic_update_max_data_gap(cnx, current_time);
+            window = cnx->max_data_gap;
+            credit_min = window / 2;
+        }
     }
     if (cnx->data_received + credit_min > cnx->maxdata_local) {
         increase = cnx->data_received + window - cnx->maxdata_local;
