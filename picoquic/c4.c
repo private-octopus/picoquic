@@ -449,6 +449,10 @@ static void c4_initial_update_alpha(picoquic_path_t* path_x, c4_state_t* c4_stat
             c4_state->initial_alpha = max_alpha;
         }
     }
+    if (c4_state->is_initial_seeded && c4_state->use_seed_cwin && c4_state->initial_alpha > C4_ALPHA_PUSH_25) {
+        /* Until the seed is verified, push no more than 25% above the reduced seed */
+        c4_state->initial_alpha = C4_ALPHA_PUSH_25;
+    }
 }
 
 /* Lowest pacing factor during the last RTT: the growth that can be expected from the current era */
@@ -666,6 +670,9 @@ static void c4_enter_initial_seeded(picoquic_path_t* path_x, c4_state_t* c4_stat
     if (c4_state->nominal_max_rtt < max_rtt) {
         c4_state->nominal_max_rtt = max_rtt;
     }
+    /* Start at 80% of the seed, so that the 25% push sends at the seed rate */
+    seed_rate = (seed_rate * 4) / 5;
+    seed_cwin = (seed_cwin * 4) / 5;
     c4_state->seed_rate = seed_rate;
     c4_state->seed_cwin = seed_cwin;
     c4_state->use_seed_cwin = 1;
@@ -730,9 +737,8 @@ void c4_reset(c4_state_t* c4_state, picoquic_path_t* path_x, char const* option_
 void c4_seed_cwin(picoquic_path_t * path_x, c4_state_t* c4_state, uint64_t bytes_in_flight, uint64_t current_time)
 {
     if (c4_state->alg_state == c4_initial) {
-        if (c4_state->nominal_max_rtt < path_x->smoothed_rtt) {
-            c4_state->nominal_max_rtt = path_x->smoothed_rtt;
-        }
+        /* The seed is applied at the first RTT sample: the max RTT is still the default, use the measured RTT */
+        c4_state->nominal_max_rtt = path_x->smoothed_rtt;
         if (c4_state->nominal_max_rtt < C4_MAX_RTT_MIN) {
             c4_state->nominal_max_rtt = C4_MAX_RTT_MIN;
         }
@@ -800,7 +806,9 @@ static void c4_initial_handle_rtt_excess(picoquic_path_t* path_x, c4_state_t* c4
     /* we do not directly use "hystart test", because we want to separate the
     * "update_rtt" functions from the actual tests.
      */
-    if (c4_state->recent_delay_excess > 0 && c4_state->is_initial_seeded && c4_state->use_seed_cwin) {
+    if (c4_state->recent_delay_excess > 0 && c4_state->is_initial_seeded && c4_state->use_seed_cwin &&
+        c4_state->nb_eras_no_increase > 1) {
+        /* A single delay sample may only reflect a pacing burst: wait for eras without growth */
         c4_initial_seed_failed(path_x, c4_state);
     }
     else if (c4_state->recent_delay_excess > 0
