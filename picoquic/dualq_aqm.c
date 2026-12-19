@@ -155,7 +155,8 @@ void dualq_enqueue(dualq_state_t* dualq, picoquictest_sim_link_t* link, picoquic
         /* Packet classifier */
         if (packet->ecn_mark == PICOQUIC_ECN_ECT_1 ||
             packet->ecn_mark == PICOQUIC_ECN_CE) {
-            /* Add to L4S queue */
+            /* Add to L4S queue, recording Th_len at enqueue like Linux */
+            packet->is_queue_backlogged = (dualq->lq.queue_first != NULL);
             dualq_enqueue_queue(&dualq->lq, packet);
         }
         else
@@ -207,14 +208,15 @@ picoquictest_sim_packet_t* dualq_scheduler(dualq_state_t* dualq, int* is_lq) {
     return packet;
 }
 
-double dualq_laqm(dualq_state_t* dualq, uint64_t current_time)
+double dualq_laqm(dualq_state_t* dualq, picoquictest_sim_packet_t* packet, uint64_t current_time)
 {
     double pprime = 0;
     uint64_t lq_time = 0;
-    /* Returns Native L4S AQM probability */
-    if (dualq->lq.count > 1) {
-        if (dualq->lq.queue_first->arrival_time < current_time) {
-            lq_time = current_time - dualq->lq.queue_first->arrival_time;
+    /* Returns Native L4S AQM probability, from the sojourn time of the dequeued packet (RFC 9332, A.1, note a) */
+    /* Th_len of one packet, checked at enqueue: another packet was queued ahead of this one */
+    if (packet->is_queue_backlogged) {
+        if (packet->arrival_time < current_time) {
+            lq_time = current_time - packet->arrival_time;
         }
         if (lq_time >= dualq->maxTh) {
             pprime = 1.0;
@@ -238,7 +240,7 @@ picoquictest_sim_packet_t* dualq_dequeue_one(dualq_state_t* dualq, uint64_t curr
             /* scheduler chose lq */
             /* Check for overload saturation */
             if (dualq->p_CL < dualq->p_Lmax) {
-                dualq->pprime_L = dualq_laqm(dualq, current_time); /* Native LAQM */
+                dualq->pprime_L = dualq_laqm(dualq, packet, current_time); /* Native LAQM */
                 dualq->p_L = (dualq->pprime_L > dualq->p_CL) ? dualq->pprime_L : dualq->p_CL; /* Combining function */
                 if (dualq_recur(&dualq->lq, dualq->p_L)) {
                     /* Linear marking */

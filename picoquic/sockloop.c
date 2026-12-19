@@ -2822,6 +2822,7 @@ int picoquic_packet_loop_do_udp_send(
     int ret = 0;
     int sock_ret = 0;
     int sock_err = 0;
+    uint8_t ecn_value = (quic->default_congestion_alg == NULL) ? 0 : quic->default_congestion_alg->ecn_mark;
 
     if (send_socket == INVALID_SOCKET) {
         sock_ret = -1;
@@ -2850,9 +2851,9 @@ int picoquic_packet_loop_do_udp_send(
                     (const char*)send_buffer, (int)send_length, (int)send_msg_size, &sock_err);
             }
             if (sock_ret <= 0) {
-                sock_ret = picoquic_sendmsg(send_socket,
+                sock_ret = picoquic_sendmsg_ex(send_socket,
                     (struct sockaddr*)peer_addr, (struct sockaddr*)local_addr, if_index,
-                    (const char*)send_buffer, (int)send_length, (int)send_msg_size, &sock_err);
+                    (const char*)send_buffer, (int)send_length, (int)send_msg_size, &sock_err, ecn_value);
             }
         }
     }
@@ -2885,9 +2886,9 @@ int picoquic_packet_loop_do_udp_send(
                     if (packet_index + packet_size > send_length) {
                         packet_size = send_length - packet_index;
                     }
-                    sock_ret = picoquic_sendmsg(send_socket,
+                    sock_ret = picoquic_sendmsg_ex(send_socket,
                         (struct sockaddr*)peer_addr, (struct sockaddr*)local_addr, if_index,
-                        (const char*)(send_buffer + packet_index), (int)packet_size, 0, &sock_err);
+                        (const char*)(send_buffer + packet_index), (int)packet_size, 0, &sock_err, ecn_value);
                     if (sock_ret > 0) {
                         packet_index += packet_size;
                     }

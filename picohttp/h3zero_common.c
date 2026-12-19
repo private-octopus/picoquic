@@ -1473,13 +1473,15 @@ int h3zero_client_open_stream_file(picoquic_cnx_t* cnx, h3zero_callback_ctx_t* c
 }
 
 
-int h3zero_client_close_stream(picoquic_cnx_t * cnx,
+int h3zero_client_close_stream(picoquic_cnx_t * UNUSED(cnx),
 	h3zero_callback_ctx_t* ctx, h3zero_stream_ctx_t* stream_ctx)
 {
 	int ret = 0;
+#ifdef _WINDOWS
+	UNREFERENCED_PARAMETER(cnx);
+#endif
+	/* The stream remains linked to its context, which is deleted when the stream is released. */
 	if (stream_ctx != NULL) {
-		picoquic_unlink_app_stream_ctx(cnx, stream_ctx->stream_id);
-
 		if (stream_ctx->file_path != NULL) {
 			free(stream_ctx->file_path);
 			stream_ctx->file_path = NULL;
@@ -1488,8 +1490,11 @@ int h3zero_client_close_stream(picoquic_cnx_t * cnx,
 			stream_ctx->F = picoquic_file_close(stream_ctx->F);
 			ctx->nb_open_files--;
 		}
-		stream_ctx->is_open = 0;
-		ctx->nb_open_streams--; 
+		if (stream_ctx->is_open) {
+			/* A stop sending followed by a reset closes the stream twice: count it once */
+			stream_ctx->is_open = 0;
+			ctx->nb_open_streams--;
+		}
 		ret = 1;
 	}
 	return ret;
@@ -2154,7 +2159,12 @@ int h3zero_callback(picoquic_cnx_t* cnx,
 						/* If a file is open on a client, close and do the accounting. */
 						(void)h3zero_client_close_stream(cnx, ctx, stream_ctx);
 						if (IS_BIDIR_STREAM_ID(stream_id)) {
-							picoquic_reset_stream(cnx, stream_id, 0);
+						    /* Unlike picoquic_reset_stream, this keeps the stream linked to its context. */
+						    (void)h3zero_reset_stream(cnx, stream_ctx, 0);
+					  }
+					  if (fin_or_event == picoquic_callback_stream_reset) {
+					      /* Nothing more to send or receive: do not wait until the peer acknowledges the reset. */
+						    h3zero_delete_stream(cnx, ctx, stream_ctx);
 						}
 					}
 				}

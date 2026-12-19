@@ -142,6 +142,10 @@ int picoquic_open_flow_control(picoquic_cnx_t* cnx, uint64_t stream_id, uint64_t
                 /* If the application has not set an explicit flow control limit, we also increase the "max_data" */
                 if (cnx->quic->max_data_limit == 0 && bytes_next != NULL) {
                     bytes_next = picoquic_format_max_data_frame(cnx, bytes_next, bytes_max, &more_data, &is_pure_ack, expected_data_size);
+                    /* The application opened the window: autotuning starts from at least that size */
+                    if (expected_data_size > cnx->max_data_gap) {
+                        cnx->max_data_gap = expected_data_size;
+                    }
                 }
                 if (bytes_next == NULL) {
                     ret = PICOQUIC_ERROR_UNEXPECTED_ERROR;
@@ -3077,17 +3081,12 @@ int picoquic_prepare_packet_ready(picoquic_cnx_t* cnx, picoquic_path_t* path_x, 
 
                 /* If necessary, encode the max data frame */
                 if (ret == 0){
-                    if (cnx->quic->max_data_limit != 0) {
-                        if (cnx->data_received + ((3 * cnx->quic->max_data_limit) / 4) > cnx->maxdata_local) {
-                            uint64_t max_data_increase = cnx->data_received + cnx->quic->max_data_limit - cnx->maxdata_local;
-                            bytes_next = picoquic_format_max_data_frame(cnx, bytes_next, bytes_max, &more_data, &is_pure_ack,
-                                max_data_increase);
-                        }
-                    }
-                    else if (2 * cnx->data_received > cnx->maxdata_local) {
-                        /* Use delivered data, not highest offsets, so out of order fragments cannot inflate the window */
+                    /* Use delivered data, not highest offsets, so out of order fragments cannot inflate the window */
+                    uint64_t max_data_increase = picoquic_max_data_increase(cnx, current_time);
+
+                    if (max_data_increase > 0) {
                         bytes_next = picoquic_format_max_data_frame(cnx, bytes_next, bytes_max, &more_data, &is_pure_ack,
-                            picoquic_cc_increased_window(cnx, cnx->maxdata_local));
+                            max_data_increase);
                     }
                 }
 

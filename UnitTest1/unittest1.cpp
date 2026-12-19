@@ -1679,6 +1679,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(test_sockets_ecn_mark)
+        {
+            int ret = socket_ecn_mark_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(test_sockets_cloexec)
         {
             int ret = socket_cloexec_test();
@@ -3270,6 +3277,55 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(max_data_gap_reset)
+        {
+            int ret = max_data_gap_reset_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(max_data_gap_decay)
+        {
+            int ret = max_data_gap_decay_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(max_data_gap_stalled)
+        {
+            int ret = max_data_gap_stalled_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(max_data_gap_tiny)
+        {
+            int ret = max_data_gap_tiny_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(max_data_gap_grant)
+        {
+            int ret = max_data_gap_grant_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(max_data_gap_late)
+        {
+            int ret = max_data_gap_late_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(max_data_gap_cap)
+        {
+            int ret = max_data_gap_cap_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(reset_deleted)
         {
             int ret = reset_deleted_test();
@@ -4235,6 +4291,16 @@ namespace UnitTest1
         }
         TEST_METHOD(c4_push_growth) {
             int ret = c4_push_growth_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_push_initial_ce) {
+            int ret = c4_push_initial_ce_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_ecn_ect0) {
+            int ret = c4_ecn_ect0_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -5530,6 +5596,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(h3zero_stream_end) {
+            int ret = h3zero_stream_end_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(h3zero_uri) {
             int ret = h3zero_uri_test();
 
@@ -5826,6 +5898,12 @@ namespace UnitTest1
 
         TEST_METHOD(get_tls_errors) {
             int ret = get_tls_errors_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(dualq_backlog) {
+            int ret = dualq_backlog_test();
 
             Assert::AreEqual(ret, 0);
         }

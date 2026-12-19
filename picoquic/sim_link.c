@@ -85,6 +85,7 @@ picoquictest_sim_packet_t* picoquictest_sim_link_create_packet(void)
         packet->arrival_time = 0;
         packet->length = 0;
         packet->ecn_mark = 0;
+        packet->is_queue_backlogged = 0;
     }
 
     return packet;

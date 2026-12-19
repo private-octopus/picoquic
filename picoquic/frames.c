@@ -285,10 +285,13 @@ void picoquic_signal_stream_reset(picoquic_cnx_t* cnx, picoquic_stream_head_t* s
     if (!stream->reset_signalled) {
         /* The bytes not delivered used connection flow control credit: count them as received, up to the final size. */
         if (!stream->fin_signalled && stream->consumed_offset < stream->fin_offset) {
+            uint64_t data_received_before = cnx->data_received;
             cnx->data_received += stream->fin_offset - stream->consumed_offset;
             if (cnx->data_received > cnx->offset_received) {
                 cnx->data_received = cnx->offset_received;
             }
+            /* Reset credit is not consumption: keep it out of the window autotuning */
+            cnx->data_reset += cnx->data_received - data_received_before;
         }
         /* Once the FIN was delivered, the stream is in the terminal "Data Read" state (RFC 9000 3.2): do not signal the reset. */
         if (!stream->is_discarded && !stream->fin_signalled) {
@@ -1346,7 +1349,7 @@ void picoquic_stream_data_callback(picoquic_cnx_t* cnx, picoquic_stream_head_t* 
 
 static int add_chunk_node(picoquic_quic_t * quic, picosplay_tree_t* tree, uint64_t offset,
     size_t length, int is_last_frame, 
-    const uint8_t* bytes, int* chunk_added, picoquic_stream_data_node_t * received_data)
+    const uint8_t* bytes, int* chunk_added, picoquic_stream_data_node_t * received_data, uint64_t* nb_bytes_queued)
 {
     int ret = 0;
 
@@ -1382,6 +1385,9 @@ static int add_chunk_node(picoquic_quic_t * quic, picosplay_tree_t* tree, uint64
     if (node != NULL){
         picosplay_insert(tree, node);
         *chunk_added = 1;
+        if (nb_bytes_queued != NULL) {
+            *nb_bytes_queued += length;
+        }
     }
 
     return ret;
@@ -1389,7 +1395,8 @@ static int add_chunk_node(picoquic_quic_t * quic, picosplay_tree_t* tree, uint64
 
 /* Common code to data stream and crypto hs stream */
 int picoquic_queue_network_input(picoquic_quic_t * quic, picosplay_tree_t* tree, uint64_t consumed_offset,
-    uint64_t frame_data_offset, const uint8_t* bytes, size_t length, int is_last_frame, picoquic_stream_data_node_t* received_data, int* new_data_available)
+    uint64_t frame_data_offset, const uint8_t* bytes, size_t length, int is_last_frame, picoquic_stream_data_node_t* received_data, int* new_data_available,
+    uint64_t* nb_bytes_queued)
 {
     const uint64_t input_begin = frame_data_offset;
     const uint64_t input_end = frame_data_offset + length;
@@ -1430,7 +1437,7 @@ int picoquic_queue_network_input(picoquic_quic_t * quic, picosplay_tree_t* tree,
             if (chunk_len > 0) {
                 /* There is a gap between previous and next frame, and it will be at least partially filled */
                 ret = add_chunk_node(quic, tree, chunk_ofs, (size_t)chunk_len, is_last_frame,
-                    bytes + frame_data_offset - input_begin, new_data_available, received_data);
+                    bytes + frame_data_offset - input_begin, new_data_available, received_data, nb_bytes_queued);
             }
 
             frame_data_offset = next->offset + next->length;
@@ -1442,7 +1449,7 @@ int picoquic_queue_network_input(picoquic_quic_t * quic, picosplay_tree_t* tree,
             const uint64_t chunk_ofs = frame_data_offset;
             const uint64_t chunk_len = input_end - frame_data_offset;
             ret = add_chunk_node(quic, tree, chunk_ofs, (size_t)chunk_len, is_last_frame,
-                bytes + frame_data_offset - input_begin, new_data_available, received_data);
+                bytes + frame_data_offset - input_begin, new_data_available, received_data, nb_bytes_queued);
         }
     }
 
@@ -1537,14 +1544,17 @@ static int picoquic_stream_network_input(picoquic_cnx_t* cnx, uint64_t stream_id
         } else {
             int new_data_available = 0;
             int nb_nodes_before = stream->stream_data_tree.size;
+            uint64_t nb_bytes_queued = 0;
 
             ret = picoquic_queue_network_input(cnx->quic, &stream->stream_data_tree, stream->consumed_offset,
-                offset, bytes, length, is_last_frame, received_data, &new_data_available);
+                offset, bytes, length, is_last_frame, received_data, &new_data_available, &nb_bytes_queued);
             /* A split frame can insert several chunks before returning an error. */
             if (new_data_available && (stream->first_stream_data == NULL || offset < stream->first_stream_data->offset)) {
                 stream->first_stream_data = (picoquic_stream_data_node_t*)picosplay_first(&stream->stream_data_tree);
             }
             cnx->nb_stream_data_nodes += (uint64_t)(stream->stream_data_tree.size - nb_nodes_before);
+            stream->data_node_bytes += nb_bytes_queued;
+            cnx->stream_data_node_bytes += nb_bytes_queued;
             if (ret != 0) {
                 ret = picoquic_connection_error(cnx, (int64_t)ret, 0);
             }
@@ -1564,8 +1574,7 @@ static int picoquic_stream_network_input(picoquic_cnx_t* cnx, uint64_t stream_id
                  * order packets */
                  ret = picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR, 0);
             }
-            else if (cnx->nb_stream_data_nodes > 128 &&
-                cnx->nb_stream_data_nodes * 1536 > (cnx->maxdata_local - cnx->data_received) * 6) {
+            else if (picoquic_is_stream_data_excessive(cnx)) {
                 /* Same check at the connection level, for tiny out of order packets spread over many streams */
                 ret = picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR, 0);
             }
@@ -2556,7 +2565,7 @@ const uint8_t* picoquic_decode_crypto_hs_frame(picoquic_cnx_t* cnx, const uint8_
             int new_data_available;
             int ret = picoquic_queue_network_input(cnx->quic, &stream->stream_data_tree, stream->consumed_offset,
                 offset, data_bytes, (size_t)data_length, picoquic_is_last_stream_frame(bytes, bytes_max),
-                received_data, &new_data_available);
+                received_data, &new_data_available, NULL);
 
             if (ret != 0) {
                 picoquic_connection_error(cnx, (int64_t)ret, picoquic_frame_type_crypto_hs);
@@ -4680,6 +4689,115 @@ uint8_t * picoquic_format_max_data_frame(picoquic_cnx_t* cnx, uint8_t * bytes, u
     }
 
     return bytes;
+}
+
+/* Out of order nodes may use at most 6 times the flow control window, counting 1536 bytes per node */
+int picoquic_is_stream_data_excessive(picoquic_cnx_t* cnx)
+{
+    uint64_t window = cnx->maxdata_local - cnx->data_received;
+
+    if (cnx->quic->max_data_limit == 0) {
+        /* The advertised window cannot shrink: use the autotuned gap, or the bytes actually held if larger */
+        uint64_t tuned = (cnx->max_data_gap > cnx->stream_data_node_bytes) ? cnx->max_data_gap : cnx->stream_data_node_bytes;
+        window = (tuned < window) ? tuned : window;
+    }
+
+    return cnx->nb_stream_data_nodes > 128 && cnx->nb_stream_data_nodes * 1536 > window * 6;
+}
+
+/* Epochs last 4 RTT, using the largest RTT of all paths */
+static uint64_t picoquic_max_data_gap_epoch(picoquic_cnx_t* cnx)
+{
+    uint64_t rtt = cnx->path[0]->smoothed_rtt;
+
+    for (int i = 1; i < cnx->nb_paths; i++) {
+        if (cnx->path[i]->smoothed_rtt > rtt) {
+            rtt = cnx->path[i]->smoothed_rtt;
+        }
+    }
+    /* Never zero, since the decay divides by it */
+    return (rtt > 0) ? 4 * rtt : 1;
+}
+
+/* Grow the gap if a quarter of it is consumed within an epoch, halve it for each epoch otherwise */
+void picoquic_update_max_data_gap(picoquic_cnx_t* cnx, uint64_t current_time)
+{
+    uint64_t consumed = cnx->data_received - cnx->data_reset;
+    int is_active = 4 * (consumed - cnx->max_data_gap_epoch_consumed) >= cnx->max_data_gap;
+    uint64_t epoch_duration = 0;
+    int is_new_epoch = 1;
+
+    if (cnx->max_data_gap_epoch_end == 0) {
+        /* First call, start the first epoch */
+    }
+    else if (current_time <= cnx->max_data_gap_epoch_end) {
+        if (!is_active) {
+            is_new_epoch = 0;
+        }
+        else if (cnx->max_data_gap < PICOQUIC_MAX_DATA_GAP_MAX) {
+            cnx->max_data_gap += picoquic_cc_increased_window(cnx, cnx->max_data_gap);
+            if (cnx->max_data_gap > PICOQUIC_MAX_DATA_GAP_MAX) {
+                cnx->max_data_gap = PICOQUIC_MAX_DATA_GAP_MAX;
+            }
+        }
+    }
+    else {
+        /* Late update: consumption can spare the expired epoch, not the epochs missed after it */
+        uint64_t nb_epochs;
+
+        epoch_duration = picoquic_max_data_gap_epoch(cnx);
+        nb_epochs = (current_time - cnx->max_data_gap_epoch_end) / epoch_duration + ((is_active) ? 0 : 1);
+
+        if (nb_epochs > 0 && cnx->max_data_gap > cnx->max_data_gap_min) {
+            cnx->max_data_gap = (nb_epochs >= 64) ? 0 : (cnx->max_data_gap >> nb_epochs);
+            if (cnx->max_data_gap < cnx->max_data_gap_min) {
+                cnx->max_data_gap = cnx->max_data_gap_min;
+            }
+            /* Nodes accepted under the larger gap must fit the reduced one */
+            if (picoquic_is_stream_data_excessive(cnx)) {
+                picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR, 0);
+            }
+        }
+    }
+
+    if (is_new_epoch) {
+        if (epoch_duration == 0) {
+            epoch_duration = picoquic_max_data_gap_epoch(cnx);
+        }
+        cnx->max_data_gap_epoch_end = current_time + epoch_duration;
+        cnx->max_data_gap_epoch_consumed = consumed;
+    }
+}
+
+/* MAX_DATA increase, 0 if none: refresh once 1/4 of the application window or 1/2 of the autotuned gap is used */
+uint64_t picoquic_max_data_increase(picoquic_cnx_t* cnx, uint64_t current_time)
+{
+    uint64_t window = cnx->quic->max_data_limit;
+    uint64_t credit_min = (3 * window) / 4;
+    uint64_t increase = 0;
+
+    if (window == 0) {
+        if (cnx->max_data_gap_min == 0) {
+            /* Zero until the application opens the window, then latched */
+            cnx->max_data_gap_min = cnx->max_data_gap;
+        }
+        if (cnx->max_data_gap_min > 0) {
+            /* Credit at least one packet, so small windows cannot stall or send tiny updates */
+            if (cnx->max_data_gap_min < PICOQUIC_MAX_PACKET_SIZE) {
+                cnx->max_data_gap_min = PICOQUIC_MAX_PACKET_SIZE;
+            }
+            if (cnx->max_data_gap < cnx->max_data_gap_min) {
+                cnx->max_data_gap = cnx->max_data_gap_min;
+            }
+            picoquic_update_max_data_gap(cnx, current_time);
+            window = cnx->max_data_gap;
+            credit_min = window / 2;
+        }
+    }
+    if (cnx->data_received + credit_min > cnx->maxdata_local) {
+        increase = cnx->data_received + window - cnx->maxdata_local;
+    }
+    return increase;
 }
 
 const uint8_t* picoquic_decode_max_data_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max)
