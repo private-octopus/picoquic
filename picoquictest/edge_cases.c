@@ -3764,3 +3764,400 @@ int reset_data_credit_test(void)
     }
     return ret;
 }
+
+/* Autotuned max data gap (issue 2466): stream resets must not grow the window, and out of order
+ * nodes accepted under a large earned window must fit once the window decays. */
+#define MAX_DATA_GAP_CHUNK 1000
+#define MAX_DATA_GAP_STREAM_SIZE 60000
+
+/* The loss mask must belong to the caller: the simulated links keep a pointer to it.
+ * If initial_max_data is not NULL, it sets the server's initial MAX_DATA and local bidir stream window. */
+static int max_data_gap_ready(picoquic_test_tls_api_ctx_t** p_test_ctx, uint64_t* loss_mask,
+    uint64_t* simulated_time, picoquic_cnx_t** p_cnx, const uint64_t* initial_max_data)
+{
+    picoquic_cnx_t* cnx = NULL;
+    int ret = tls_api_init_ctx(p_test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, simulated_time, NULL, NULL, 0, 0, 0);
+
+    if (ret == 0 && initial_max_data != NULL) {
+        ret = picoquic_set_default_tp_value((*p_test_ctx)->qserver, picoquic_tp_initial_max_data, *initial_max_data);
+        if (ret == 0) {
+            ret = picoquic_set_default_tp_value((*p_test_ctx)->qserver, picoquic_tp_initial_max_stream_data_bidi_local, *initial_max_data);
+        }
+    }
+    if (ret == 0) {
+        ret = tls_api_connection_loop(*p_test_ctx, loss_mask, 0, simulated_time);
+    }
+    if (ret == 0 && (cnx = (*p_test_ctx)->cnx_server) == NULL) {
+        ret = -1;
+    }
+    /* MAX_DATA is only sent in the ready state. */
+    for (int i = 0; ret == 0 && cnx->cnx_state != picoquic_state_ready; i++) {
+        int was_active = 0;
+        if (i >= 100) {
+            DBG_PRINTF("Server not ready, state %d", cnx->cnx_state);
+            ret = -1;
+        }
+        else {
+            ret = tls_api_one_sim_round(*p_test_ctx, simulated_time, 0, &was_active);
+        }
+    }
+    if (ret == 0) {
+        picoquic_set_callback(cnx, stream_data_nodes_noop_callback, NULL);
+        *p_cnx = cnx;
+    }
+    return ret;
+}
+
+/* Deliver half the gap in order, on fresh streams, until the gap reaches the target */
+static int max_data_gap_grow(picoquic_cnx_t* cnx, uint64_t* simulated_time, uint64_t* next_stream_id, uint64_t target_gap)
+{
+    int ret = 0;
+
+    for (int round = 0; ret == 0 && round < 16 && cnx->max_data_gap < target_gap; round++) {
+        uint64_t nb_bytes = 0;
+        uint64_t nb_target = cnx->max_data_gap / 2;
+
+        ret = stream_data_nodes_prepare(cnx, 1, simulated_time);
+        while (ret == 0 && nb_bytes < nb_target) {
+            for (uint64_t offset = 0; ret == 0 && offset < MAX_DATA_GAP_STREAM_SIZE; offset += MAX_DATA_GAP_CHUNK) {
+                ret = stream_data_nodes_decode_chunk(cnx, *next_stream_id, offset, MAX_DATA_GAP_CHUNK, *simulated_time);
+            }
+            nb_bytes += MAX_DATA_GAP_STREAM_SIZE;
+            *next_stream_id += 4;
+        }
+        if (ret == 0) {
+            ret = stream_data_nodes_prepare(cnx, 1, simulated_time);
+        }
+    }
+    if (ret == 0 && cnx->max_data_gap < target_gap) {
+        DBG_PRINTF("Gap %" PRIu64 " did not reach %" PRIu64, cnx->max_data_gap, target_gap);
+        ret = -1;
+    }
+    return ret;
+}
+
+/* Send keep alive packets until the gap decays to its initial value, or the connection closes */
+static int max_data_gap_wait_decay(picoquic_cnx_t* cnx, uint64_t* simulated_time, uint64_t initial_gap, int* is_closed)
+{
+    int ret = 0;
+
+    for (int i = 0; ret == 0 && !*is_closed && i < 100 && cnx->max_data_gap > initial_gap; i++) {
+        int prepare_ret;
+
+        *simulated_time += 100000;
+        prepare_ret = stream_data_nodes_prepare(cnx, 1, simulated_time);
+        if (cnx->cnx_state > picoquic_state_ready) {
+            *is_closed = 1;
+        }
+        else {
+            ret = prepare_ret;
+        }
+    }
+    return ret;
+}
+
+/* Issue 2466: resets at a large final size, without data, must not grow the gap,
+ * so the node guard stops tiny out of order frames at the initial window. */
+int max_data_gap_reset_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t initial_gap = 0;
+    uint64_t nb_trigger = 0;
+    int is_closed = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = max_data_gap_ready(&test_ctx, &loss_mask, &simulated_time, &cnx, NULL);
+
+    if (ret == 0) {
+        initial_gap = cnx->max_data_gap;
+        for (uint64_t i = 0; ret == 0 && i < 64; i++) {
+            ret = reset_after_fin_reset(cnx, 4 * i + 2, 65535, simulated_time);
+            if (ret == 0 && (i % 8) == 7) {
+                ret = stream_data_nodes_prepare(cnx, 1, &simulated_time);
+            }
+        }
+    }
+    if (ret == 0 && (cnx->data_reset != 64 * 65535 || cnx->max_data_gap != initial_gap)) {
+        DBG_PRINTF("Reset credit %" PRIu64 ", gap %" PRIu64 ", initial %" PRIu64,
+            cnx->data_reset, cnx->max_data_gap, initial_gap);
+        ret = -1;
+    }
+    if (ret == 0) {
+        uint64_t window = cnx->maxdata_local - cnx->data_received;
+
+        window = (window < cnx->max_data_gap) ? window : cnx->max_data_gap;
+        nb_trigger = (window * 6) / 1536 + 1;
+    }
+    for (uint64_t stream_id = 0; ret == 0 && !is_closed && stream_id < 4 * 100; stream_id += 4) {
+        for (uint64_t offset = 1; ret == 0 && !is_closed && offset < 400; offset += 2) {
+            (void)stream_data_nodes_decode_byte(cnx, stream_id, offset, simulated_time);
+            if (cnx->cnx_state > picoquic_state_ready) {
+                is_closed = 1;
+            }
+        }
+    }
+    if (ret == 0 && (!is_closed || cnx->nb_stream_data_nodes != nb_trigger ||
+        cnx->local_error != PICOQUIC_TRANSPORT_INTERNAL_ERROR)) {
+        DBG_PRINTF("Closed %d with %" PRIu64 " nodes, expected %" PRIu64 ", error 0x%" PRIx64,
+            is_closed, cnx->nb_stream_data_nodes, nb_trigger, cnx->local_error);
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+/* Earn a large gap, then hold tiny out of order frames that only fit the large gap:
+ * the connection must close once the gap decays. */
+int max_data_gap_decay_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t initial_gap = 0;
+    uint64_t next_stream_id = 0;
+    uint64_t nb_nodes = 0;
+    int is_closed = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = max_data_gap_ready(&test_ctx, &loss_mask, &simulated_time, &cnx, NULL);
+
+    if (ret == 0) {
+        initial_gap = cnx->max_data_gap;
+        ret = max_data_gap_grow(cnx, &simulated_time, &next_stream_id, 8 * initial_gap);
+    }
+    if (ret == 0) {
+        /* Twice the nodes allowed by the initial gap */
+        nb_nodes = 2 * ((initial_gap * 6) / 1536);
+        while (ret == 0 && cnx->nb_stream_data_nodes < nb_nodes) {
+            for (uint64_t offset = 1; ret == 0 && offset < 400 && cnx->nb_stream_data_nodes < nb_nodes; offset += 2) {
+                ret = stream_data_nodes_decode_byte(cnx, next_stream_id, offset, simulated_time);
+            }
+            next_stream_id += 4;
+        }
+        if (ret == 0 && cnx->cnx_state > picoquic_state_ready) {
+            DBG_PRINTF("Closed with %" PRIu64 " nodes under gap %" PRIu64, cnx->nb_stream_data_nodes, cnx->max_data_gap);
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        ret = max_data_gap_wait_decay(cnx, &simulated_time, initial_gap, &is_closed);
+    }
+    if (ret == 0 && (!is_closed || cnx->local_error != PICOQUIC_TRANSPORT_INTERNAL_ERROR)) {
+        DBG_PRINTF("Closed %d, gap %" PRIu64 ", error 0x%" PRIx64, is_closed, cnx->max_data_gap, cnx->local_error);
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+/* A good peer stalled on loss repair holds full size out of order frames:
+ * the connection must survive the decay of the gap. */
+int max_data_gap_stalled_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t initial_gap = 0;
+    uint64_t next_stream_id = 0;
+    uint64_t nb_nodes = 0;
+    int is_closed = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = max_data_gap_ready(&test_ctx, &loss_mask, &simulated_time, &cnx, NULL);
+
+    if (ret == 0) {
+        initial_gap = cnx->max_data_gap;
+        ret = max_data_gap_grow(cnx, &simulated_time, &next_stream_id, 8 * initial_gap);
+    }
+    if (ret == 0) {
+        /* More full size nodes than the initial gap allows, each stream missing its first chunk */
+        nb_nodes = (initial_gap * 6) / 1536 + 128;
+        while (ret == 0 && cnx->nb_stream_data_nodes < nb_nodes) {
+            for (uint64_t offset = MAX_DATA_GAP_CHUNK; ret == 0 && offset < MAX_DATA_GAP_STREAM_SIZE; offset += MAX_DATA_GAP_CHUNK) {
+                ret = stream_data_nodes_decode_chunk(cnx, next_stream_id, offset, MAX_DATA_GAP_CHUNK, simulated_time);
+            }
+            next_stream_id += 4;
+        }
+    }
+    if (ret == 0) {
+        ret = max_data_gap_wait_decay(cnx, &simulated_time, initial_gap, &is_closed);
+    }
+    if (ret == 0 && (is_closed || cnx->max_data_gap != initial_gap)) {
+        DBG_PRINTF("Closed %d with %" PRIu64 " nodes, gap %" PRIu64 ", error 0x%" PRIx64,
+            is_closed, cnx->nb_stream_data_nodes, cnx->max_data_gap, cnx->local_error);
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+/* Deliver data in order on a stream, until the connection credit is used or nb_bytes delivered */
+static int max_data_gap_deliver(picoquic_cnx_t* cnx, uint64_t stream_id, uint64_t* offset, uint64_t nb_bytes,
+    uint64_t simulated_time)
+{
+    int ret = 0;
+    uint64_t target = cnx->data_received + nb_bytes;
+
+    while (ret == 0 && cnx->data_received < target && cnx->data_received < cnx->maxdata_local) {
+        uint64_t length = cnx->maxdata_local - cnx->data_received;
+
+        length = (length < target - cnx->data_received) ? length : target - cnx->data_received;
+        length = (length < MAX_DATA_GAP_CHUNK) ? length : MAX_DATA_GAP_CHUNK;
+        ret = stream_data_nodes_decode_chunk(cnx, stream_id, *offset, (size_t)length, simulated_time);
+        *offset += length;
+    }
+    return ret;
+}
+
+/* A one byte initial window must not stall once its credit is used, even after a delay */
+int max_data_gap_tiny_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t initial_max_data = 1;
+    uint64_t offset = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = max_data_gap_ready(&test_ctx, &loss_mask, &simulated_time, &cnx, &initial_max_data);
+
+    if (ret == 0) {
+        ret = max_data_gap_deliver(cnx, 0, &offset, UINT64_MAX / 2, simulated_time);
+    }
+    if (ret == 0) {
+        /* Wait past the first epoch, so the gap cannot grow */
+        simulated_time += 5000000;
+        ret = stream_data_nodes_prepare(cnx, 1, &simulated_time);
+    }
+    if (ret == 0 && (cnx->maxdata_local <= cnx->data_received || cnx->max_data_gap_min != PICOQUIC_MAX_PACKET_SIZE)) {
+        DBG_PRINTF("Max data %" PRIu64 ", received %" PRIu64 ", floor %" PRIu64,
+            cnx->maxdata_local, cnx->data_received, cnx->max_data_gap_min);
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+/* A zero initial window stays closed until the application opens it, then autotunes from the grant */
+int max_data_gap_grant_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t initial_max_data = 0;
+    uint64_t grant = 16384;
+    uint64_t offset = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = max_data_gap_ready(&test_ctx, &loss_mask, &simulated_time, &cnx, &initial_max_data);
+
+    if (ret == 0) {
+        /* Also opens the local stream 1 */
+        ret = stream_data_nodes_prepare(cnx, 1, &simulated_time);
+    }
+    if (ret == 0 && cnx->maxdata_local != 0) {
+        DBG_PRINTF("Max data %" PRIu64 " before any grant", cnx->maxdata_local);
+        ret = -1;
+    }
+    if (ret == 0) {
+        ret = picoquic_open_flow_control(cnx, 1, grant);
+    }
+    if (ret == 0) {
+        ret = max_data_gap_deliver(cnx, 1, &offset, grant, simulated_time);
+    }
+    if (ret == 0 && cnx->data_received != grant) {
+        DBG_PRINTF("Received %" PRIu64 " of the %" PRIu64 " granted", cnx->data_received, grant);
+        ret = -1;
+    }
+    if (ret == 0) {
+        ret = stream_data_nodes_prepare(cnx, 1, &simulated_time);
+    }
+    if (ret == 0 && (cnx->maxdata_local <= grant || cnx->max_data_gap_min != grant)) {
+        DBG_PRINTF("Max data %" PRIu64 ", floor %" PRIu64, cnx->maxdata_local, cnx->max_data_gap_min);
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+/* An update that comes late decays the gap for the epochs it missed, even if data was consumed */
+int max_data_gap_late_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t initial_gap = 0;
+    uint64_t next_stream_id = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = max_data_gap_ready(&test_ctx, &loss_mask, &simulated_time, &cnx, NULL);
+
+    if (ret == 0) {
+        initial_gap = cnx->max_data_gap;
+        ret = max_data_gap_grow(cnx, &simulated_time, &next_stream_id, 8 * initial_gap);
+    }
+    if (ret == 0) {
+        /* Consume a quarter of the gap without sending, then update long after the epoch end */
+        uint64_t target = cnx->data_received + cnx->max_data_gap / 4;
+
+        while (ret == 0 && cnx->data_received < target && cnx->data_received < cnx->maxdata_local) {
+            uint64_t offset = 0;
+            ret = max_data_gap_deliver(cnx, next_stream_id, &offset, MAX_DATA_GAP_STREAM_SIZE, simulated_time);
+            next_stream_id += 4;
+        }
+    }
+    if (ret == 0) {
+        simulated_time += 10000000;
+        picoquic_update_max_data_gap(cnx, simulated_time);
+        if (cnx->max_data_gap != initial_gap) {
+            DBG_PRINTF("Gap %" PRIu64 " not decayed to %" PRIu64, cnx->max_data_gap, initial_gap);
+            ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+/* Growth near the maximum must stop at the maximum */
+int max_data_gap_cap_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = max_data_gap_ready(&test_ctx, &loss_mask, &simulated_time, &cnx, NULL);
+
+    if (ret == 0) {
+        /* Pretend the whole gap was consumed within the current epoch */
+        cnx->max_data_gap = PICOQUIC_MAX_DATA_GAP_MAX - 1;
+        cnx->max_data_gap_epoch_end = simulated_time + 1000000;
+        cnx->max_data_gap_epoch_consumed = 0;
+        cnx->data_reset = 0;
+        cnx->data_received = cnx->max_data_gap;
+        picoquic_update_max_data_gap(cnx, simulated_time);
+        if (cnx->max_data_gap != PICOQUIC_MAX_DATA_GAP_MAX) {
+            DBG_PRINTF("Gap %" PRIu64 " instead of %" PRIu64, cnx->max_data_gap, (uint64_t)PICOQUIC_MAX_DATA_GAP_MAX);
+            ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}

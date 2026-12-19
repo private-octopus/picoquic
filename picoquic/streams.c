@@ -74,6 +74,8 @@ void picoquic_remove_stream_data_node(picoquic_cnx_t* cnx, picoquic_stream_head_
         /* The delete callback can immediately recycle data. */
         stream->first_stream_data = (picoquic_stream_data_node_t*)picosplay_next(&data->stream_data_node);
     }
+    stream->data_node_bytes -= data->length;
+    cnx->stream_data_node_bytes -= data->length;
     picosplay_delete_hint(&stream->stream_data_tree, &data->stream_data_node);
     cnx->nb_stream_data_nodes--;
 }
@@ -153,6 +155,7 @@ static void picoquic_stream_node_delete(void* tree, picosplay_node_t* node)
 
     /* Only application streams are counted and scheduled for output. */
     cnx->nb_stream_data_nodes -= (uint64_t)stream->stream_data_tree.size;
+    cnx->stream_data_node_bytes -= stream->data_node_bytes;
     picoquic_remove_output_stream(cnx, stream);
     picoquic_clear_stream(stream);
 
