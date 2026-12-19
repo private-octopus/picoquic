@@ -74,7 +74,7 @@ int mbedtls_test(void)
     picoquic_connection_id_t initial_cid = { {0x99, 0xbe, 0xd7, 0x15, 0, 0, 0, 0}, 8 };
     int ret = 0;
 
-    picoquic_tls_api_reset(TLS_API_INIT_FLAGS_NO_OPENSSL|TLS_API_INIT_FLAGS_NO_FUSION);
+    picoquic_tls_api_reset(TLS_API_INIT_FLAGS_NO_OPENSSL|TLS_API_INIT_FLAGS_NO_FUSION|TLS_API_INIT_FLAGS_NO_HABERDASHERY);
 
     ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
         PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, &initial_cid, 8, 0, 0, 1);
@@ -1598,7 +1598,7 @@ int mbedtls_configure_test(void)
 
     /* Cleanup previous initiation of the TLS API and do it cleanly. */
     picoquic_tls_api_reset(TLS_API_INIT_FLAGS_NO_OPENSSL |
-        TLS_API_INIT_FLAGS_NO_FUSION);
+        TLS_API_INIT_FLAGS_NO_FUSION | TLS_API_INIT_FLAGS_NO_HABERDASHERY);
     /* Verify that the negotiated parameters have the expected value */
     for (int i = 0; i < PICOQUIC_CIPHER_SUITES_NB_MAX; i++) {
         for (int j = 0; j < 3; j++) {

@@ -877,6 +877,12 @@ static const picoquic_test_def_t test_table[] = {
     { "spurious_startup_prague", spurious_startup_prague_test },
     { "minicrypto", minicrypto_test },
     { "minicrypto_is_last", minicrypto_is_last_test },
+#ifdef PICOQUIC_WITH_HABERDASHERY
+    { "haberdashery_aead", haberdashery_aead_test },
+    { "haberdashery_vector", haberdashery_vector_test },
+    { "haberdashery_provider", haberdashery_provider_test },
+    { "haberdashery_cnx", haberdashery_cnx_test },
+#endif
 #ifdef PICOQUIC_WITH_MBEDTLS
     { "mbedtls", mbedtls_test },
     { "mbedtls_crypto", mbedtls_crypto_test },

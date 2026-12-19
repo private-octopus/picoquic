@@ -856,6 +856,12 @@ int spurious_startup_c4_test(void);
 int spurious_startup_prague_test(void);
 int minicrypto_test(void);
 int minicrypto_is_last_test(void);
+#ifdef PICOQUIC_WITH_HABERDASHERY
+int haberdashery_aead_test(void);
+int haberdashery_vector_test(void);
+int haberdashery_provider_test(void);
+int haberdashery_cnx_test(void);
+#endif
 #ifdef PICOQUIC_WITH_MBEDTLS
 int mbedtls_crypto_test(void);
 int mbedtls_load_key_test(void);
