@@ -2118,23 +2118,25 @@ int h3zero_callback(picoquic_cnx_t* cnx,
 	}
 
 	if (ret == 0) {
+        uint8_t empty_data[1]; /* Non-NULL target for an empty FIN, never read. */
 		switch (fin_or_event) {
-		case picoquic_callback_stream_data:
 		case picoquic_callback_stream_fin:
-			/* Data arrival on stream #x, maybe with fin mark */
-			if (bytes == NULL && length == 0) {
-				/* A FIN without data is signalled as (bytes == NULL, length == 0).
-				 * h3zero_process_remote_stream computes bytes + length and treats a NULL
-				 * parser result as a parse error, which would close the connection or
-				 * reject the stream. Substitute an empty non-NULL buffer here, at the
-				 * call site, so the FIN is processed normally. The buffer is never
-				 * dereferenced since length is 0. */
-				static uint8_t h3zero_empty_data[1] = { 0 };
-				bytes = h3zero_empty_data;
-			}
-			ret = h3zero_callback_data(cnx, stream_id, bytes, length,
-				fin_or_event, ctx, stream_ctx, &fin_stream_id);
-			break;
+            /* Data arrival on stream #x, maybe with fin mark */
+            if (bytes == NULL && length == 0) {
+                /* A FIN without data is signalled as (bytes == NULL, length == 0).
+                 * h3zero_process_remote_stream computes bytes + length and treats a NULL
+                 * parser result as a parse error, which would close the connection or
+                 * reject the stream. Substitute an empty non-NULL buffer here, at the
+                 * call site, so the FIN is processed normally. The buffer is never
+                 * dereferenced since length is 0. */
+                bytes = h3zero_empty_data;
+            }
+            /* fall through */
+        case picoquic_callback_stream_data:
+            /* Data arrival on stream #x, maybe with fin mark */
+            ret = h3zero_callback_data(cnx, stream_id, bytes, length,
+                fin_or_event, ctx, stream_ctx, &fin_stream_id);
+        break;
 		case picoquic_callback_stream_reset: /* Peer reset stream #x */
 		case picoquic_callback_stop_sending: /* Peer asks server to reset stream #x */
 											 /* TODO: special case for uni streams. */
@@ -2156,16 +2158,16 @@ int h3zero_callback(picoquic_cnx_t* cnx,
 							picohttp_callback_reset:picohttp_callback_stop_sending, stream_ctx, stream_ctx->path_callback_ctx);
 					}
 					else {
-						/* If a file is open on a client, close and do the accounting. */
-						(void)h3zero_client_close_stream(cnx, ctx, stream_ctx);
-						if (IS_BIDIR_STREAM_ID(stream_id)) {
-						    /* Unlike picoquic_reset_stream, this keeps the stream linked to its context. */
-						    (void)h3zero_reset_stream(cnx, stream_ctx, 0);
-					  }
-					  if (fin_or_event == picoquic_callback_stream_reset) {
-					      /* Nothing more to send or receive: do not wait until the peer acknowledges the reset. */
-						    h3zero_delete_stream(cnx, ctx, stream_ctx);
-						}
+                        /* If a file is open on a client, close and do the accounting. */
+                        (void)h3zero_client_close_stream(cnx, ctx, stream_ctx);
+                        if (IS_BIDIR_STREAM_ID(stream_id)) {
+                            /* Unlike picoquic_reset_stream, this keeps the stream linked to its context. */
+                            (void)h3zero_reset_stream(cnx, stream_ctx, 0);
+                        }
+                        if (fin_or_event == picoquic_callback_stream_reset) {
+                            /* Nothing more to send or receive: do not wait until the peer acknowledges the reset. */
+                            h3zero_delete_stream(cnx, ctx, stream_ctx);
+                        }
 					}
 				}
 			}
