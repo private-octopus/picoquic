@@ -564,6 +564,7 @@ int h3zero_incoming_unidir_test(void);
 int h3zero_stream_released_test(void);
 int h3zero_stream_released_once_test(void);
 int h3zero_unidir_error_test(void);
+int h3zero_closed_critical_stream_test(void);
 int h3zero_setting_error_test(void);
 int h3zero_remote_control_stream_singleton_test(void);
 int h3zero_capsule_test(void);
