@@ -2030,6 +2030,7 @@ typedef enum {
 } connect_fin_case_t;
 
 typedef struct st_connect_fin_ctx_t {
+    int no_deregister;
     int nb_connect;
     int nb_fin;
     int nb_after_fin;
@@ -2057,7 +2058,13 @@ static int connect_fin_callback(picoquic_cnx_t* cnx,
         }
         if (event == picohttp_callback_post_fin) {
             fin_ctx->nb_fin++;
-            picowt_deregister(cnx, (h3zero_callback_ctx_t*)picoquic_get_callback_context(cnx), stream_ctx);
+            if (fin_ctx->no_deregister) {
+                /* Keep the stream registered, only release the session count */
+                picowt_uncount_session((h3zero_callback_ctx_t*)picoquic_get_callback_context(cnx), stream_ctx);
+            }
+            else {
+                picowt_deregister(cnx, (h3zero_callback_ctx_t*)picoquic_get_callback_context(cnx), stream_ctx);
+            }
         }
     }
     return 0;
@@ -2139,7 +2146,7 @@ static int connect_fin_one_session(picoquic_test_tls_api_ctx_t* test_ctx, uint64
     return ret;
 }
 
-static int connect_fin_one(connect_fin_case_t fin_case)
+static int connect_fin_one(connect_fin_case_t fin_case, int no_deregister)
 {
     uint64_t simulated_time = 0;
     uint64_t loss_mask = 0;
@@ -2153,6 +2160,8 @@ static int connect_fin_one(connect_fin_case_t fin_case)
     int ret = 0;
 
     initial_cid.id[4] = (uint8_t)fin_case;
+    initial_cid.id[5] = (uint8_t)no_deregister;
+    fin_ctx.no_deregister = no_deregister;
     path_item.path = "/fin";
     path_item.path_length = 4;
     path_item.path_callback = connect_fin_callback;
@@ -2181,8 +2190,8 @@ static int connect_fin_one(connect_fin_case_t fin_case)
     }
     if (ret == 0 && (fin_ctx.nb_connect != nb_sessions || fin_ctx.nb_fin != nb_sessions ||
         fin_ctx.nb_after_fin != 0 || fin_ctx.nb_bytes != expected_bytes)) {
-        DBG_PRINTF("Case %d, %d sessions, %d FIN, %d events after FIN, %zu bytes", (int)fin_case,
-            fin_ctx.nb_connect, fin_ctx.nb_fin, fin_ctx.nb_after_fin, fin_ctx.nb_bytes);
+        DBG_PRINTF("Case %d, no deregister %d, %d sessions, %d FIN, %d events after FIN, %zu bytes", (int)fin_case,
+            no_deregister, fin_ctx.nb_connect, fin_ctx.nb_fin, fin_ctx.nb_after_fin, fin_ctx.nb_bytes);
         ret = -1;
     }
     if (test_ctx != NULL) {
@@ -2195,10 +2204,13 @@ int picowt_connect_fin_test(void)
 {
     int ret = 0;
 
-    for (int i = 0; i < (int)connect_fin_nb_cases; i++) {
-        if (connect_fin_one((connect_fin_case_t)i) != 0) {
-            DBG_PRINTF("Connect FIN test case %d fails", i);
-            ret = -1;
+    /* Test with and without deregistration on FIN, to check that the FIN is not repeated */
+    for (int no_deregister = 0; no_deregister < 2; no_deregister++) {
+        for (int i = 0; i < (int)connect_fin_nb_cases; i++) {
+            if (connect_fin_one((connect_fin_case_t)i, no_deregister) != 0) {
+                DBG_PRINTF("Connect FIN test case %d, no deregister %d fails", i, no_deregister);
+                ret = -1;
+            }
         }
     }
     return ret;
