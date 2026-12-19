@@ -419,3 +419,94 @@ int stateless_packet_queue_limit_test(void)
 
     return ret;
 }
+
+/* Check that the cnx deleted callback fires once per connection, after the close callback */
+typedef struct st_cnx_deleted_test_ctx_t {
+    picoquic_cnx_t* deleted_cnx[2];
+    int nb_deleted;
+    int nb_close;
+    int close_after_delete;
+} cnx_deleted_test_ctx_t;
+
+static int cnx_deleted_test_callback(picoquic_cnx_t* UNUSED(cnx),
+    uint64_t UNUSED(stream_id), uint8_t* UNUSED(bytes), size_t UNUSED(length),
+    picoquic_call_back_event_t fin_or_event, void* callback_ctx, void* UNUSED(stream_ctx))
+{
+    cnx_deleted_test_ctx_t* test_ctx = (cnx_deleted_test_ctx_t*)callback_ctx;
+
+    UNREFERENCED_PARAMETER(cnx);
+    UNREFERENCED_PARAMETER(stream_id);
+    UNREFERENCED_PARAMETER(bytes);
+    UNREFERENCED_PARAMETER(length);
+    UNREFERENCED_PARAMETER(stream_ctx);
+    if (fin_or_event == picoquic_callback_close) {
+        test_ctx->nb_close++;
+        if (test_ctx->nb_deleted > test_ctx->nb_close) {
+            test_ctx->close_after_delete = 1;
+        }
+    }
+    return 0;
+}
+
+static void cnx_deleted_test_fn(picoquic_cnx_t* cnx, void* cnx_deleted_ctx)
+{
+    cnx_deleted_test_ctx_t* test_ctx = (cnx_deleted_test_ctx_t*)cnx_deleted_ctx;
+
+    if (test_ctx->nb_deleted < 2) {
+        test_ctx->deleted_cnx[test_ctx->nb_deleted] = cnx;
+    }
+    test_ctx->nb_deleted++;
+}
+
+int cnx_deleted_callback_test(void)
+{
+    int ret = 0;
+    cnx_deleted_test_ctx_t test_ctx;
+    picoquic_cnx_t* cnx[2] = { NULL, NULL };
+    struct sockaddr_in addr;
+    picoquic_quic_t* quic = picoquic_create(8, NULL, NULL, NULL, NULL, NULL, NULL,
+        NULL, NULL, NULL, 0, NULL, NULL, NULL, 0);
+
+    memset(&test_ctx, 0, sizeof(test_ctx));
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = 4443;
+
+    if (quic == NULL) {
+        ret = -1;
+    }
+    else {
+        picoquic_set_cnx_deleted_callback(quic, cnx_deleted_test_fn, &test_ctx);
+        for (int i = 0; ret == 0 && i < 2; i++) {
+            cnx[i] = picoquic_create_cnx(quic, picoquic_null_connection_id, picoquic_null_connection_id,
+                (struct sockaddr*)&addr, 0, 0, NULL, NULL, 1);
+            if (cnx[i] == NULL) {
+                ret = -1;
+            }
+            else {
+                picoquic_set_callback(cnx[i], cnx_deleted_test_callback, &test_ctx);
+            }
+        }
+
+        if (ret == 0) {
+            /* Clearing the callback, as h3zero does, must not suppress the deleted callback */
+            picoquic_set_callback(cnx[0], NULL, NULL);
+            picoquic_delete_cnx(cnx[0]);
+            if (test_ctx.nb_deleted != 1 || test_ctx.deleted_cnx[0] != cnx[0] || test_ctx.nb_close != 0) {
+                ret = -1;
+            }
+        }
+
+        /* The remaining connection is deleted when the QUIC context is freed */
+        picoquic_free(quic);
+
+        if (ret == 0 && (test_ctx.nb_deleted != 2 || test_ctx.deleted_cnx[1] != cnx[1] ||
+            test_ctx.nb_close != 1 || test_ctx.close_after_delete)) {
+            DBG_PRINTF("Deleted %d, close %d, close after delete %d",
+                test_ctx.nb_deleted, test_ctx.nb_close, test_ctx.close_after_delete);
+            ret = -1;
+        }
+    }
+
+    return ret;
+}

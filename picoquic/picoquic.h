@@ -1365,6 +1365,10 @@ picoquic_stream_data_cb_fn picoquic_get_callback_function(picoquic_cnx_t * cnx);
 
 void * picoquic_get_callback_context(picoquic_cnx_t* cnx);
 
+/* Called by picoquic_delete_cnx before freeing cnx; getters still work, but do not use or delete cnx */
+typedef void (*picoquic_cnx_deleted_fn)(picoquic_cnx_t* cnx, void* cnx_deleted_ctx);
+void picoquic_set_cnx_deleted_callback(picoquic_quic_t* quic, picoquic_cnx_deleted_fn cnx_deleted_fn, void* cnx_deleted_ctx);
+
 /* Send extra frames */
 int picoquic_queue_misc_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, size_t length,
     int is_pure_ack, picoquic_packet_context_enum pc);

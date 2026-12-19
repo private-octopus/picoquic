@@ -689,6 +689,9 @@ typedef struct st_picoquic_quic_t {
     void* log_params[PICOQUIC_MAX_LOG_FUNCTIONS];
     picoquic_performance_log_fn perflog_fn;
     void* v_perflog_ctx;
+    /* Called by picoquic_delete_cnx just before the connection is freed */
+    picoquic_cnx_deleted_fn cnx_deleted_fn;
+    void* cnx_deleted_ctx;
 #ifdef BBRExperiment
     bbr_exp bbr_exp_flags;
 #endif

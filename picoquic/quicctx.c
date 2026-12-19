@@ -4817,6 +4817,13 @@ void * picoquic_get_callback_context(picoquic_cnx_t * cnx)
     return cnx->callback_ctx;
 }
 
+void picoquic_set_cnx_deleted_callback(picoquic_quic_t* quic, picoquic_cnx_deleted_fn cnx_deleted_fn, void* cnx_deleted_ctx)
+{
+    PICOQUIC_THREAD_CHECK(quic);
+    quic->cnx_deleted_fn = cnx_deleted_fn;
+    quic->cnx_deleted_ctx = cnx_deleted_ctx;
+}
+
 picoquic_misc_frame_header_t* picoquic_create_misc_frame(const uint8_t* bytes, size_t length, int is_pure_ack,
     picoquic_packet_context_enum pc)
 {
@@ -5111,6 +5118,10 @@ void picoquic_delete_cnx(picoquic_cnx_t* cnx)
         if (cnx->cnx_state < picoquic_state_disconnected) {
             /* Give the application a chance to clean up its state */
             picoquic_connection_disconnect(cnx);
+        }
+
+        if (cnx->quic->cnx_deleted_fn != NULL) {
+            cnx->quic->cnx_deleted_fn(cnx, cnx->quic->cnx_deleted_ctx);
         }
 
         if (cnx->alpn != NULL) {
