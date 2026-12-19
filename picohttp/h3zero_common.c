@@ -1481,6 +1481,8 @@ int h3zero_process_h3_server_data(picoquic_cnx_t* cnx,
 {
 	int ret = 0;
 	int process_complete = 0;
+	int is_fin = (fin_or_event == picoquic_callback_stream_fin);
+	int is_fin_signalled = 0;
 	size_t available_data = 0;
 	uint64_t error_found = 0;
 	uint8_t* bytes_max = bytes + length;
@@ -1544,12 +1546,14 @@ int h3zero_process_h3_server_data(picoquic_cnx_t* cnx,
 				* usage relies on the stack maintaining a "post_received" variable, so we need
 				* to handle that. The "process complete" flag is used to bypass the processing of
 				* the FIN bit in the following code block, because the FIN bit is already handled in this call.
+				* The FIN mark is only passed with the last bytes: the packet may contain several data frames.
 				*/
 				int is_post = stream_ctx->ps.stream_state.header.method == h3zero_method_post;
 
+				is_fin_signalled = is_fin && !is_post && bytes + available_data >= bytes_max;
+
 				ret = stream_ctx->path_callback(cnx, bytes, available_data,
-					(fin_or_event == picoquic_callback_stream_fin && !is_post) ?
-					picohttp_callback_post_fin : picohttp_callback_post_data, stream_ctx, stream_ctx->path_callback_ctx);
+					(is_fin_signalled) ? picohttp_callback_post_fin : picohttp_callback_post_data, stream_ctx, stream_ctx->path_callback_ctx);
 				if (is_post) {
 					stream_ctx->post_received += available_data;
 				}
@@ -1564,13 +1568,20 @@ int h3zero_process_h3_server_data(picoquic_cnx_t* cnx,
 		}
 	}
 
-	if (ret == 0 && !process_complete) {
+	if (ret == 0 && error_found == 0 && is_fin && !is_fin_signalled && !stream_ctx->ps.stream_state.is_web_transport &&
+		stream_ctx->ps.stream_state.header.method == h3zero_method_connect) {
+		/* The FIN of a CONNECT stream ends the session, even if it comes without data. */
+		if (stream_ctx->path_callback != NULL) {
+			ret = stream_ctx->path_callback(cnx, NULL, 0, picohttp_callback_post_fin, stream_ctx, stream_ctx->path_callback_ctx);
+		}
+	}
+	else if (ret == 0 && !process_complete) {
 		if (stream_ctx->ps.stream_state.is_web_transport) {
-			if (fin_or_event == picoquic_callback_stream_fin && available_data == 0 && stream_ctx->path_callback != NULL) {
+			if (is_fin && available_data == 0 && stream_ctx->path_callback != NULL) {
 				ret = stream_ctx->path_callback(cnx, NULL, 0, picohttp_callback_post_fin, stream_ctx, stream_ctx->path_callback_ctx);
 			}
 		}
-		else if (fin_or_event == picoquic_callback_stream_fin && stream_ctx->ps.stream_state.header.method != h3zero_method_connect) {
+		else if (is_fin && stream_ctx->ps.stream_state.header.method != h3zero_method_connect) {
 			/* For Get or Post methods, we wait the end of the stream to process the header. */
 			if (stream_ctx->ps.stream_state.header_found) {
 				ret = h3zero_process_request_frame(cnx, stream_ctx, ctx);

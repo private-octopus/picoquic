@@ -1077,6 +1077,7 @@ int picowt_webtransport_requirements_met_test(void);
 int picowt_format_connect_frame_test(void);
 int picowt_send_close_session_already_closed_test(void);
 int picowt_tp_test(void);
+int picowt_connect_fin_test(void);
 int quicperf_parse_test(void);
 int quicperf_scenario_error_test(void);
 int quicperf_batch_test(void);

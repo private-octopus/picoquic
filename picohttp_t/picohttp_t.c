@@ -239,6 +239,7 @@ static const picoquic_test_def_t test_table[] = {
     { "picowt_webtransport_requirements_met", picowt_webtransport_requirements_met_test },
     { "picowt_format_connect_frame", picowt_format_connect_frame_test },
     { "picowt_send_close_session_already_closed", picowt_send_close_session_already_closed_test },
+    { "picowt_connect_fin", picowt_connect_fin_test },
     { "picowt_tp", picowt_tp_test },
     { "quicperf_parse", quicperf_parse_test },
     { "quicperf_scenario_error", quicperf_scenario_error_test },
