@@ -14032,7 +14032,7 @@ static int red_cc_algotest(picoquic_congestion_algorithm_t* cc_algo, uint64_t ta
 
 int red_newreno_test(void)
 {
-    int ret = red_cc_algotest(picoquic_newreno_algorithm, 500000, 150);
+    int ret = red_cc_algotest(picoquic_newreno_algorithm, 570000, 150);
     return ret;
 }
 

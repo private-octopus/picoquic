@@ -3277,6 +3277,55 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(max_data_gap_reset)
+        {
+            int ret = max_data_gap_reset_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(max_data_gap_decay)
+        {
+            int ret = max_data_gap_decay_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(max_data_gap_stalled)
+        {
+            int ret = max_data_gap_stalled_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(max_data_gap_tiny)
+        {
+            int ret = max_data_gap_tiny_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(max_data_gap_grant)
+        {
+            int ret = max_data_gap_grant_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(max_data_gap_late)
+        {
+            int ret = max_data_gap_late_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(max_data_gap_cap)
+        {
+            int ret = max_data_gap_cap_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(reset_deleted)
         {
             int ret = reset_deleted_test();

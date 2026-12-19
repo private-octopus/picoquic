@@ -4140,6 +4140,7 @@ picoquic_cnx_t* picoquic_create_cnx_internal(picoquic_quic_t* quic,
  
         /* Initialize local flow control variables to advertised values */
         cnx->maxdata_local = ((uint64_t)cnx->local_parameters.initial_max_data);
+        cnx->max_data_gap = cnx->maxdata_local;
         cnx->max_streams_bidir_local = 
             cnx->local_parameters.initial_max_streams_bidi;
         cnx->max_streams_bidir_local_computed = 0;
@@ -4444,6 +4445,8 @@ void picoquic_set_transport_parameters(picoquic_cnx_t * cnx, picoquic_tp_t const
     /* Initialize local flow control variables to advertised values */
 
     cnx->maxdata_local = ((uint64_t)cnx->local_parameters.initial_max_data);
+    cnx->max_data_gap = cnx->maxdata_local;
+    cnx->max_data_gap_min = 0;
     cnx->max_streams_bidir_local = 
         cnx->local_parameters.initial_max_streams_bidi;
     cnx->max_streams_unidir_local =

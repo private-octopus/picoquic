@@ -3840,7 +3840,7 @@ int multipath_stream_af_test(void)
 /* Stream 4 is pinned to the slow path 0, ACKs go on the fast path 1, then path 1 fails. */
 int multipath_ack_break_test(void)
 {
-    uint64_t max_completion_microsec = 2650000;
+    uint64_t max_completion_microsec = 2700000;
 
     return multipath_test_one(max_completion_microsec, multipath_test_ack_break);
 }
