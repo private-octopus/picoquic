@@ -433,12 +433,13 @@ static int cnx_deleted_test_callback(picoquic_cnx_t* UNUSED(cnx),
     picoquic_call_back_event_t fin_or_event, void* callback_ctx, void* UNUSED(stream_ctx))
 {
     cnx_deleted_test_ctx_t* test_ctx = (cnx_deleted_test_ctx_t*)callback_ctx;
-
+#ifdef _WINDOWS
     UNREFERENCED_PARAMETER(cnx);
     UNREFERENCED_PARAMETER(stream_id);
     UNREFERENCED_PARAMETER(bytes);
     UNREFERENCED_PARAMETER(length);
     UNREFERENCED_PARAMETER(stream_ctx);
+#endif
     if (fin_or_event == picoquic_callback_close) {
         test_ctx->nb_close++;
         if (test_ctx->nb_deleted > test_ctx->nb_close) {
