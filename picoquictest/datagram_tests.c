@@ -795,3 +795,91 @@ int datagram_too_long_test(void)
 
     return datagram_test_one(10, &dg_ctx, 0);
 }
+
+int datagram_unnegotiated_zero_test(void)
+{
+    typedef struct st_datagram_unnegotiated_case_t {
+        uint32_t max_datagram_frame_size;
+        uint8_t frame[8];
+        size_t frame_length;
+    } datagram_unnegotiated_case_t;
+
+    const datagram_unnegotiated_case_t test_cases[] = {
+        /* limit = 0, empty DATAGRAM frame */
+        { 0, { picoquic_frame_type_datagram }, 1 },
+        /* limit = 0, DATAGRAM_L frame with length 0 */
+        { 0, { picoquic_frame_type_datagram_l, 0x00 }, 2 },
+        /* limit = 4, DATAGRAM frame with payload == limit */
+        { 4, { picoquic_frame_type_datagram, 0x01, 0x02, 0x03, 0x04 }, 5 },
+        /* limit = 4, DATAGRAM_L frame with payload == limit */
+        { 4, { picoquic_frame_type_datagram_l, 0x04, 0x01, 0x02, 0x03, 0x04 }, 6 }
+    };
+    const size_t nb_test_cases = sizeof(test_cases) / sizeof(test_cases[0]);
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    struct sockaddr_in saddr;
+    picoquic_quic_t* quic = NULL;
+
+    memset(&saddr, 0, sizeof(saddr));
+    saddr.sin_family = AF_INET;
+    saddr.sin_port = htons(4433);
+#ifdef _WINDOWS
+    saddr.sin_addr.S_un.S_addr = htonl(0x0A000001);
+#else
+    saddr.sin_addr.s_addr = htonl(0x0A000001);
+#endif
+
+    quic = picoquic_create(8, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+        simulated_time, &simulated_time, NULL, NULL, 0);
+
+    if (quic == NULL) {
+        DBG_PRINTF("%s", "Cannot create QUIC context\n");
+        ret = -1;
+    }
+    else {
+        for (size_t i = 0; ret == 0 && i < nb_test_cases; i++) {
+            picoquic_cnx_t* cnx = picoquic_create_cnx(quic,
+                picoquic_null_connection_id, picoquic_null_connection_id,
+                (struct sockaddr*)&saddr, simulated_time, 0, "test-sni", "test-alpn", 0);
+
+            if (cnx == NULL) {
+                DBG_PRINTF("Cannot create connection for case %zu\n", i);
+                ret = -1;
+            }
+            else {
+                const uint8_t* bytes = test_cases[i].frame;
+                const uint8_t* bytes_max = bytes + test_cases[i].frame_length;
+                const uint8_t* next = NULL;
+
+                cnx->local_parameters.max_datagram_frame_size = test_cases[i].max_datagram_frame_size;
+                cnx->local_error = 0;
+
+                next = picoquic_decode_datagram_frame(cnx, cnx->path[0], bytes, bytes_max);
+
+                if (next != NULL) {
+                    DBG_PRINTF("Case %zu: datagram frame accepted, limit = %u\n",
+                        i, (unsigned int)test_cases[i].max_datagram_frame_size);
+                    ret = -1;
+                }
+                else if (cnx->local_error != PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION) {
+                    DBG_PRINTF("Case %zu: expected error 0x%x, got 0x%x\n",
+                        i, (unsigned int)PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION,
+                        (unsigned int)cnx->local_error);
+                    ret = -1;
+                }
+            }
+
+            if (cnx != NULL) {
+                picoquic_delete_cnx(cnx);
+                cnx = NULL;
+            }
+        }
+    }
+
+    if (quic != NULL) {
+        picoquic_free(quic);
+        quic = NULL;
+    }
+
+    return ret;
+}

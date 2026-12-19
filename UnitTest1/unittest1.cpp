@@ -1197,6 +1197,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(datagram_unnegotiated_zero)
+        {
+            int ret = datagram_unnegotiated_zero_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(datagram_wifi)
         {
             int ret = datagram_wifi_test();
