@@ -823,11 +823,7 @@ int datagram_unnegotiated_zero_test(void)
     memset(&saddr, 0, sizeof(saddr));
     saddr.sin_family = AF_INET;
     saddr.sin_port = htons(4433);
-#ifdef _WINDOWS
-    saddr.sin_addr.S_un.S_addr = htonl(0x0A000001);
-#else
     saddr.sin_addr.s_addr = htonl(0x0A000001);
-#endif
 
     quic = picoquic_create(8, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         simulated_time, &simulated_time, NULL, NULL, 0);
@@ -871,14 +867,12 @@ int datagram_unnegotiated_zero_test(void)
 
             if (cnx != NULL) {
                 picoquic_delete_cnx(cnx);
-                cnx = NULL;
             }
         }
     }
 
     if (quic != NULL) {
         picoquic_free(quic);
-        quic = NULL;
     }
 
     return ret;
