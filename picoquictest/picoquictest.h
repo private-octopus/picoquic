@@ -705,6 +705,7 @@ int datagram_small_test(void);
 int datagram_small_new_test(void);
 int datagram_small_packet_test(void);
 int datagram_too_long_test(void);
+int datagram_unnegotiated_zero_test(void);
 int datagram_wifi_test(void);
 int datagram_app_limited_bbr_test(void);
 int ddos_amplification_test(void);
