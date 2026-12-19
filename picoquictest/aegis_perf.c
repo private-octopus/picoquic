@@ -403,7 +403,7 @@ static int aegis_perf_set_haberdashery(char const* choice)
 
 int main(int argc, char** argv)
 {
-    aegis_perf_config_t config = { 5, 10000, 16384, 1, 2 * 1024 * 1024 };
+    aegis_perf_config_t config = { 5, 10000, 16384, 1, 2 * 1024 * 1024, NULL };
     int ret = aegis_perf_parse_args(argc, argv, &config);
 
     if (ret != 0) {
