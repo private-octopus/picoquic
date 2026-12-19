@@ -300,6 +300,7 @@ static const picoquic_test_def_t test_table[] = {
     { "datagram_small_new", datagram_small_new_test },
     { "datagram_small_packet", datagram_small_packet_test },
     { "datagram_too_long_test", datagram_too_long_test },
+    { "datagram_unnegotiated_zero", datagram_unnegotiated_zero_test },
     { "datagram_wifi", datagram_wifi_test },
     { "datagram_app_limited_bbr", datagram_app_limited_bbr_test },
     { "ddos_amplification", ddos_amplification_test },

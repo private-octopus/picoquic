@@ -396,7 +396,7 @@ int datagram_test_one(uint8_t test_id, test_datagram_send_recv_ctx_t *dg_ctx, ui
             /* Verify datagrams are negotiated */
             if (test_ctx->cnx_client->remote_parameters.max_datagram_frame_size != PICOQUIC_MAX_PACKET_SIZE ||
                 test_ctx->cnx_server->remote_parameters.max_datagram_frame_size != dg_ctx->dg_max_size) {
-                DBG_PRINTF("Datagram size badly negotiated: %zu, %zu",
+                DBG_PRINTF("Datagram size badly negotiated: %" PRId64 ", %" PRId64,
                     test_ctx->cnx_client->remote_parameters.max_datagram_frame_size,
                     test_ctx->cnx_server->remote_parameters.max_datagram_frame_size);
                 ret = -1;
@@ -794,4 +794,47 @@ int datagram_too_long_test(void)
     dg_ctx.test_too_long = 1;
 
     return datagram_test_one(10, &dg_ctx, 0);
+}
+
+int datagram_unnegotiated_zero_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    struct sockaddr_in saddr;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint8_t dg_empty[1] = { picoquic_frame_type_datagram };
+    uint8_t dg_len0[2] = { picoquic_frame_type_datagram_l, 0x00 };
+    uint8_t dg_len1[3] = { picoquic_frame_type_datagram_l, 0x01, 0xAA };
+
+    memset(&saddr, 0, sizeof(saddr));
+    saddr.sin_family = AF_INET;
+    saddr.sin_port = 4433;
+    saddr.sin_addr.s_addr = 0x0100007f;
+
+    quic = picoquic_create(8, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, simulated_time, &simulated_time, NULL, NULL, 0);
+    if (quic == NULL) {
+        ret = -1;
+    }
+    for (int i = 0; ret == 0 && i < 3; i++) {
+        cnx = picoquic_create_cnx(quic, picoquic_null_connection_id, picoquic_null_connection_id,
+            (struct sockaddr*)&saddr, simulated_time, 0, "test-sni", "test-alpn", 0);
+        if (cnx == NULL) {
+            ret = -1;
+            break;
+        }
+        cnx->local_parameters.max_datagram_frame_size = (i < 2) ? -1 : 0;
+        const uint8_t* frame = (i == 0) ? dg_empty : ((i == 1) ? dg_len0 : dg_len1);
+        size_t flen = (i == 0) ? sizeof(dg_empty) : ((i == 1) ? sizeof(dg_len0) : sizeof(dg_len1));
+        uint64_t expected_err = (i < 2) ? PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION : PICOQUIC_TRANSPORT_FRAME_FORMAT_ERROR;
+        const uint8_t* next = picoquic_decode_datagram_frame(cnx, cnx->path[0], frame, frame + flen);
+        if (next != NULL || cnx->local_error != expected_err) {
+            ret = -1;
+        }
+        picoquic_delete_cnx(cnx);
+    }
+    if (quic != NULL) {
+        picoquic_free(quic);
+    }
+    return ret;
 }

@@ -1031,7 +1031,7 @@ static void parse_test_clear_option(picoquic_cnx_t* cnx, parse_option_enum optio
         cnx->is_time_stamp_enabled = 0;
         break;
     case parse_option_datagram:
-        cnx->local_parameters.max_datagram_frame_size = 0;
+        cnx->local_parameters.max_datagram_frame_size = -1;
         break;
     case parse_option_ack_frequency:
         cnx->is_ack_frequency_negotiated = 0;

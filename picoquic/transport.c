@@ -400,14 +400,14 @@ int picoquic_prepare_transport_extensions(picoquic_cnx_t* cnx, int extension_mod
         }
     }
 
-    if (!cnx->client_mode && cnx->local_parameters.max_datagram_frame_size == 0 &&
-        cnx->remote_parameters.max_datagram_frame_size > 0) {
+    if (!cnx->client_mode && cnx->local_parameters.max_datagram_frame_size < 0 &&
+        cnx->remote_parameters.max_datagram_frame_size >= 0) {
         cnx->local_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
     }
 
-    if (cnx->local_parameters.max_datagram_frame_size > 0 && bytes != NULL) {
+    if (cnx->local_parameters.max_datagram_frame_size >= 0 && bytes != NULL) {
         bytes = picoquic_transport_param_type_varint_encode(bytes, bytes_max, picoquic_tp_max_datagram_frame_size,
-            cnx->local_parameters.max_datagram_frame_size);
+            (uint64_t)cnx->local_parameters.max_datagram_frame_size);
     }
 
     if (cnx->grease_transport_parameters) {
@@ -545,7 +545,7 @@ void picoquic_clear_transport_extensions(picoquic_cnx_t* cnx)
     cnx->max_streams_unidir_remote = 0;
     cnx->remote_parameters.migration_disabled = 0;
     cnx->remote_parameters.max_ack_delay = PICOQUIC_ACK_DELAY_MAX_DEFAULT;
-    cnx->remote_parameters.max_datagram_frame_size = 0;
+    cnx->remote_parameters.max_datagram_frame_size = -1;
     cnx->remote_parameters.active_connection_id_limit = 0;
     cnx->remote_parameters.enable_loss_bit = 0;
     cnx->remote_parameters.enable_time_stamp = 0;
@@ -577,8 +577,9 @@ int picoquic_receive_transport_extensions(picoquic_cnx_t* cnx, int extension_mod
 
     /* Set the parameters to default value zero */
     memset(&cnx->remote_parameters, 0, sizeof(picoquic_tp_t));
-    /* Except for ack_delay_exponent, whose default is 3 */
+    /* Except for ack_delay_exponent, whose default is 3, and max_datagram_frame_size, which is -1 */
     cnx->remote_parameters.ack_delay_exponent = 3;
+    cnx->remote_parameters.max_datagram_frame_size = -1;
 
     while (ret == 0 && byte_index < bytes_max) {
         size_t ll_type = 0;
@@ -815,7 +816,7 @@ int picoquic_receive_transport_extensions(picoquic_cnx_t* cnx, int extension_mod
                     }
                     break;
                 case picoquic_tp_max_datagram_frame_size:
-                    cnx->remote_parameters.max_datagram_frame_size = (uint32_t)
+                    cnx->remote_parameters.max_datagram_frame_size = (int64_t)
                         picoquic_transport_param_varint_decode(cnx, bytes + byte_index, extension_length, &ret);
                     break;
                 case picoquic_tp_enable_loss_bit:

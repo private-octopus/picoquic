@@ -753,8 +753,8 @@ int quicperf_init_streams_from_scenario(picoquic_cnx_t* cnx, quicperf_ctx_t* ctx
                         stream_ctx = NULL;
                     }
                     else if (ctx->scenarios[i].media_type == quicperf_media_datagram &&
-                        ctx->scenarios[i].frame_size > remote_tp->max_datagram_frame_size) {
-                        DBG_PRINTF("Datagram size %" PRIu64 " > max remote size: %u", ctx->scenarios[i].frame_size, remote_tp->max_datagram_frame_size);
+                        (int64_t)ctx->scenarios[i].frame_size > remote_tp->max_datagram_frame_size) {
+                        DBG_PRINTF("Datagram size %" PRIu64 " > max remote size: %" PRId64, ctx->scenarios[i].frame_size, remote_tp->max_datagram_frame_size);
                         ret = -1;
                     }
                     else {
