@@ -51,11 +51,11 @@ jobs:
           cmake --build build --parallel $(nproc) --target picoquic_ct aegisperf
 
       - name: Show the selected implementation
+        # aegisperf finds the test certificates relative to the source root.
         run: |
-          cd build
-          ./aegisperf --samples 1 --micro-iters 1 --transfer-iters 1 --transfer-bytes 1K > aegisperf.txt
-          head -1 aegisperf.txt
-          if [[ "${{ matrix.require_impl }}" == "true" ]] && grep -q 'aes128gcm=off' aegisperf.txt; then
+          ./build/aegisperf --samples 1 --micro-iters 1 --transfer-iters 1 --transfer-bytes 1K > build/aegisperf.txt
+          head -1 build/aegisperf.txt
+          if [[ "${{ matrix.require_impl }}" == "true" ]] && grep -q 'aes128gcm=off' build/aegisperf.txt; then
             echo "No haberdashery implementation selected on this runner"
             exit 1
           fi
