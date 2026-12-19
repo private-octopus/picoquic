@@ -409,7 +409,7 @@ int satellite_c4_overseeded_test(void)
     return ret;
 }
 
-/* Seeded with a quarter of the BDP, C4 must reenter Initial after resuming: master takes 12.2 s. */
+/* Seeded with a quarter of the BDP, C4 must grow past the seed in Initial: master takes 12.2 s. */
 int satellite_c4_underseeded_test(void)
 {
     uint64_t completion = 0;

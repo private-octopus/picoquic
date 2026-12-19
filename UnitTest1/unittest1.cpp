@@ -4269,8 +4269,8 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
-        TEST_METHOD(c4_seed_resuming) {
-            int ret = c4_seed_resuming_test();
+        TEST_METHOD(c4_seed_initial) {
+            int ret = c4_seed_initial_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -4591,6 +4591,18 @@ namespace UnitTest1
 
         TEST_METHOD(mediatest_no_coal) {
             int ret = mediatest_no_coal_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(mediatest_c4_resume) {
+            int ret = mediatest_c4_resume_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(mediatest_c4_resume_data) {
+            int ret = mediatest_c4_resume_data_test();
 
             Assert::AreEqual(ret, 0);
         }

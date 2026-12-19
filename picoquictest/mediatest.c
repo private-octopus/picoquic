@@ -29,6 +29,7 @@
 #include "picoquic_binlog.h"
 #include "picoquic_cubic.h"
 #include "picoquic_bbr.h"
+#include "picoquic_c4.h"
 
 /* Media tests: simulate media transmission, include cases in which
 * the media bandwidth is much lower than the available bandwidth on
@@ -74,7 +75,8 @@ typedef enum {
     mediatest_suspension = 8,
     mediatest_video2_probe = 9,
     mediatest_suspension2 = 10,
-    mediatest_no_coal = 11
+    mediatest_no_coal = 11,
+    mediatest_c4_resume = 12
 } mediatest_id_enum;
 
 typedef enum {
@@ -1523,4 +1525,90 @@ int mediatest_suspension2_test(void)
     ret = mediatest_one(mediatest_suspension2, &spec);
 
     return ret;
+}
+
+/* Average and max video latency since the last call, then restart the statistics */
+static void mediatest_window_latency(mediatest_ctx_t* mt_ctx, uint64_t* average, uint64_t* max_delay)
+{
+    mediatest_media_stats_t* stats = mt_ctx->media_stats + media_test_video;
+
+    *average = (stats->nb_frames > 0) ? stats->sum_delays / stats->nb_frames : 0;
+    *max_delay = stats->max_delay;
+    for (int i = 0; i < media_test_nb_types; i++) {
+        memset(&mt_ctx->media_stats[i], 0, sizeof(mediatest_media_stats_t));
+        mt_ctx->media_stats[i].min_delay = UINT64_MAX;
+    }
+}
+
+/* Media after a 1 s outage, long enough for persistent congestion: C4 reenters Initial seeded and must leave it, issue 2449 */
+static int mediatest_c4_resume_one(int with_data)
+{
+    int ret = 0;
+    int is_finished = 0;
+    int entered = 0;
+    uint64_t t_back = 4000000;
+    uint64_t t_settled = 5000000;
+    uint64_t t_end = 8000000;
+    uint64_t cc_state = 0;
+    uint64_t average[3] = { 0 };
+    uint64_t max_delay[3] = { 0 };
+    mediatest_spec_t spec = { 0 };
+    mediatest_ctx_t* mt_ctx;
+
+    spec.ccalgo = c4_algorithm;
+    spec.do_video = 1;
+    spec.do_audio = 1;
+    spec.data_size = (with_data) ? 50000000 : 0;
+    spec.link_latency = 25000;
+    if ((mt_ctx = mediatest_configure(mediatest_c4_resume, &spec)) == NULL) {
+        ret = -1;
+    }
+    else {
+        /* Video latency of frames sent in three windows: before the outage, the second after it, and later */
+        ret = mediatest_loop(mt_ctx, 1000000, 0, &is_finished);
+        mediatest_window_latency(mt_ctx, &average[0], &max_delay[0]);
+        if (ret == 0) {
+            ret = mediatest_loop(mt_ctx, 3000000, 0, &is_finished);
+            mediatest_window_latency(mt_ctx, &average[0], &max_delay[0]);
+        }
+        if (ret == 0) {
+            /* Outage: every packet arriving in this second is lost, both ways */
+            ret = mediatest_loop(mt_ctx, t_back, 1, &is_finished);
+        }
+        /* Frames queued during the outage measure the outage, not the resume */
+        mt_ctx->disruption_clear = t_back;
+        mediatest_window_latency(mt_ctx, &average[1], &max_delay[1]);
+        for (uint64_t t = t_back; ret == 0 && !is_finished && t < t_end; t += 50000) {
+            picoquic_path_t* path_x = mt_ctx->client_cnx->cnx->path[0];
+            uint64_t cc_param = 0;
+
+            ret = mediatest_loop(mt_ctx, t + 50000, 0, &is_finished);
+            mt_ctx->client_cnx->cnx->congestion_alg->alg_observe(path_x, &cc_state, &cc_param);
+            if (cc_state == 0) {
+                entered = 1;
+            }
+            if (t + 50000 == t_settled) {
+                mediatest_window_latency(mt_ctx, &average[1], &max_delay[1]);
+            }
+        }
+        mediatest_window_latency(mt_ctx, &average[2], &max_delay[2]);
+        DBG_PRINTF("Video latency avg/max ms: before %" PRIu64 "/%" PRIu64 ", after %" PRIu64 "/%" PRIu64 ", later %" PRIu64 "/%" PRIu64,
+            average[0] / 1000, max_delay[0] / 1000, average[1] / 1000, max_delay[1] / 1000, average[2] / 1000, max_delay[2] / 1000);
+        if (ret == 0 && (!entered || cc_state == 0)) {
+            DBG_PRINTF("C4 %s Initial after the outage", (entered) ? "still in" : "did not reenter");
+            ret = -1;
+        }
+        mediatest_delete_ctx(mt_ctx);
+    }
+    return ret;
+}
+
+int mediatest_c4_resume_test(void)
+{
+    return mediatest_c4_resume_one(0);
+}
+
+int mediatest_c4_resume_data_test(void)
+{
+    return mediatest_c4_resume_one(1);
 }
