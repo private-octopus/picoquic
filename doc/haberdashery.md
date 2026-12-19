@@ -79,18 +79,30 @@ a suite wins.
 ## When it helps
 
 Measured in December 2026 with OpenSSL 3.5.10, one VM per CPU type.
-"Per packet" is AES-128-GCM encryption plus header protection, against
-OpenSSL (decryption is similar). "Transfer" is the `aegisperf` in-process
-transfer, 32 MB, median of 5 runs each way.
 
-| CPU | Implementation | Per packet, 1350 B | Per packet, 64 B | AES-128-GCM transfer | AES-256-GCM transfer |
-|---|---|---|---|---|---|
-| AMD Zen 3 (EPYC 7J13) | broadwell | -13% | -46% | +8% | +7% |
-| AMD Zen 4 (EPYC 9J14) | zen4 | -22% | -49% | +7% | OpenSSL kept |
-| AMD Zen 5 (EPYC 9J45) | zen4 | -21% | -49% | +6% | OpenSSL kept |
-| Intel Ice Lake (Xeon 8358) | skylakex | -15% | -47% | +4% | OpenSSL kept |
-| Intel Sapphire Rapids (Xeon 8488C) | sapphirerapids | -14% | -46% | +6% | OpenSSL kept |
-| AWS Graviton4 (Neoverse V2) | neoversev2 | -14% | -34% | +9% | +7% |
+CPU time per packet, AES-128-GCM encryption plus header protection,
+OpenSSL then haberdashery (lower is better; decryption is similar):
+
+| CPU | Implementation | 1350-byte packet | 64-byte packet |
+|---|---|---|---|
+| AMD Zen 3 (EPYC 7J13) | broadwell | 513 → 447 ns (−13%) | 206 → 112 ns (−46%) |
+| AMD Zen 4 (EPYC 9J14) | zen4 | 297 → 232 ns (−22%) | 150 → 76 ns (−49%) |
+| AMD Zen 5 (EPYC 9J45) | zen4 | 203 → 160 ns (−21%) | 117 → 60 ns (−49%) |
+| Intel Ice Lake (Xeon 8358) | skylakex | 343 → 292 ns (−15%) | 177 → 94 ns (−47%) |
+| Intel Sapphire Rapids (Xeon 8488C) | sapphirerapids | 219 → 189 ns (−14%) | 127 → 69 ns (−46%) |
+| AWS Graviton4 (Neoverse V2) | neoversev2 | 378 → 326 ns (−14%) | 160 → 105 ns (−34%) |
+
+Transfer throughput, `aegisperf` in-process transfer of 32 MB, median of
+5 runs, haberdashery off then on (higher is better):
+
+| CPU | AES-128-GCM | AES-256-GCM |
+|---|---|---|
+| AMD Zen 3 | 227 → 246 MB/s (+8%) | 225 → 241 MB/s (+7%) |
+| AMD Zen 4 | 283 → 302 MB/s (+7%) | OpenSSL kept |
+| AMD Zen 5 | 397 → 421 MB/s (+6%) | OpenSSL kept |
+| Intel Ice Lake | 270 → 281 MB/s (+4%) | OpenSSL kept |
+| Intel Sapphire Rapids | 316 → 334 MB/s (+6%) | OpenSSL kept |
+| AWS Graviton4 | 342 → 373 MB/s (+9%) | 337 → 362 MB/s (+7%) |
 
 In short:
 
