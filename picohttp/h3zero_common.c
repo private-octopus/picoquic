@@ -1017,6 +1017,21 @@ int h3zero_post_data_or_fin(picoquic_cnx_t* cnx, const uint8_t* bytes, size_t le
 * application.
 */
 
+static int h3zero_is_critical_unidir_stream(uint64_t stream_id, const h3zero_stream_ctx_t* stream_ctx)
+{
+	if (IS_BIDIR_STREAM_ID(stream_id) || stream_ctx == NULL) {
+		return 0;
+	}
+	switch (stream_ctx->ps.stream_state.stream_type) {
+	case h3zero_stream_type_control:
+	case h3zero_stream_type_qpack_encoder:
+	case h3zero_stream_type_qpack_decoder:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 int h3zero_process_remote_stream(picoquic_cnx_t* cnx,
 	uint64_t stream_id, const uint8_t* bytes, size_t length,
 	picoquic_call_back_event_t fin_or_event,
@@ -1054,8 +1069,19 @@ int h3zero_process_remote_stream(picoquic_cnx_t* cnx,
 				stream_id, error_found);
 			ret = picoquic_close(cnx, error_found);
 		}
-		else if (bytes < bytes_max || fin_or_event == picoquic_callback_stream_fin) {
+		else if (bytes < bytes_max) {
 			ret = h3zero_post_data_or_fin(cnx, bytes, bytes_max - bytes, fin_or_event, stream_ctx);
+		}
+		else if (fin_or_event == picoquic_callback_stream_fin) {
+			if (h3zero_is_critical_unidir_stream(stream_id, stream_ctx)) {
+				/* RFC 9114 Section 6.2.1 & RFC 9204 Section 4.2: closure of critical stream MUST close connection */
+				ret = picoquic_close(cnx, H3ZERO_CLOSED_CRITICAL_STREAM);
+			}
+			else {
+				/* All bytes were consumed by the parser: bytes == bytes_max and is not NULL,
+				 * so the length below is zero and only the FIN is delivered. */
+				ret = h3zero_post_data_or_fin(cnx, bytes, 0, fin_or_event, stream_ctx);
+			}
 		}
 	}
 	return ret;
@@ -2103,39 +2129,55 @@ int h3zero_callback(picoquic_cnx_t* cnx,
 	}
 
 	if (ret == 0) {
-		switch (fin_or_event) {
-		case picoquic_callback_stream_data:
-		case picoquic_callback_stream_fin:
-			/* Data arrival on stream #x, maybe with fin mark */
-			ret = h3zero_callback_data(cnx, stream_id, bytes, length,
-				fin_or_event, ctx, stream_ctx, &fin_stream_id);
-			break;
-		case picoquic_callback_stream_reset: /* Peer reset stream #x */
-		case picoquic_callback_stop_sending: /* Peer asks server to reset stream #x */
-											 /* TODO: special case for uni streams. */
+        uint8_t empty_data[1]; /* Non-NULL target for an empty FIN, never read. */
+        switch (fin_or_event) {
+        case picoquic_callback_stream_fin:
+            if (bytes == NULL && length == 0) {
+                /* A FIN without data is signalled as (bytes == NULL, length == 0).
+                 * h3zero_process_remote_stream computes bytes + length and treats a NULL
+                 * parser result as a parse error, which would close the connection or
+                 * reject the stream. Substitute an empty non-NULL buffer here, at the
+                 * call site, so the FIN is processed normally. The buffer is never
+                 * dereferenced since length is 0. */
+                bytes = empty_data;
+            }
+            /* fall through */
+        case picoquic_callback_stream_data:
+            /* Data arrival on stream #x, maybe with fin mark */
+            ret = h3zero_callback_data(cnx, stream_id, bytes, length,
+                fin_or_event, ctx, stream_ctx, &fin_stream_id);
+        break;
+        case picoquic_callback_stream_reset: /* Peer reset stream #x */
+        case picoquic_callback_stop_sending: /* Peer asks server to reset stream #x */
+                                             /* TODO: special case for uni streams. */
 			if (stream_ctx == NULL) {
 				stream_ctx = h3zero_find_stream(ctx, stream_id);
 			}
 			if (stream_ctx != NULL) {
-				if (stream_ctx->is_h3 && fin_or_event == picoquic_callback_stream_reset) {
-					/* No more bytes will arrive: release the buffer of a partial frame */
-					h3zero_free_current_frame(&stream_ctx->ps.stream_state);
-				}
-				if (stream_ctx->path_callback != NULL) {
-					/* reset post callback. */
-					ret = stream_ctx->path_callback(cnx, NULL, 0, (fin_or_event == picoquic_callback_stream_reset)?
-						picohttp_callback_reset:picohttp_callback_stop_sending, stream_ctx, stream_ctx->path_callback_ctx);
+				if (fin_or_event == picoquic_callback_stream_reset && h3zero_is_critical_unidir_stream(stream_id, stream_ctx)) {
+					ret = picoquic_close(cnx, H3ZERO_CLOSED_CRITICAL_STREAM);
 				}
 				else {
-					/* If a file is open on a client, close and do the accounting. */
-					(void)h3zero_client_close_stream(cnx, ctx, stream_ctx);
-					if (IS_BIDIR_STREAM_ID(stream_id)) {
-						/* Unlike picoquic_reset_stream, this keeps the stream linked to its context. */
-						(void)h3zero_reset_stream(cnx, stream_ctx, 0);
+					if (stream_ctx->is_h3 && fin_or_event == picoquic_callback_stream_reset) {
+						/* No more bytes will arrive: release the buffer of a partial frame */
+						h3zero_free_current_frame(&stream_ctx->ps.stream_state);
 					}
-					if (fin_or_event == picoquic_callback_stream_reset) {
-						/* Nothing more to send or receive: do not wait until the peer acknowledges the reset. */
-						h3zero_delete_stream(cnx, ctx, stream_ctx);
+					if (stream_ctx->path_callback != NULL) {
+						/* reset post callback. */
+						ret = stream_ctx->path_callback(cnx, NULL, 0, (fin_or_event == picoquic_callback_stream_reset)?
+							picohttp_callback_reset:picohttp_callback_stop_sending, stream_ctx, stream_ctx->path_callback_ctx);
+					}
+					else {
+                        /* If a file is open on a client, close and do the accounting. */
+                        (void)h3zero_client_close_stream(cnx, ctx, stream_ctx);
+                        if (IS_BIDIR_STREAM_ID(stream_id)) {
+                            /* Unlike picoquic_reset_stream, this keeps the stream linked to its context. */
+                            (void)h3zero_reset_stream(cnx, stream_ctx, 0);
+                        }
+                        if (fin_or_event == picoquic_callback_stream_reset) {
+                            /* Nothing more to send or receive: do not wait until the peer acknowledges the reset. */
+                            h3zero_delete_stream(cnx, ctx, stream_ctx);
+                        }
 					}
 				}
 			}
