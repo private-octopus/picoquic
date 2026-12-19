@@ -1470,10 +1470,8 @@ int fastcc_notify_test(void)
 }
 
 /* Exercise two c4 notifications that no other test reaches: c4_era_check's early return before
- * the connection reaches the ready state (c4_handle_ack's era-based state transitions are
- * otherwise unreachable before then -- this needs a non-initial state, since c4_initial_handle_ack
- * never consults era_check directly, so seed the CWIN first to reach c4_resuming), and an
- * explicit reset notification (e.g. sent on PMTU blackhole recovery). */
+ * the connection reaches the ready state, and an explicit reset notification (e.g. sent on PMTU
+ * blackhole recovery). */
 int c4_notify_test(void)
 {
     int ret = 0;
@@ -1508,12 +1506,23 @@ int c4_notify_test(void)
     return ret;
 }
 
-/* c4's "careful resume" feature -- c4_seed_cwin, c4_enter_resuming, c4_on_resuming_ack and
- * c4_on_resuming_era_end -- was entirely unreached by any other test: no test seeds a c4
- * connection with a remembered CWIN/rate pair. Drive it directly: seed while in the initial
- * state (the only state c4_seed_cwin acts on), then feed two era-ending ACKs to exercise both
- * branches of c4_on_resuming_era_end (one more era to wait, then exit to recovery). */
-int c4_seed_resuming_test(void)
+/* Deliver one rate sample: after a seed, careful resume needs one to measure the nominal rate */
+static void c4_test_rate_sample(picoquic_cnx_t* cnx, uint64_t rate, uint64_t time)
+{
+    picoquic_path_t* path_x = cnx->path[0];
+    picoquic_per_ack_state_t ack = { 0 };
+
+    ack.rtt_measurement = path_x->smoothed_rtt;
+    ack.nb_bytes_delivered_since_packet_sent = PICOQUIC_BYTES_FROM_RATE(path_x->smoothed_rtt, rate);
+    path_x->bandwidth_estimate = rate;
+    cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, &ack, time);
+    path_x->bandwidth_estimate = 0;
+}
+
+/* Careful resume: a seed in Initial starts at 80% of the seed plus the 25% push, i.e., the seed, also
+ * when the measured RTT is below the default initial RTT. A sender that never sends at the seed rate cannot
+ * verify it, and must leave the seeded Initial at the measured rate. */
+int c4_seed_initial_test(void)
 {
     int ret = 0;
     picoquic_quic_t* quic = NULL;
@@ -1531,6 +1540,8 @@ int c4_seed_resuming_test(void)
         picoquic_set_congestion_algorithm(cnx, c4_algorithm);
         cnx->cnx_state = picoquic_state_ready;
 
+        /* The seed is applied after the first RTT sample, here 40 ms, below the default initial RTT */
+        path_x->smoothed_rtt = 40000;
         /* Seed the CWIN/rate: c4 is in its default initial state after set_congestion_algorithm. */
         ack_state.nb_bytes_acknowledged = seeded_bdp;
         cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_seed_cwin,
@@ -1540,18 +1551,31 @@ int c4_seed_resuming_test(void)
             ret = -1;
         }
 
+        /* The limited sender only reaches half the seed rate */
+        c4_test_rate_sample(cnx, PICOQUIC_RATE_FROM_BYTES(seeded_bdp, path_x->smoothed_rtt) / 2, simulated_time);
         /* c4_era_check requires the lowest unacked sequence number to have moved past the
-         * sequence number recorded when entering resuming (0, since nothing was ever sent). */
+         * sequence number recorded when entering Initial (0, since nothing was ever sent). */
         cnx->pkt_ctx[picoquic_packet_context_application].highest_acknowledged = 1000;
 
-        /* First era end while resuming: one more era to wait before validating the seed. */
         memset(&ack_state, 0, sizeof(ack_state));
-        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
-            &ack_state, simulated_time);
-
-        /* Second era end while resuming: exits to recovery. */
-        cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
-            &ack_state, simulated_time);
+        if (ret == 0) {
+            uint64_t state = 0;
+            uint64_t param = 0;
+            /* Then nothing is sent: the eras without growth end the seeded Initial */
+            for (int i = 0; i < 10 && state == 0; i++) {
+                cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
+                    &ack_state, simulated_time);
+                cnx->congestion_alg->alg_observe(path_x, &state, &param);
+            }
+            if (state == 0) {
+                DBG_PRINTF("%s", "c4 limited sender still in seeded Initial");
+                ret = -1;
+            }
+            else if (path_x->cwin >= seeded_bdp) {
+                DBG_PRINTF("c4 kept the seed after a sample at half the seed rate, cwin=%" PRIu64, path_x->cwin);
+                ret = -1;
+            }
+        }
     }
     picoquic_test_delete_minimal_cnx(&quic, &cnx);
 
@@ -1592,7 +1616,7 @@ int c4_seed_delay_threshold_test(void)
         cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_seed_cwin,
             &ack_state, simulated_time);
 
-        /* An RTT above nominal_max_rtt while resuming signals delay congestion. */
+        /* An RTT above nominal_max_rtt in the seeded Initial signals delay congestion. */
         memset(&ack_state, 0, sizeof(ack_state));
         c4_review_test_send(cnx, 1, 1);
         ack_state.rtt_measurement = 2 * path_x->smoothed_rtt;
@@ -1600,7 +1624,7 @@ int c4_seed_delay_threshold_test(void)
             &ack_state, simulated_time);
 
         if (path_x->cwin == 0) {
-            DBG_PRINTF("%s", "c4 cwin is 0 after a delay signal while resuming");
+            DBG_PRINTF("%s", "c4 cwin is 0 after a delay signal in the seeded Initial");
             ret = -1;
         }
     }
@@ -1609,10 +1633,13 @@ int c4_seed_delay_threshold_test(void)
     return ret;
 }
 
-/* Congestion while resuming, before any rate sample, must neither keep the whole seed nor stall the sender. */
+/* In the seeded Initial, a single delay sample must not drop the seed, but delays over eras without
+ * growth must, without keeping the whole seed or stalling the sender. */
 int c4_seed_backoff_test(void)
 {
     int ret = 0;
+    uint64_t state = 0;
+    uint64_t param = 0;
     picoquic_quic_t* quic = NULL;
     picoquic_cnx_t* cnx = NULL;
     uint64_t simulated_time = 0;
@@ -1637,10 +1664,23 @@ int c4_seed_backoff_test(void)
         ack_state.rtt_measurement = 2 * path_x->smoothed_rtt;
         cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement,
             &ack_state, simulated_time);
+        cnx->congestion_alg->alg_observe(path_x, &state, &param);
+        if (state != 0 || path_x->cwin < seeded_bdp) {
+            DBG_PRINTF("c4 dropped the seed after a single delay sample, cwin %" PRIu64, path_x->cwin);
+            ret = -1;
+        }
+        for (int i = 0; ret == 0 && i < 10 && state == 0; i++) {
+            /* Each era delivers a quarter of the seed rate, with delays */
+            c4_review_test_send(cnx, 1, 1);
+            c4_test_rate_sample(cnx, PICOQUIC_RATE_FROM_BYTES(seeded_bdp, path_x->smoothed_rtt) / 4, simulated_time);
+            cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_rtt_measurement,
+                &ack_state, simulated_time);
+            cnx->congestion_alg->alg_observe(path_x, &state, &param);
+        }
 
-        if (path_x->cwin < PICOQUIC_CWIN_MINIMUM || path_x->cwin > seeded_bdp / 2 ||
-            path_x->pacing.packet_time_microsec > path_x->smoothed_rtt / 2) {
-            DBG_PRINTF("c4 cwin is %" PRIu64 ", packet time %" PRIu64 " us after a delay signal while resuming, seed %" PRIu64,
+        if (ret == 0 && (state == 0 || path_x->cwin < PICOQUIC_CWIN_MINIMUM || path_x->cwin > (3 * seeded_bdp) / 4 ||
+            path_x->pacing.packet_time_microsec > path_x->smoothed_rtt / 2)) {
+            DBG_PRINTF("c4 cwin is %" PRIu64 ", packet time %" PRIu64 " us after delays in the seeded Initial, seed %" PRIu64,
                 path_x->cwin, path_x->pacing.packet_time_microsec, seeded_bdp);
             ret = -1;
         }
@@ -1674,15 +1714,16 @@ int c4_ecn_small_ack_test(void)
         ack_state.nb_bytes_acknowledged = 200000;
         cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_seed_cwin,
             &ack_state, simulated_time);
+        c4_test_rate_sample(cnx, PICOQUIC_RATE_FROM_BYTES(200000, path_x->smoothed_rtt), simulated_time);
         pkt_ctx->highest_acknowledged = 1000;
         memset(&ack_state, 0, sizeof(ack_state));
-        /* Two era ends while resuming, then one in recovery: C4 is cruising */
-        for (int i = 0; i < 3; i++) {
+        /* Era ends without growth in the seeded Initial, then one in recovery: C4 is cruising */
+        for (int i = 0; i < 10 && state_before != 2; i++) {
             simulated_time += 20000;
             cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement,
                 &ack_state, simulated_time);
+            cnx->congestion_alg->alg_observe(path_x, &state_before, &param);
         }
-        cnx->congestion_alg->alg_observe(path_x, &state_before, &param);
         path_x->ecn_ect1_total_remote += 2;
         path_x->ecn_ce_total_remote += 2;
         cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_ecn_ec,
@@ -1730,10 +1771,11 @@ static int c4_review_test_start(picoquic_quic_t** quic, picoquic_cnx_t** cnx, ui
 
         picoquic_set_congestion_algorithm(*cnx, c4_algorithm);
         (*cnx)->cnx_state = picoquic_state_ready;
-        ack_state.nb_bytes_acknowledged = 200000;
+        ack_state.nb_bytes_acknowledged = 100000;
         (*cnx)->congestion_alg->alg_notify(*cnx, (*cnx)->path[0], picoquic_congestion_notification_seed_cwin,
             &ack_state, *simulated_time);
-        /* As in c4_ecn_small_ack_test: nothing sent, so resuming does not keep moving the era start */
+        c4_test_rate_sample(*cnx, PICOQUIC_RATE_FROM_BYTES(100000, (*cnx)->path[0]->smoothed_rtt), *simulated_time);
+        /* As in c4_ecn_small_ack_test: nothing sent, the eras end without growth */
         pkt_ctx->highest_acknowledged = 1000;
         for (int i = 0; i < 10 && c4_review_test_state(*cnx) != 2; i++) {
             c4_review_test_notify(*cnx, picoquic_congestion_notification_acknowledgement, 0, simulated_time);
@@ -3695,8 +3737,8 @@ static void cc_persistent_congestion_notify(picoquic_cnx_t* cnx, picoquic_path_t
 
 #define CC_PC_MIN_WINDOW 0 /* RFC 9002: minimum window, then slow start */
 #define CC_PC_RTO 1 /* draft-ietf-ccwg-bbr OnEnterRTO */
-#define CC_PC_RESUME 2 /* C4: resume at the nominal rate */
-#define CC_PC_C4_RESUMING 5 /* c4_resuming in c4_alg_state_t */
+#define CC_PC_RESUME 2 /* C4: reenter Initial seeded with the nominal rate */
+#define CC_PC_C4_INITIAL 0 /* c4_initial in c4_alg_state_t */
 #define CC_PC_RATE 1250000ull /* 10 Mbps */
 
 /* Persistent congestion sets the minimum window even after the losses of the same ACK entered recovery,
@@ -3751,11 +3793,12 @@ static int cc_persistent_congestion_test_one(picoquic_congestion_algorithm_t* cc
             cwin_expected = path_x->bytes_in_transit + path_x->send_mtu;
         }
         else if (is_resume_response) {
-            /* The seed is the nominal rate over the nominal max RTT, which C4 reports as its parameter. */
+            /* The seed is the nominal rate over the nominal max RTT, which C4 reports as its parameter; the window adds the 25% push. */
             cwin_expected = PICOQUIC_BYTES_FROM_RATE(cc_param, CC_PC_RATE);
+            cwin_expected += cwin_expected / 4;
         }
         if (path_x->cwin != cwin_expected ||
-            (is_resume_response && (cc_state != CC_PC_C4_RESUMING || cc_param != path_x->smoothed_rtt)) ||
+            (is_resume_response && (cc_state != CC_PC_C4_INITIAL || cc_param != path_x->smoothed_rtt)) ||
             (is_slow_start_checked && cc_state != 0) ||
             (is_ssthresh_observed && cc_param != cwin_before / 2)) {
             DBG_PRINTF("Losses %d: cwin %" PRIu64 ", state %" PRIu64 ", param %" PRIu64,
@@ -3773,10 +3816,10 @@ static int cc_persistent_congestion_test_one(picoquic_congestion_algorithm_t* cc
             }
         }
         if (ret == 0 && is_resume_response) {
-            /* The next ACK keeps the seeded window: no recovery era first. */
+            /* The next ACK keeps at least the seed: no recovery era first, the push may shrink without growth. */
             cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, 0, 1200, current_time);
             ccalgo->alg_observe(path_x, &cc_state, &cc_param);
-            if (path_x->cwin != cwin_expected || cc_state != CC_PC_C4_RESUMING) {
+            if (path_x->cwin < (4 * cwin_expected) / 5 || path_x->cwin > cwin_expected || cc_state != CC_PC_C4_INITIAL) {
                 DBG_PRINTF("Losses %d: after the ACK, cwin %" PRIu64 ", expected %" PRIu64 ", state %" PRIu64,
                     with_losses, path_x->cwin, cwin_expected, cc_state);
                 ret = -1;

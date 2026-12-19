@@ -80,8 +80,7 @@ typedef enum {
     c4_recovery,
     c4_cruising,
     c4_probing,
-    c4_pushing,
-    c4_resuming
+    c4_pushing
 } c4_alg_state_t;
 
 typedef enum {
@@ -128,7 +127,6 @@ typedef struct st_c4_state_t {
     * critical in some scenario. Rapid growth should be handled
     * inside the pushing state instead. */
     int nb_eras_no_increase;
-    int nb_era_resuming;
     uint64_t push_rate_old;
     uint64_t recovery_rate_cap; /* after congestion in a push, rate samples in recovery count up to this rate */
     uint64_t push_alpha;
@@ -160,9 +158,12 @@ typedef struct st_c4_state_t {
     unsigned int push_was_not_limited : 1;
     unsigned int interval_was_not_limited : 1; /* Same as push_was_not_limited, per interval instead of per era */
     unsigned int is_initial_after_push : 1; /* Initial entered from Pushing: the push increases progressively */
+    unsigned int is_initial_seeded : 1; /* Initial entered at a remembered rate: eras without growth count even if limited */
+    unsigned int era_was_blocked : 1; /* Flow control blocked the sender during this era */
+    unsigned int interval_was_blocked : 1; /* Same as era_was_blocked, per interval instead of per era */
     unsigned int use_seed_cwin : 1;
     unsigned int excess_ce_after_push : 1;
-    unsigned int recovery_takes_samples : 1; /* congestion while resuming: rate samples in recovery still measure the path */
+    unsigned int recovery_takes_samples : 1; /* congestion at the seed rate: rate samples in recovery still measure the path */
     /* Handling of options. */
     char const* option_string;
     /* Rate model before the last reset, restored if the reset is spurious */
@@ -194,18 +195,6 @@ static void c4_on_pushing_ack(
     picoquic_path_t* path_x,
     c4_state_t* c4_state,
     uint64_t current_time);
-
-static void c4_enter_resuming(
-    picoquic_path_t* path_x,
-    c4_state_t* c4_state);
-
-static void c4_on_resuming_ack(
-    picoquic_path_t* path_x,
-    c4_state_t* c4_state);
-
-static void c4_on_resuming_era_end(
-    picoquic_path_t* path_x,
-    c4_state_t* c4_state);
 
 static void c4_notify_congestion(
     picoquic_path_t* path_x,
@@ -397,7 +386,9 @@ static void c4_initial_growth_clear(c4_state_t* c4_state)
     c4_state->initial_no_growth = 0;
     c4_state->initial_backlog = 0;
     c4_state->interval_was_not_limited = 0;
+    c4_state->interval_was_blocked = 0;
     c4_state->is_initial_after_push = 0;
+    c4_state->is_initial_seeded = 0;
 }
 
 /* Remember the nominal rate and the pacing factor at the end of an interval */
@@ -435,7 +426,7 @@ static void c4_initial_update_alpha(picoquic_path_t* path_x, c4_state_t* c4_stat
     }
 
     if (is_interval_end) {
-        if (c4_state->interval_was_not_limited) {
+        if (c4_state->interval_was_not_limited && !c4_state->interval_was_blocked) {
             c4_state->initial_no_growth = MULT1024(1024 - efficiency, c4_state->initial_no_growth + 1024);
             c4_state->initial_backlog = MULT1024(1024 - efficiency, c4_state->initial_backlog + push / C4_INITIAL_INTERVALS);
         }
@@ -444,6 +435,7 @@ static void c4_initial_update_alpha(picoquic_path_t* path_x, c4_state_t* c4_stat
             c4_state->initial_no_growth = 0;
         }
         c4_state->interval_was_not_limited = 0;
+        c4_state->interval_was_blocked = 0;
     }
 
     /* The square makes the pacing factor drop early when growth slows down */
@@ -456,6 +448,10 @@ static void c4_initial_update_alpha(picoquic_path_t* path_x, c4_state_t* c4_stat
         if (c4_state->initial_alpha > max_alpha) {
             c4_state->initial_alpha = max_alpha;
         }
+    }
+    if (c4_state->is_initial_seeded && c4_state->use_seed_cwin && c4_state->initial_alpha > C4_ALPHA_PUSH_25) {
+        /* Until the seed is verified, push no more than 25% above the reduced seed */
+        c4_state->initial_alpha = C4_ALPHA_PUSH_25;
     }
 }
 
@@ -472,21 +468,37 @@ static uint64_t c4_initial_lowest_alpha(c4_state_t* c4_state)
     return alpha;
 }
 
+/* Until a rate sample verifies it, the seed sets pacing and window, not the nominal rate */
+static uint64_t c4_base_rate(c4_state_t* c4_state)
+{
+    uint64_t base_rate = c4_state->nominal_rate;
+
+    if (c4_state->alg_state == c4_initial && c4_state->is_initial_seeded && c4_state->use_seed_cwin &&
+        c4_state->seed_rate > base_rate) {
+        base_rate = c4_state->seed_rate;
+    }
+    return base_rate;
+}
+
 static void c4_apply_rate_and_cwin(
     picoquic_path_t* path_x,
     c4_state_t* c4_state)
 {
-
-    uint64_t pacing_rate = MULT1024(c4_state->alpha_1024_current, c4_state->nominal_rate);
+    uint64_t base_rate = c4_base_rate(c4_state);
+    uint64_t pacing_rate = MULT1024(c4_state->alpha_1024_current, base_rate);
     uint64_t quantum;
     uint64_t target_cwin = PICOQUIC_CWIN_INITIAL;
 
     c4_track_push(path_x, c4_state);
-    if (c4_state->nominal_max_rtt != 0 && c4_state->nominal_rate != 0) {
+    if (c4_state->nominal_max_rtt != 0 && base_rate != 0) {
         target_cwin = PICOQUIC_BYTES_FROM_RATE(c4_state->nominal_max_rtt, pacing_rate);
     }
 
     if (c4_state->alg_state == c4_initial) {
+        if (c4_state->is_initial_seeded) {
+            /* The seed is not verified: the window follows the push, not twice the seed */
+            target_cwin = PICOQUIC_BYTES_FROM_RATE(c4_state->nominal_max_rtt, MULT1024(c4_state->initial_alpha, base_rate));
+        }
         if (target_cwin < c4_state->initial_cwnd) {
             target_cwin = c4_state->initial_cwnd;
         }
@@ -505,20 +517,11 @@ static void c4_apply_rate_and_cwin(
             }
             if (c4_state->initial_alpha < C4_ALPHA_INITIAL) {
                 /* The push is not fully efficient, slow down before the queues build up */
-                uint64_t max_rate = MULT1024(c4_state->initial_alpha, c4_state->nominal_rate);
+                uint64_t max_rate = MULT1024(c4_state->initial_alpha, base_rate);
                 if (pacing_rate > max_rate) {
                     pacing_rate = max_rate;
                 }
             }
-        }
-    }
-    else if (c4_state->alg_state == c4_resuming) {
-        /* Seed cwin and rate, pushed by alpha in the second era */
-        target_cwin = c4_state->seed_cwin;
-        pacing_rate = c4_state->seed_rate;
-        if (c4_state->nb_era_resuming > 0) {
-            target_cwin = MULT1024(c4_state->alpha_1024_current, target_cwin);
-            pacing_rate = MULT1024(c4_state->alpha_1024_current, pacing_rate);
         }
     }
     else {
@@ -619,6 +622,7 @@ static void c4_era_reset(
     c4_state->era_sequence = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
     c4_state->era_max_rtt = 0;
     c4_state->era_min_rtt = UINT64_MAX;
+    c4_state->era_was_blocked = 0;
     c4_loss_window_roll(path_x, c4_state);
 }
 
@@ -644,6 +648,45 @@ static void c4_enter_initial(picoquic_path_t* path_x, c4_state_t* c4_state)
     c4_initial_growth_clear(c4_state);
     c4_ecn_clear(path_x, c4_state);
     c4_growth_reset(c4_state);
+}
+
+/* Handling of careful resume.
+* The seed rate and seed window come from remembered values: set by the
+* application, or the nominal rate before persistent congestion. C4 reenters
+* Initial pushing 25% above the seed, and measures growth against it.
+*
+* The seed is not a rate estimate: the nominal rate stays measured, and the
+* seed only sets pacing and window until a rate sample at the seed rate
+* verifies it. A loss or a delay signal before that drops the seed: C4 exits
+* Initial at the measured rate, or restarts a plain Initial if nothing was
+* measured. A limited sender may never send at the seed rate: the eras without
+* growth count anyway, so Initial ends, but not while flow control blocks it.
+*/
+static void c4_enter_initial_seeded(picoquic_path_t* path_x, c4_state_t* c4_state, uint64_t seed_rate, uint64_t seed_cwin, uint64_t current_time)
+{
+    uint64_t max_rtt = c4_state->nominal_max_rtt;
+
+    c4_enter_initial(path_x, c4_state);
+    if (c4_state->nominal_max_rtt < max_rtt) {
+        c4_state->nominal_max_rtt = max_rtt;
+    }
+    /* Start at 80% of the seed, so that the 25% push sends at the seed rate */
+    seed_rate = (seed_rate * 4) / 5;
+    seed_cwin = (seed_cwin * 4) / 5;
+    c4_state->seed_rate = seed_rate;
+    c4_state->seed_cwin = seed_cwin;
+    c4_state->use_seed_cwin = 1;
+    c4_state->delay_threshold = c4_delay_threshold(c4_state);
+    c4_state->initial_cwnd = seed_cwin;
+    for (int i = 0; i <= C4_INITIAL_INTERVALS; i++) {
+        c4_state->initial_rates[i] = (c4_state->nominal_rate > seed_rate) ? c4_state->nominal_rate : seed_rate;
+        c4_state->initial_alphas[i] = C4_ALPHA_PUSH_25;
+    }
+    c4_state->initial_alpha = C4_ALPHA_PUSH_25;
+    c4_state->initial_interval_start = current_time;
+    c4_state->is_initial_after_push = 1;
+    c4_state->is_initial_seeded = 1;
+    c4_state->nb_packets_in_startup = 1; /* The pacing limit applies at once */
 }
 
 static void c4_set_options(c4_state_t* c4_state)
@@ -691,20 +734,16 @@ void c4_reset(c4_state_t* c4_state, picoquic_path_t* path_x, char const* option_
     c4_enter_initial(path_x, c4_state);
 }
 
-void c4_seed_cwin(picoquic_path_t * path_x, c4_state_t* c4_state, uint64_t bytes_in_flight)
+void c4_seed_cwin(picoquic_path_t * path_x, c4_state_t* c4_state, uint64_t bytes_in_flight, uint64_t current_time)
 {
     if (c4_state->alg_state == c4_initial) {
-        c4_state->use_seed_cwin = 1;
-        c4_state->seed_cwin = bytes_in_flight;
-        c4_state->seed_rate = PICOQUIC_RATE_FROM_BYTES(bytes_in_flight, path_x->smoothed_rtt);
-        if (c4_state->nominal_max_rtt < path_x->smoothed_rtt) {
-            c4_state->nominal_max_rtt = path_x->smoothed_rtt;
-        }
+        /* The seed is applied at the first RTT sample: the max RTT is still the default, use the measured RTT */
+        c4_state->nominal_max_rtt = path_x->smoothed_rtt;
         if (c4_state->nominal_max_rtt < C4_MAX_RTT_MIN) {
             c4_state->nominal_max_rtt = C4_MAX_RTT_MIN;
         }
-        c4_state->delay_threshold = c4_delay_threshold(c4_state);
-        c4_enter_resuming(path_x, c4_state);
+        c4_enter_initial_seeded(path_x, c4_state, PICOQUIC_RATE_FROM_BYTES(bytes_in_flight, path_x->smoothed_rtt),
+            bytes_in_flight, current_time);
     }
 }
 
@@ -721,11 +760,14 @@ static void c4_exit_initial(picoquic_path_t* path_x, c4_state_t* c4_state)
         uint64_t ssthresh = c4_state->initial_cwnd / 2;
         uint64_t measured_rtt = (c4_state->era_max_rtt > path_x->smoothed_rtt) ? c4_state->era_max_rtt : path_x->smoothed_rtt;
         c4_state->backlog_1024 = (c4_state->initial_backlog < 1024) ? c4_state->initial_backlog : 1024;
-        c4_state->nominal_max_rtt = ssthresh * 1000000 / c4_state->nominal_rate;
-        /* The cwnd of an app limited flow keeps growing without being used: do not derive an RTT larger than measured */
-        if (c4_state->nominal_max_rtt > measured_rtt) {
-            c4_state->nominal_max_rtt = measured_rtt;
+        if (!c4_state->is_initial_seeded) {
+            c4_state->nominal_max_rtt = ssthresh * 1000000 / c4_state->nominal_rate;
+            /* The cwnd of an app limited flow keeps growing without being used: do not derive an RTT larger than measured */
+            if (c4_state->nominal_max_rtt > measured_rtt) {
+                c4_state->nominal_max_rtt = measured_rtt;
+            }
         }
+        /* else: the window was the seed, not a slow start overshoot, keep the max RTT */
         if (c4_state->nominal_max_rtt < C4_MAX_RTT_MIN) {
             c4_state->nominal_max_rtt = C4_MAX_RTT_MIN;
             c4_state->backlog_1024 = 0;
@@ -740,6 +782,21 @@ static void c4_exit_initial(picoquic_path_t* path_x, c4_state_t* c4_state)
     }
 }
 
+/* Congestion at the seed rate: drop the seed, rate samples in recovery still measure the path */
+static void c4_initial_seed_failed(picoquic_path_t* path_x, c4_state_t* c4_state)
+{
+    c4_state->use_seed_cwin = 0;
+    if (c4_state->nominal_rate == 0) {
+        /* Nothing measured yet: restart a plain Initial */
+        c4_enter_initial(path_x, c4_state);
+        c4_state->initial_cwnd = PICOQUIC_CWIN_INITIAL;
+    }
+    else {
+        c4_state->recovery_takes_samples = 1;
+        c4_exit_initial(path_x, c4_state);
+    }
+}
+
 static void c4_initial_handle_rtt_excess(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
     /* HyStart. */
@@ -749,7 +806,12 @@ static void c4_initial_handle_rtt_excess(picoquic_path_t* path_x, c4_state_t* c4
     /* we do not directly use "hystart test", because we want to separate the
     * "update_rtt" functions from the actual tests.
      */
-    if (c4_state->recent_delay_excess > 0
+    if (c4_state->recent_delay_excess > 0 && c4_state->is_initial_seeded && c4_state->use_seed_cwin &&
+        c4_state->nb_eras_no_increase > 1) {
+        /* A single delay sample may only reflect a pacing burst: wait for eras without growth */
+        c4_initial_seed_failed(path_x, c4_state);
+    }
+    else if (c4_state->recent_delay_excess > 0
         && c4_state->nb_eras_no_increase > 1
         && c4_state->push_rate_old >= c4_state->nominal_rate){
 
@@ -760,7 +822,10 @@ static void c4_initial_handle_rtt_excess(picoquic_path_t* path_x, c4_state_t* c4
 static void c4_initial_handle_loss(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
     c4_state->nb_packets_in_startup += 1;
-    if (c4_state->nb_packets_in_startup > C4_NB_PACKETS_BEFORE_LOSS) {
+    if (c4_state->is_initial_seeded && c4_state->use_seed_cwin) {
+        c4_initial_seed_failed(path_x, c4_state);
+    }
+    else if (c4_state->nb_packets_in_startup > C4_NB_PACKETS_BEFORE_LOSS) {
         c4_exit_initial(path_x, c4_state);
     }
 }
@@ -781,7 +846,7 @@ static void c4_initial_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state,
     * causing the CWND to increase slower if we may be close to the exit.
     */
     c4_state->initial_cwnd += ack_state->nb_bytes_acknowledged >> (3 * c4_state->nb_eras_no_increase);
-    if (c4_state->use_seed_cwin && c4_state->seed_rate > 0 &&
+    if (c4_state->use_seed_cwin && c4_state->seed_rate > 0 && !c4_state->is_initial_seeded &&
         c4_state->nominal_rate >= c4_state->seed_rate) {
         /* The nominal bandwidth is larger than the seed. The seed has been validated. */
         c4_state->use_seed_cwin = 0;
@@ -807,7 +872,9 @@ static void c4_initial_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state,
         if (is_growing != c4_growing_none) {
             c4_state->nb_eras_no_increase = 0;
         }
-        else if (c4_state->push_was_not_limited && c4_state->nominal_rate > 0) {
+        else if ((c4_state->push_was_not_limited || c4_state->is_initial_seeded) && c4_state->nominal_rate > 0 &&
+            !c4_state->era_was_blocked) {
+            /* A limited sender cannot verify the seed: keep it rather than wait forever */
             c4_state->nb_eras_no_increase++;
         }
         
@@ -914,13 +981,7 @@ static void c4_exit_recovery(
         c4_state->previous_maximum_rate = c4_state->recent_maximum_rate;
     }
     else if (is_growing) {
-        if (c4_state->nb_era_resuming == 0) {
-            c4_state->probe_level++;
-        }
-        else if (c4_state->probe_level <= C4_PROBE_LEVEL_DEFAULT) {
-            /* The seed was too low: reenter Initial if growth was fast, push otherwise */
-            c4_state->probe_level = (is_growing == c4_growing_fast) ? C4_PROBE_LEVEL_MAX + 1 : C4_PROBE_LEVEL_DEFAULT + 1;
-        }
+        c4_state->probe_level++;
         c4_state->recent_congestions = 0;
         c4_state->previous_maximum_rate = c4_state->recent_maximum_rate;
     }
@@ -957,7 +1018,6 @@ static void c4_exit_recovery(
         }
 
     }
-    c4_state->nb_era_resuming = 0;
     c4_state->recovery_takes_samples = 0;
     c4_state->recent_maximum_rate = 0;
     c4_growth_reset(c4_state);
@@ -1132,46 +1192,11 @@ static void c4_on_pushing_ack(
     }
 }
 
-/* Handling of careful resume.
-* The application can set a "seed CWIN" and a "seed rate" based on
-* remembered values. When that happens, we can move to the "resuming"
-* phase. During the first era of that phase, the pacing rate is set to the
-* "seed rate", and the path CWIN is set to the "seed cwin". During the
-* second era, both are pushed 25% higher. C4 then enters recovery, during
-* which the packets of the second era are acknowledged.
-* 
-* At the end of recovery, growth is measured against the seed rate:
-* - fast growth means that the seed was much too low, C4 reenters Initial;
-* - slow growth means that the seed was a bit too low, C4 enters pushing;
-* - otherwise, C4 enters cruising.
-* 
-* A congestion signal while resuming arrives before the packets sent at
-* the seed rate are all acknowledged, so the nominal rate underestimates
-* the path. In the recovery that follows, the rate samples of these
-* packets measure the bottleneck, and they update the nominal rate even
-* though congestion was notified.
-* 
-* The evaluation would fail if the endpoint is not sending at the
-* specified rate during the resuming phase. We protect against that
-* by resetting the beginning of the era on receiving acknowledgements
-* if the number of bytes in transit is not at least 16/17th of the
-* seed window.
-*/
-static void c4_enter_resuming(
-    picoquic_path_t* path_x,
-    c4_state_t* c4_state)
-{
-    c4_state->alpha_1024_current = C4_ALPHA_PUSH_200_0; /* Pro forma */
-    c4_state->nb_era_resuming = 0;
-    c4_state->alg_state = c4_resuming;
-    c4_growth_reset(c4_state);
-    c4_era_reset(path_x, c4_state);
-}
-
 /* RFC 9002 7.6: the gap drained the queues of previous pushes, so resume at the nominal rate without a recovery era. */
 static void c4_on_persistent_congestion(
     picoquic_path_t* path_x,
-    c4_state_t* c4_state)
+    c4_state_t* c4_state,
+    uint64_t current_time)
 {
     if (c4_state->nominal_rate > 0 && c4_state->alg_state == c4_initial && path_x->smoothed_rtt > 0) {
         /* In Initial, nominal_max_rtt is still the RTT at entry, often the initial default: use the measured one. */
@@ -1179,44 +1204,11 @@ static void c4_on_persistent_congestion(
         c4_state->delay_threshold = c4_delay_threshold(c4_state);
     }
     if (c4_state->nominal_rate > 0 && c4_state->nominal_max_rtt > 0) {
-        c4_state->seed_rate = c4_state->nominal_rate;
-        c4_state->seed_cwin = PICOQUIC_BYTES_FROM_RATE(c4_state->nominal_max_rtt, c4_state->nominal_rate);
         c4_state->backlog_1024 = 0;
-        c4_loss_window_clear(path_x, c4_state);
         c4_state->recent_delay_excess = 0;
-        c4_ecn_clear(path_x, c4_state);
-        c4_enter_resuming(path_x, c4_state);
+        c4_enter_initial_seeded(path_x, c4_state, c4_state->nominal_rate,
+            PICOQUIC_BYTES_FROM_RATE(c4_state->nominal_max_rtt, c4_state->nominal_rate), current_time);
         c4_apply_rate_and_cwin(path_x, c4_state);
-    }
-}
-
-static void c4_on_resuming_ack(
-    picoquic_path_t* path_x,
-    c4_state_t* c4_state)
-{
-    uint64_t bytes_in_flight = path_x->bytes_in_transit;
-    bytes_in_flight += (bytes_in_flight / 16);
-    if (bytes_in_flight < c4_state->seed_cwin) {
-        c4_state->era_sequence = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
-    }
-}
-
-static void c4_on_resuming_era_end(
-    picoquic_path_t* path_x,
-    c4_state_t* c4_state)
-{
-    c4_state->nb_era_resuming++;
-    if (c4_state->nb_era_resuming >= 2) {
-        c4_enter_recovery(path_x, c4_state, c4_congestion_none);
-    }
-    else {
-        /* Probe above the seed, growth is measured against the seed rate */
-        c4_state->alpha_1024_current = C4_ALPHA_PUSH_25;
-        c4_growth_reset(c4_state);
-        if (c4_state->push_rate_old < c4_state->seed_rate) {
-            c4_state->push_rate_old = c4_state->seed_rate;
-        }
-        c4_era_reset(path_x, c4_state);
     }
 }
 
@@ -1268,6 +1260,12 @@ void c4_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_a
     uint64_t previous_rate = c4_state->nominal_rate;
     uint64_t rate_measurement = 0;
 
+    if (path_x->cnx->flow_blocked || path_x->cnx->stream_blocked) {
+        /* Blocked by flow control, not the path: the lack of growth proves nothing */
+        c4_state->era_was_blocked = 1;
+        c4_state->interval_was_blocked = 1;
+    }
+
     if (ack_state->rtt_measurement > 0 && ack_state->nb_bytes_delivered_since_packet_sent > 0) {
 
         rate_measurement = path_x->bandwidth_estimate;
@@ -1275,6 +1273,11 @@ void c4_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_a
 
         if (rate_measurement > c4_state->recent_maximum_rate) {
             c4_state->recent_maximum_rate = rate_measurement;
+        }
+        if (c4_state->is_initial_seeded && c4_state->use_seed_cwin &&
+            rate_measurement >= c4_state->seed_rate) {
+            /* A sample at the seed rate verifies the seed */
+            c4_state->use_seed_cwin = 0;
         }
 
         if (c4_state->alg_state == c4_recovery && c4_state->congestion_notified != 0 && !c4_state->recovery_takes_samples) {
@@ -1312,9 +1315,6 @@ void c4_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_a
         c4_initial_handle_ack(path_x, c4_state, ack_state, current_time);
     }
     else {
-        if (c4_state->alg_state == c4_resuming) {
-            c4_on_resuming_ack(path_x, c4_state);
-        }
         if (c4_era_check(path_x, c4_state)) {
             /* Update max rtt and running min rtt */
             c4_update_min_max_rtt(c4_state);
@@ -1358,9 +1358,6 @@ void c4_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_a
                     break;
                 case c4_pushing:
                     c4_on_pushing_ack(path_x, c4_state, current_time);
-                    break;
-                case c4_resuming:
-                    c4_on_resuming_era_end(path_x, c4_state);
                     break;
                 default:
                     c4_era_reset(path_x, c4_state);
@@ -1435,11 +1432,7 @@ static void c4_notify_congestion(
         /* Congestion during a push: cap the rate at the pacing rate of the push, reduced by beta */
         c4_state->recovery_rate_cap = (c4_state->alg_state == c4_pushing || c4_state->alg_state == c4_probing) ?
             MULT1024(1024 - beta, MULT1024(c4_state->alpha_1024_current, c4_state->nominal_rate)) : 0;
-        if (c4_state->alg_state == c4_resuming) {
-            c4_state->recovery_takes_samples = 1;
-        }
-        if (c4_state->alg_state != c4_probing && c4_state->alg_state != c4_pushing &&
-            !(c4_state->alg_state == c4_resuming && c4_state->nb_era_resuming > 0)) {
+        if (c4_state->alg_state != c4_probing && c4_state->alg_state != c4_pushing) {
             c4_state->nominal_rate -= MULT1024(beta, c4_state->nominal_rate);
             if (c_mode == c4_congestion_loss) {
                 c4_state->nominal_max_rtt -= MULT1024(beta, c4_state->nominal_max_rtt);
@@ -1618,7 +1611,7 @@ void c4_notify(
             /* Treat timeout as PTO: no impact on congestion control */
             break;
         case picoquic_congestion_notification_persistent_congestion:
-            c4_on_persistent_congestion(path_x, c4_state);
+            c4_on_persistent_congestion(path_x, c4_state, current_time);
             break;
         case picoquic_congestion_notification_spurious_repeat:
             /* Remove handling of spurious repeat, as it was tied to timeout */
@@ -1646,7 +1639,7 @@ void c4_notify(
             c4_reset_spurious(c4_state, path_x);
             break;
         case picoquic_congestion_notification_seed_cwin:
-            c4_seed_cwin(path_x, c4_state, ack_state->nb_bytes_acknowledged);
+            c4_seed_cwin(path_x, c4_state, ack_state->nb_bytes_acknowledged, current_time);
             c4_apply_rate_and_cwin(path_x, c4_state);
             break;
         default:
