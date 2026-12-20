@@ -1585,6 +1585,67 @@ int qmux_tls_handshake_idle_timeout_loop_test(void)
     return ret;
 }
 
+/* QMUX connections keep their place in the wake tree, so the earliest one to wake is found */
+static int qmux_wake_tree_check(picoquic_quic_t* quic, picoquic_cnx_t* expected, uint64_t current_time)
+{
+    int ret = 0;
+
+    if (picoquic_get_earliest_cnx_to_wake(quic, 0) != expected ||
+        picoquic_get_next_wake_time(quic, current_time) != expected->next_wake_time) {
+        DBG_PRINTF("Next wake time %" PRIu64 ", expected %" PRIu64,
+            picoquic_get_next_wake_time(quic, current_time), expected->next_wake_time);
+        ret = -1;
+    }
+    return ret;
+}
+
+int qmux_wake_tree_test(void)
+{
+    qmux_sim_ctx_t sim_ctx;
+    qmux_sim_spec_t spec = { 0 };
+    picoquic_cnx_t* cnx[2] = { NULL, NULL };
+    uint8_t buffer[4096];
+    int ret;
+
+    spec.is_cleartext = 1;
+    spec.idle_timeout = 15000;
+    ret = qmux_test_init(&sim_ctx, &spec);
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        if ((cnx[i] = picoqmux_create_qmux_cnx(sim_ctx.quic[0], sim_ctx.simulated_time, 1, 1,
+            PICOQUIC_TEST_SNI, "qmux_test", NULL)) == NULL) {
+            ret = -1;
+        }
+    }
+    /* Each connection sends its transport parameters, then waits for its idle timer */
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        size_t send_length = 0;
+        int nb_calls = 0;
+
+        do {
+            ret = picoqmux_prepare_packets(cnx[i], sim_ctx.simulated_time, buffer, sizeof(buffer), &send_length);
+        } while (ret == 0 && send_length > 0 && ++nb_calls < 4);
+        if (ret == 0 && cnx[i]->next_wake_time <= sim_ctx.simulated_time) {
+            DBG_PRINTF("Connection %d still due after sending", i);
+            ret = -1;
+        }
+        if (ret == 0) {
+            /* The other connection is due first: still due, or with an earlier idle timer */
+            ret = qmux_wake_tree_check(sim_ctx.quic[0], cnx[1 - i], sim_ctx.simulated_time);
+        }
+        sim_ctx.simulated_time += 1000;
+    }
+    /* Receiving data makes the connection due immediately */
+    if (ret == 0) {
+        ret = picoqmux_incoming_packets(cnx[1], sim_ctx.simulated_time, buffer, 0, 0);
+        if (ret == 0) {
+            ret = qmux_wake_tree_check(sim_ctx.quic[0], cnx[1], sim_ctx.simulated_time);
+        }
+    }
+
+    qmux_test_release(&sim_ctx);
+    return ret;
+}
+
 int qmux_loop_tls_test(void)
 {
     qmux_sim_spec_t spec = { 0 };
