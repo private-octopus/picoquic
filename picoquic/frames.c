@@ -5490,8 +5490,7 @@ int picoquic_queue_handshake_done_frame(picoquic_cnx_t* cnx)
 {
     uint8_t frame_buffer = picoquic_frame_type_handshake_done;
 
-    return picoquic_queue_misc_or_dg_frame(cnx, &cnx->first_datagram, &cnx->last_datagram,
-            &frame_buffer, 1, 0, picoquic_packet_context_application);
+    return picoquic_queue_misc_frame(cnx, &frame_buffer, 1, 0, picoquic_packet_context_application);
 }
 
 /* Handling of datagram frames.
@@ -5600,7 +5599,10 @@ int picoquic_queue_datagram_frame(picoquic_cnx_t * cnx, size_t length, const uin
     int ret = 0;
     PICOQUIC_THREAD_CHECK(cnx->quic);
 
-    if (length > PICOQUIC_DATAGRAM_QUEUE_CAUTIOUS_LENGTH) {
+    if (cnx->remote_parameters_received && length >= cnx->remote_parameters.max_datagram_frame_size) {
+        ret = PICOQUIC_ERROR_DATAGRAM_TOO_LONG;
+    }
+    else if (length > PICOQUIC_DATAGRAM_QUEUE_CAUTIOUS_LENGTH) {
         if (length >= cnx->local_parameters.max_datagram_frame_size ||
             length >= cnx->remote_parameters.max_datagram_frame_size ||
             length + 21 + cnx->quic->local_cnxid_length > cnx->path[0]->send_mtu) {
@@ -5625,10 +5627,26 @@ int picoquic_queue_datagram_frame(picoquic_cnx_t * cnx, size_t length, const uin
     return ret;
 }
 
-/* TODO: this overly complicated because of the decision to store
-* datagram frames instead of datagram content in the datagram queue.
-* also, the datagram queue is abused to sent "handshake done"
-*/
+/* TODO: this is overly complicated because the datagram queue stores frames instead of datagram content */
+
+/* Drop the datagrams queued before the peer limit was known, if they exceed it */
+void picoquic_drop_queued_datagrams_too_long(picoquic_cnx_t* cnx)
+{
+    picoquic_misc_frame_header_t* misc_frame = cnx->first_datagram;
+
+    while (misc_frame != NULL) {
+        picoquic_misc_frame_header_t* next_frame = misc_frame->next_misc_frame;
+        uint8_t* frame_content = ((uint8_t*)misc_frame) + sizeof(picoquic_misc_frame_header_t);
+
+        /* Queued frames are always DATAGRAM_L: type, length, payload */
+        if (misc_frame->length - 1 - picoquic_varint_skip(frame_content + 1) >= cnx->remote_parameters.max_datagram_frame_size) {
+            picoquic_log_app_message(cnx, "Deleting queued datagram frame length %zu, peer limit %u",
+                misc_frame->length, (unsigned int)cnx->remote_parameters.max_datagram_frame_size);
+            picoquic_delete_misc_or_dg(&cnx->first_datagram, &cnx->last_datagram, misc_frame);
+        }
+        misc_frame = next_frame;
+    }
+}
 
 uint8_t * picoquic_format_first_datagram_frame(picoquic_cnx_t* cnx, uint8_t* bytes,
     uint8_t *bytes_max, int is_first_in_packet, int * more_data, int * is_pure_ack)

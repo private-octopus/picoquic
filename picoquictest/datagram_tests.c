@@ -877,3 +877,152 @@ int datagram_unnegotiated_zero_test(void)
 
     return ret;
 }
+
+/* Prepare datagram callback that fills all the space offered by the stack */
+static int datagram_send_limit_callback(picoquic_cnx_t* UNUSED(cnx), uint64_t UNUSED(stream_id), uint8_t* bytes, size_t length,
+    picoquic_call_back_event_t fin_or_event, void* UNUSED(callback_ctx), void* UNUSED(stream_ctx))
+{
+#ifdef _WINDOWS
+    UNREFERENCED_PARAMETER(cnx);
+    UNREFERENCED_PARAMETER(stream_id);
+    UNREFERENCED_PARAMETER(callback_ctx);
+    UNREFERENCED_PARAMETER(stream_ctx);
+#endif
+    if (fin_or_event == picoquic_callback_prepare_datagram) {
+        uint8_t* buffer = picoquic_provide_datagram_buffer_ex(bytes, length, picoquic_datagram_not_active);
+        if (buffer != NULL) {
+            memset(buffer, 0xAA, length);
+        }
+    }
+    return 0;
+}
+
+/* Check that a formatted frame is a DATAGRAM_L frame with the expected payload length */
+static int datagram_send_limit_check_frame(const uint8_t* bytes, const uint8_t* bytes_end, uint64_t expected_length)
+{
+    int ret = 0;
+    uint64_t length = 0;
+
+    if (bytes >= bytes_end || bytes[0] != picoquic_frame_type_datagram_l ||
+        (bytes = picoquic_frames_varint_decode(bytes + 1, bytes_end, &length)) == NULL ||
+        length != expected_length || bytes + length != bytes_end) {
+        ret = -1;
+    }
+    return ret;
+}
+
+/* Sent datagrams must stay below the peer limit, with both the ready and the queue API */
+int datagram_send_limit_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    struct sockaddr_in saddr;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint8_t payload[128];
+    uint8_t packet[PICOQUIC_MAX_PACKET_SIZE];
+    uint32_t ready_limits[3] = { 0, 1, 64 };
+
+    memset(payload, 0x55, sizeof(payload));
+    memset(&saddr, 0, sizeof(saddr));
+    saddr.sin_family = AF_INET;
+    saddr.sin_port = htons(4433);
+    saddr.sin_addr.s_addr = htonl(0x0A000001);
+
+    quic = picoquic_create(8, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+        simulated_time, &simulated_time, NULL, NULL, 0);
+    if (quic == NULL ||
+        (cnx = picoquic_create_cnx(quic, picoquic_null_connection_id, picoquic_null_connection_id,
+            (struct sockaddr*)&saddr, simulated_time, 0, "test-sni", "test-alpn", 1)) == NULL) {
+        DBG_PRINTF("%s", "Cannot create QUIC context or connection");
+        ret = -1;
+    }
+    else {
+        picoquic_set_callback(cnx, datagram_send_limit_callback, NULL);
+    }
+
+    /* Ready API: the payload is capped at the peer limit minus one, nothing is sent if the limit is 0 or 1 */
+    for (int i = 0; ret == 0 && i < 3; i++) {
+        int more_data = 0;
+        int is_pure_ack = 1;
+        int f_ret = 0;
+        uint8_t* bytes_next = NULL;
+
+        cnx->remote_parameters.max_datagram_frame_size = ready_limits[i];
+        bytes_next = picoquic_format_ready_datagram_frame(cnx, cnx->path[0], packet, packet + sizeof(packet),
+            &more_data, &is_pure_ack, &f_ret);
+        if (f_ret != 0 || bytes_next == NULL) {
+            DBG_PRINTF("Ready datagram, limit %u, error %d", ready_limits[i], f_ret);
+            ret = -1;
+        }
+        else if (ready_limits[i] <= 1) {
+            if (bytes_next != packet) {
+                DBG_PRINTF("Ready datagram sent with limit %u", ready_limits[i]);
+                ret = -1;
+            }
+        }
+        else if (datagram_send_limit_check_frame(packet, bytes_next, ready_limits[i] - 1) != 0) {
+            DBG_PRINTF("Ready datagram, limit %u, bad frame length %zu", ready_limits[i], (size_t)(bytes_next - packet));
+            ret = -1;
+        }
+    }
+
+    /* Queue API, peer limit known: datagrams at or above the limit are refused */
+    if (ret == 0) {
+        cnx->remote_parameters_received = 1;
+        cnx->remote_parameters.max_datagram_frame_size = 64;
+        if (picoquic_queue_datagram_frame(cnx, 64, payload) != PICOQUIC_ERROR_DATAGRAM_TOO_LONG ||
+            picoquic_queue_datagram_frame(cnx, 63, payload) != 0 ||
+            cnx->first_datagram == NULL) {
+            DBG_PRINTF("%s", "Queue API does not check the peer limit");
+            ret = -1;
+        }
+        while (cnx->first_datagram != NULL) {
+            picoquic_delete_misc_or_dg(&cnx->first_datagram, &cnx->last_datagram, cnx->first_datagram);
+        }
+    }
+
+    /* Queue API, peer limit unknown: long datagrams are dropped when the limit arrives */
+    if (ret == 0) {
+        cnx->remote_parameters_received = 0;
+        cnx->remote_parameters.max_datagram_frame_size = 0;
+        if (picoquic_queue_datagram_frame(cnx, 100, payload) != 0 ||
+            picoquic_queue_datagram_frame(cnx, 120, payload) != 0 ||
+            picoquic_queue_datagram_frame(cnx, 63, payload) != 0 ||
+            picoquic_queue_datagram_frame(cnx, 64, payload) != 0) {
+            DBG_PRINTF("%s", "Cannot queue frames before the peer limit is known");
+            ret = -1;
+        }
+        else {
+            int more_data = 0;
+            int is_pure_ack = 1;
+            uint8_t* bytes_next = NULL;
+            size_t tp_length = 0;
+            size_t tp_consumed = 0;
+
+            /* Deliver a peer limit of 64 through the transport parameter decoder, our own CID passes the HCID check */
+            cnx->local_parameters.max_datagram_frame_size = 64;
+            cnx->path[0]->first_tuple->p_remote_cnxid->cnx_id = cnx->path[0]->first_tuple->p_local_cnxid->cnx_id;
+            if (picoquic_prepare_transport_extensions(cnx, 0, packet, sizeof(packet), &tp_length) != 0 ||
+                picoquic_receive_transport_extensions(cnx, 0, packet, tp_length, &tp_consumed) != 0 ||
+                cnx->remote_parameters.max_datagram_frame_size != 64) {
+                DBG_PRINTF("%s", "Cannot deliver the peer transport parameters");
+                ret = -1;
+            }
+            else if ((bytes_next = picoquic_format_first_datagram_frame(cnx, packet, packet + sizeof(packet), 1, &more_data, &is_pure_ack)) == NULL ||
+                datagram_send_limit_check_frame(packet, bytes_next, 63) != 0 ||
+                cnx->first_datagram != NULL || cnx->last_datagram != NULL) {
+                DBG_PRINTF("%s", "Expected only the 63 bytes datagram, then an empty queue");
+                ret = -1;
+            }
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_delete_cnx(cnx);
+    }
+    if (quic != NULL) {
+        picoquic_free(quic);
+    }
+    return ret;
+}
