@@ -891,6 +891,8 @@ int multipath_nat_test(void);
 int multipath_nat_challenge_test(void);
 int multipath_break1_test(void);
 int multipath_socket_error_test(void);
+int multipath_unreachable_test(void);
+int multipath_unreachable_last_test(void);
 int multipath_socket0_error_test(void);
 int multipath_abandon_test(void);
 int multipath_nat_abandon_test(void);

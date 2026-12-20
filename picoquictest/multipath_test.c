@@ -3222,6 +3222,120 @@ int multipath_socket0_error_test(void)
     return  multipath_test_one(max_completion_microsec, multipath_test_break3);
 }
 
+/* After a socket error on a path, picoquic starts a new challenge on that path and
+ * keeps the connection. With demote_path1_first, path 0 is the last usable path. */
+static int multipath_unreachable_one(int demote_path1_first)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t time_out;
+    int was_active = 0;
+    int target = (demote_path1_first) ? 0 : 1;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_connection_id_t initial_cid = { {0x1b, 0x11, 0xd2, 4, 5, 6, 7, 8}, 8 };
+    picoquic_tp_t server_parameters;
+    int ret;
+
+    initial_cid.id[3] = (uint8_t)demote_path1_first;
+    ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 1, 0, &initial_cid,
+        8, 0, 0, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        multipath_init_params(&server_parameters, 0);
+        picoquic_set_default_tp(test_ctx->qserver, &server_parameters);
+        test_ctx->cnx_client->local_parameters.initial_max_path_id = 3;
+        picoquic_start_client_cnx(test_ctx->cnx_client);
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 2 * test_ctx->s_to_c_link->microsec_latency, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_client_connection_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = multipath_test_add_links(test_ctx, 0);
+    }
+
+    if (ret == 0) {
+        ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*)&test_ctx->server_addr,
+            (struct sockaddr*)&test_ctx->client_addr_2, simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_multipath_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0) {
+        picoquic_cnx_t* cnx = test_ctx->cnx_client;
+
+        if (demote_path1_first) {
+            ret = picoquic_abandon_path(cnx, cnx->path[1]->unique_path_id, 0, simulated_time);
+            if (ret == 0 && (!cnx->path[1]->path_is_demoted || cnx->path[1]->first_tuple->p_remote_cnxid != NULL)) {
+                DBG_PRINTF("%s", "Path 1 was not demoted before the socket error");
+                ret = -1;
+            }
+            if (ret == 0) {
+                /* A socket error on a demoted path does not start a challenge */
+                picoquic_notify_destination_unreachable(cnx, simulated_time,
+                    (struct sockaddr*)&cnx->path[1]->first_tuple->peer_addr,
+                    (struct sockaddr*)&cnx->path[1]->first_tuple->local_addr, 0, 0);
+                if (!cnx->path[1]->first_tuple->challenge_verified) {
+                    DBG_PRINTF("%s", "Demoted path 1 was challenged after the socket error");
+                    ret = -1;
+                }
+            }
+        }
+        if (ret == 0) {
+            picoquic_notify_destination_unreachable(cnx, simulated_time,
+                (struct sockaddr*)&cnx->path[target]->first_tuple->peer_addr,
+                (struct sockaddr*)&cnx->path[target]->first_tuple->local_addr, 0, 0);
+        }
+        if (ret == 0 && (cnx->cnx_state != picoquic_state_ready || cnx->path[target]->path_is_demoted ||
+            !cnx->path[target]->first_tuple->challenge_required ||
+            cnx->path[target]->first_tuple->challenge_verified)) {
+            DBG_PRINTF("Path %d was not challenged after the socket error, state %d, demoted %d",
+                target, cnx->cnx_state, cnx->path[target]->path_is_demoted);
+            ret = -1;
+        }
+    }
+
+    /* The links work, so the challenge succeeds and the connection continues */
+    time_out = simulated_time + 2000000;
+    while (ret == 0 && simulated_time < time_out &&
+        test_ctx->cnx_client->cnx_state == picoquic_state_ready &&
+        !test_ctx->cnx_client->path[target]->first_tuple->challenge_verified) {
+        ret = tls_api_one_sim_round(test_ctx, &simulated_time, time_out, &was_active);
+    }
+
+    if (ret == 0 && (test_ctx->cnx_client->cnx_state != picoquic_state_ready ||
+        !test_ctx->cnx_client->path[target]->first_tuple->challenge_verified)) {
+        DBG_PRINTF("Path %d was not verified after the socket error, state %d, error 0x%" PRIx64,
+            target, test_ctx->cnx_client->cnx_state, test_ctx->cnx_client->local_error);
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+
+    return ret;
+}
+
+int multipath_unreachable_test(void)
+{
+    return multipath_unreachable_one(0);
+}
+
+int multipath_unreachable_last_test(void)
+{
+    return multipath_unreachable_one(1);
+}
+
 /* Test that abandoned paths are removed after some time
  */
 int multipath_abandon_test(void)
