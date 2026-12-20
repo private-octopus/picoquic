@@ -1711,20 +1711,12 @@ static int perf_loopback_test_one(uint64_t response_size, uint64_t nb_connection
     memset(&client_addr, 0, sizeof(client_addr));
     client_addr.sin_family = AF_INET;
     client_addr.sin_port = 1234;
-#ifdef _WINDOWS
-    client_addr.sin_addr.S_un.S_addr = htonl(0x0A000002);
-#else
     client_addr.sin_addr.s_addr = htonl(0x0A000002);
-#endif
 
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
     server_addr.sin_port = 4321;
-#ifdef _WINDOWS
-    server_addr.sin_addr.S_un.S_addr = htonl(0x0A000001);
-#else
     server_addr.sin_addr.s_addr = htonl(0x0A000001);
-#endif
     (void)client_addr; /* not otherwise referenced: the addresses only need to be distinct */
 
     /* Support nb_connections client-side contexts plus their auto-created server-side counterparts. */

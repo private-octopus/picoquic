@@ -554,11 +554,7 @@ picoquic_ns_ctx_t* picoquic_ns_create_ctx(picoquic_ns_spec_t* spec, FILE* err_fd
             uint32_t ip_addr = 0x0A000001 + i;
             cc_ctx->addr[i].sin_family = AF_INET;
             cc_ctx->addr[i].sin_port = 1234;
-#ifdef _WINDOWS
-            cc_ctx->addr[i].sin_addr.S_un.S_addr = htonl(ip_addr);
-#else
             cc_ctx->addr[i].sin_addr.s_addr = htonl(ip_addr);
-#endif
         }
         /* Create server side quic context */
         if ((cc_ctx->q_ctx[0] = picoquic_create(

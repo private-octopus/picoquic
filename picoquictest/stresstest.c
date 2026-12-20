@@ -525,22 +525,14 @@ static void stress_set_ip_address_from_index(struct sockaddr_in * addr, int c_in
 {
     memset(addr, 0, sizeof(struct sockaddr_in));
     addr->sin_family = AF_INET;
-#ifdef _WINDOWS
-    addr->sin_addr.S_un.S_addr = (ULONG) c_index;
-#else
-    addr->sin_addr.s_addr = (uint32_t)c_index;;
-#endif
+    addr->sin_addr.s_addr = (uint32_t)c_index;
     addr->sin_port = 4321;
 }
 
 static int stress_get_index_from_ip_address(struct sockaddr_in * addr)
 {
     uint32_t c_index;
-#ifdef _WINDOWS
-    c_index = (int)addr->sin_addr.S_un.S_addr;
-#else
     c_index = (int)addr->sin_addr.s_addr;
-#endif
     return c_index;
 }
 

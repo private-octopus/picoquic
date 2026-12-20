@@ -440,38 +440,6 @@ uint64_t picoquic_hash_addr(const struct sockaddr* addr, const uint8_t* hash_see
     uint64_t h = picohash_siphash(bytes, (uint32_t)l, hash_seed);
     return h;
 }
-#if 0
-int picoquic_compare_addr(const struct sockaddr * expected, const struct sockaddr * actual)
-{
-    int ret = -1;
-
-    if (expected->sa_family == actual->sa_family) {
-        if (expected->sa_family == AF_INET) {
-            struct sockaddr_in * ex = (struct sockaddr_in *)expected;
-            struct sockaddr_in * ac = (struct sockaddr_in *)actual;
-            if (ex->sin_port == ac->sin_port &&
-#ifdef _WINDOWS
-                ex->sin_addr.S_un.S_addr == ac->sin_addr.S_un.S_addr) {
-#else
-                ex->sin_addr.s_addr == ac->sin_addr.s_addr){
-#endif
-                ret = 0;
-            }
-        } else {
-            struct sockaddr_in6 * ex = (struct sockaddr_in6 *)expected;
-            struct sockaddr_in6 * ac = (struct sockaddr_in6 *)actual;
-
-
-            if (ex->sin6_port == ac->sin6_port &&
-                memcmp(&ex->sin6_addr, &ac->sin6_addr, 16) == 0) {
-                ret = 0;
-            }
-        }
-    }
-
-    return ret;
-}
-#endif
 
 int picoquic_compare_ip_addr(const struct sockaddr* expected, const struct sockaddr* actual)
 {
@@ -490,15 +458,7 @@ int picoquic_compare_ip_addr(const struct sockaddr* expected, const struct socka
         else if (expected->sa_family == AF_INET) {
             struct sockaddr_in* ex = (struct sockaddr_in*)expected;
             struct sockaddr_in* ac = (struct sockaddr_in*)actual;
-#if 1
             ret = memcmp(&ex->sin_addr, &ac->sin_addr, 4);
-#else
-#ifdef _WINDOWS
-            ret = (ex->sin_addr.S_un.S_addr == ac->sin_addr.S_un.S_addr);
-#else
-            ret = (ex->sin_addr.s_addr == ac->sin_addr.s_addr) ? 0 : -1;
-#endif
-#endif
         }
         else {
             ret = 0;
