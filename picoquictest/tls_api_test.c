@@ -1150,20 +1150,12 @@ int tls_api_init_ctx_ex2(picoquic_test_tls_api_ctx_t** pctx, uint32_t proposed_v
             /* Init of the IP addresses */
             memset(&test_ctx->client_addr, 0, sizeof(struct sockaddr_in));
             test_ctx->client_addr.sin_family = AF_INET;
-#ifdef _WINDOWS
-            test_ctx->client_addr.sin_addr.S_un.S_addr = htonl(0x0A000002);
-#else
             test_ctx->client_addr.sin_addr.s_addr = htonl(0x0A000002);
-#endif
             test_ctx->client_addr.sin_port = 1234;
 
             memset(&test_ctx->server_addr, 0, sizeof(struct sockaddr_in));
             test_ctx->server_addr.sin_family = AF_INET;
-#ifdef _WINDOWS
-            test_ctx->server_addr.sin_addr.S_un.S_addr = htonl(0x0A000001);
-#else
             test_ctx->server_addr.sin_addr.s_addr = htonl(0x0A000001);
-#endif
             test_ctx->server_addr.sin_port = 4321;
 
             /* Test the creation of the client and server contexts */
@@ -12473,11 +12465,7 @@ int preferred_address_test_one(int migration_disabled, int cid_zero)
 
 
     server_preferred.sin_family = AF_INET;
-#ifdef _WINDOWS
-    server_preferred.sin_addr.S_un.S_addr = 0x0A00000B;
-#else
     server_preferred.sin_addr.s_addr = 0x0A00000B;
-#endif
     /* The preferred port is expressed in network byte order for compatibility with simulation */
     server_preferred.sin_port = 5678;
 

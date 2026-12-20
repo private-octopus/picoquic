@@ -559,12 +559,7 @@ picomask_test_ctx_t* picomask_test_config(void)
             unsigned long h = 0xa0000001;
             struct sockaddr_in* a = (struct sockaddr_in*)&pt_ctx->addr[i];
             a->sin_family = AF_INET;
-#ifdef _WINDOWS
-            a->sin_addr.S_un.S_addr = htonl(h + i);
-#else
-
             a->sin_addr.s_addr = htonl(h + i);
-#endif
             a->sin_port = htons(1234);
         }
         /* Create client context */

@@ -1405,11 +1405,7 @@ int picoquic_get_server_address(const char* ip_address_text, int server_port,
             case AF_INET:
                 ipv4_dest->sin_family = AF_INET;
                 ipv4_dest->sin_port = htons((unsigned short)server_port);
-#ifdef _WINDOWS
-                ipv4_dest->sin_addr.S_un.S_addr = ((struct sockaddr_in*)result->ai_addr)->sin_addr.S_un.S_addr;
-#else
                 ipv4_dest->sin_addr.s_addr = ((struct sockaddr_in*)result->ai_addr)->sin_addr.s_addr;
-#endif
                 break;
             case AF_INET6:
                 ipv6_dest->sin6_family = AF_INET6;

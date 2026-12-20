@@ -466,11 +466,7 @@ int parseheadertest(void)
     /* Initialize the quic context and the connection contexts */
     memset(&addr_10, 0, sizeof(struct sockaddr_in));
     addr_10.sin_family = AF_INET;
-#ifdef _WINDOWS
-    addr_10.sin_addr.S_un.S_addr = 0x0A000002;
-#else
     addr_10.sin_addr.s_addr = 0x0A000002;
-#endif
     // addr_07.sin_port = 4433;
     addr_10.sin_port = 4434;
 
