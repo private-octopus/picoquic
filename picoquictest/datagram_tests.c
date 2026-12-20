@@ -972,7 +972,8 @@ int datagram_send_limit_test(void)
         cnx->remote_parameters_received = 1;
         cnx->remote_parameters.max_datagram_frame_size = 64;
         if (picoquic_queue_datagram_frame(cnx, 64, payload) != PICOQUIC_ERROR_DATAGRAM_TOO_LONG ||
-            picoquic_queue_datagram_frame(cnx, 63, payload) != 0 ||
+            picoquic_queue_datagram_frame(cnx, 63, payload) != PICOQUIC_ERROR_DATAGRAM_TOO_LONG ||
+            picoquic_queue_datagram_frame(cnx, 62, payload) != 0 ||
             cnx->first_datagram == NULL) {
             DBG_PRINTF("%s", "Queue API does not check the peer limit");
             ret = -1;
@@ -988,6 +989,7 @@ int datagram_send_limit_test(void)
         cnx->remote_parameters.max_datagram_frame_size = 0;
         if (picoquic_queue_datagram_frame(cnx, 100, payload) != 0 ||
             picoquic_queue_datagram_frame(cnx, 120, payload) != 0 ||
+            picoquic_queue_datagram_frame(cnx, 62, payload) != 0 ||
             picoquic_queue_datagram_frame(cnx, 63, payload) != 0 ||
             picoquic_queue_datagram_frame(cnx, 64, payload) != 0) {
             DBG_PRINTF("%s", "Cannot queue frames before the peer limit is known");
@@ -1010,9 +1012,9 @@ int datagram_send_limit_test(void)
                 ret = -1;
             }
             else if ((bytes_next = picoquic_format_first_datagram_frame(cnx, packet, packet + sizeof(packet), 1, &more_data, &is_pure_ack)) == NULL ||
-                datagram_send_limit_check_frame(packet, bytes_next, 63) != 0 ||
+                datagram_send_limit_check_frame(packet, bytes_next, 62) != 0 ||
                 cnx->first_datagram != NULL || cnx->last_datagram != NULL) {
-                DBG_PRINTF("%s", "Expected only the 63 bytes datagram, then an empty queue");
+                DBG_PRINTF("%s", "Expected only the 62 bytes datagram, then an empty queue");
                 ret = -1;
             }
         }
