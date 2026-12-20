@@ -5615,7 +5615,7 @@ int picoquic_queue_datagram_frame(picoquic_cnx_t * cnx, size_t length, const uin
         consumed = bytes_next - frame_buffer;
 
         if (cnx->remote_parameters_received && consumed > cnx->remote_parameters.max_datagram_frame_size) {
-                ret = PICOQUIC_ERROR_DATAGRAM_TOO_LONG;
+            ret = PICOQUIC_ERROR_DATAGRAM_TOO_LONG;
         }
         else if (consumed > 0) {
             ret = picoquic_queue_misc_or_dg_frame(cnx, &cnx->first_datagram, &cnx->last_datagram,
@@ -5792,8 +5792,10 @@ uint8_t* picoquic_format_ready_datagram_frame(picoquic_cnx_t* cnx, picoquic_path
         picoquic_datagram_buffer_argument_t datagram_data_context;
 
         if (allowed_space >= cnx->remote_parameters.max_datagram_frame_size) {
-            allowed_space = (cnx->remote_parameters.max_datagram_frame_size > 0) ?
+            /* Cap the payload so that type, length and payload stay within the peer limit */
+            size_t room = (cnx->remote_parameters.max_datagram_frame_size > 0) ?
                 cnx->remote_parameters.max_datagram_frame_size - 1 : 0;
+            allowed_space = (room > 0) ? room - picoquic_frames_varint_encode_length(room - 1) : 0;
         }
 
         datagram_data_context.cnx = cnx;
