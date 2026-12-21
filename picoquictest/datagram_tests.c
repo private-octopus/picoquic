@@ -919,7 +919,7 @@ int datagram_send_limit_test(void)
     struct sockaddr_in saddr;
     picoquic_quic_t* quic = NULL;
     picoquic_cnx_t* cnx = NULL;
-    uint8_t payload[128];
+    uint8_t payload[PICOQUIC_DATAGRAM_QUEUE_CAUTIOUS_LENGTH];
     uint8_t packet[PICOQUIC_MAX_PACKET_SIZE];
     uint32_t ready_limits[3] = { 0, 2, 64 };
 
@@ -967,7 +967,7 @@ int datagram_send_limit_test(void)
         }
     }
 
-    /* Queue API, peer limit known: datagrams at or above the limit are refused */
+    /* Queue API, peer limit known: frames above the limit are refused */
     if (ret == 0) {
         cnx->remote_parameters_received = 1;
         cnx->remote_parameters.max_datagram_frame_size = 64;
@@ -1017,6 +1017,31 @@ int datagram_send_limit_test(void)
                 DBG_PRINTF("%s", "Expected only the 62 bytes datagram, then an empty queue");
                 ret = -1;
             }
+        }
+    }
+
+    /* The longest payload accepted before the peer limit is known makes a frame 3 bytes longer */
+    for (uint32_t extra = 0; ret == 0 && extra <= 3; extra++) {
+        size_t tp_length = 0;
+        size_t tp_consumed = 0;
+        int is_kept = 0;
+
+        cnx->remote_parameters_received = 0;
+        cnx->remote_parameters.max_datagram_frame_size = 0;
+        cnx->local_parameters.max_datagram_frame_size = PICOQUIC_DATAGRAM_QUEUE_CAUTIOUS_LENGTH + extra;
+        if (picoquic_queue_datagram_frame(cnx, PICOQUIC_DATAGRAM_QUEUE_CAUTIOUS_LENGTH, payload) != 0 ||
+            picoquic_prepare_transport_extensions(cnx, 0, packet, sizeof(packet), &tp_length) != 0 ||
+            picoquic_receive_transport_extensions(cnx, 0, packet, tp_length, &tp_consumed) != 0 ||
+            cnx->remote_parameters.max_datagram_frame_size != PICOQUIC_DATAGRAM_QUEUE_CAUTIOUS_LENGTH + extra) {
+            DBG_PRINTF("Cannot queue the datagram or deliver the limit, extra %u", extra);
+            ret = -1;
+        }
+        else if ((is_kept = (cnx->first_datagram != NULL)) != (extra == 3)) {
+            DBG_PRINTF("Peer limit %u, long datagram %s", cnx->remote_parameters.max_datagram_frame_size, (is_kept) ? "kept" : "dropped");
+            ret = -1;
+        }
+        while (cnx->first_datagram != NULL) {
+            picoquic_delete_misc_or_dg(&cnx->first_datagram, &cnx->last_datagram, cnx->first_datagram);
         }
     }
 
