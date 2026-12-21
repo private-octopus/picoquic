@@ -1105,6 +1105,7 @@ typedef struct st_picoquic_path_t {
     /* Manage path probing logic */
     uint64_t last_non_path_probing_pn;
     uint64_t demotion_time;
+    uint64_t abandon_reason; /* Reason of the abandon request, valid if is_abandon_requested */
     /* Last time a packet was sent on this path. */
     uint64_t last_sent_time;
     uint64_t last_ack_eliciting_time; /* Last time an ack-eliciting packet was sent on this path */
@@ -1117,6 +1118,7 @@ typedef struct st_picoquic_path_t {
     unsigned int path_is_published : 1;
     unsigned int path_is_backup : 1;
     unsigned int path_is_demoted : 1;
+    unsigned int is_abandon_requested : 1; /* The application abandoned the path, demote it at the next prepare */
     unsigned int path_abandon_received : 1;
     unsigned int path_abandon_sent : 1;
     unsigned int path_abandon_acked : 1;
@@ -1316,6 +1318,7 @@ typedef struct st_picoquic_cnx_t {
     unsigned int stream_blocked_unidir_sent : 1; /* If stream_blocked has been sent to peer and no stream limit update since */
     unsigned int max_stream_data_needed : 1; /* If at least one stream needs more data */
     unsigned int path_demotion_needed : 1; /* If at least one path was recently demoted */
+    unsigned int is_path_abandon_requested : 1; /* If at least one path was abandoned by the application and not demoted yet */
     unsigned int tuple_demotion_needed : 1; /* if at least one tuple should be deleted */
     unsigned int alt_path_challenge_needed : 1; /* If at least one alt path challenge is needed or in progress */
     unsigned int is_handshake_finished : 1; /* If there are no more packets to ack or retransmit in initial  or handshake contexts */
@@ -1723,7 +1726,9 @@ int picoquic_is_ack_path_stalled(picoquic_cnx_t* cnx, picoquic_path_t* path_x, u
 int picoquic_renew_connection_id(picoquic_cnx_t* cnx, int path_id);
 void picoquic_delete_path(picoquic_cnx_t* cnx, int path_index);
 void picoquic_demote_path(picoquic_cnx_t* cnx, int path_index, uint64_t current_time, uint64_t reason);
-int picoquic_nb_paths_not_demoted(picoquic_cnx_t* cnx);
+int picoquic_is_last_usable_path(picoquic_cnx_t* cnx, int path_index);
+int picoquic_abandon_path_ex(picoquic_cnx_t* cnx, uint64_t unique_path_id, uint64_t reason, uint64_t current_time, int is_immediate);
+void picoquic_demote_requested_paths(picoquic_cnx_t* cnx, uint64_t current_time);
 #if 0
 /* Not called anywhere: its logic (requeue a demoted path's pending packets for retransmission
  * elsewhere) is already inlined directly in the path-demotion code, not shared through this

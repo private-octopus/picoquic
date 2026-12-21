@@ -747,8 +747,12 @@ int picoquic_copy_before_retransmit(picoquic_packet_t * old_p,
                 content_bytes = picoquic_decode_datagram_frame_header(content_bytes, content_bytes + frame_length,
                     &frame_id, &content_length);
                 if (content_bytes != NULL) {
-                    ret = (cnx->callback_fn)(cnx, old_p->send_time, content_bytes, (size_t)content_length,
-                        picoquic_callback_datagram_lost, cnx->callback_ctx, NULL);
+                    if ((cnx->callback_fn)(cnx, old_p->send_time, content_bytes, (size_t)content_length,
+                        picoquic_callback_datagram_lost, cnx->callback_ctx, NULL) != 0) {
+                        /* Close the connection, but process the frames that remain in the packet */
+                        (void)picoquic_connection_error_ex(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR,
+                            picoquic_frame_type_datagram, "Datagram lost callback failed.");
+                    }
                 }
                 picoquic_log_app_message(cnx, "Datagram lost, PN=%" PRIu64 ", Sent: %" PRIu64,
                     old_p->sequence_number, old_p->send_time);

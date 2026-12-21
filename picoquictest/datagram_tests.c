@@ -877,3 +877,112 @@ int datagram_unnegotiated_zero_test(void)
 
     return ret;
 }
+
+/* If the application returns an error from a datagram acked or lost callback, the connection is closed without delay. */
+typedef struct st_datagram_callback_error_ctx_t {
+    picoquic_call_back_event_t failing_event;
+    int nb_failed;
+} datagram_callback_error_ctx_t;
+
+static int datagram_callback_error_callback(picoquic_cnx_t* UNUSED(cnx),
+    uint64_t UNUSED(stream_id), uint8_t* UNUSED(bytes), size_t UNUSED(length),
+    picoquic_call_back_event_t fin_or_event, void* callback_ctx, void* UNUSED(stream_ctx))
+{
+#ifdef _WINDOWS
+    UNREFERENCED_PARAMETER(cnx);
+    UNREFERENCED_PARAMETER(stream_id);
+    UNREFERENCED_PARAMETER(bytes);
+    UNREFERENCED_PARAMETER(length);
+    UNREFERENCED_PARAMETER(stream_ctx);
+#endif
+    datagram_callback_error_ctx_t* error_ctx = (datagram_callback_error_ctx_t*)callback_ctx;
+    int ret = 0;
+
+    if (fin_or_event == error_ctx->failing_event) {
+        error_ctx->nb_failed++;
+        ret = -1;
+    }
+    return ret;
+}
+
+static int datagram_callback_error_one(picoquic_call_back_event_t failing_event)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t time_failed = 0;
+    uint64_t time_out;
+    int was_active = 0;
+    datagram_callback_error_ctx_t error_ctx = { failing_event, 0 };
+    uint8_t data[4] = { 1, 2, 3, 4 };
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_tp_t server_parameters;
+    int ret = tls_api_init_ctx(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 1, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        picoquic_init_transport_parameters(&server_parameters);
+        server_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
+        picoquic_set_default_tp(test_ctx->qserver, &server_parameters);
+        test_ctx->cnx_client->local_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
+        (void)picoquic_start_client_cnx(test_ctx->cnx_client);
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+
+    if (ret == 0) {
+        /* Wait until the connection is idle, then send a packet that only carries a datagram */
+        picoquic_set_callback(test_ctx->cnx_client, datagram_callback_error_callback, &error_ctx);
+        picoquic_set_callback(test_ctx->cnx_server, datagram_callback_error_callback, &error_ctx);
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 1000000);
+    }
+
+    if (ret == 0) {
+        loss_mask = (failing_event == picoquic_callback_datagram_lost) ? UINT64_MAX : 0;
+        ret = picoquic_queue_datagram_frame(test_ctx->cnx_client, sizeof(data), data);
+    }
+
+    if (ret == 0) {
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 1000);
+        loss_mask = 0;
+    }
+
+    /* A loss is detected when the next packet is acknowledged */
+    if (ret == 0 && failing_event == picoquic_callback_datagram_lost) {
+        ret = picoquic_add_to_stream(test_ctx->cnx_client, 0, data, sizeof(data), 0);
+    }
+
+    time_out = simulated_time + 2000000;
+    while (ret == 0 && simulated_time < time_out && test_ctx->cnx_server->cnx_state == picoquic_state_ready) {
+        ret = tls_api_one_sim_round(test_ctx, &simulated_time, time_out, &was_active);
+        if (error_ctx.nb_failed > 0 && time_failed == 0) {
+            time_failed = simulated_time;
+        }
+    }
+
+    if (ret == 0 && (error_ctx.nb_failed != 1 || test_ctx->cnx_server->remote_error != PICOQUIC_TRANSPORT_INTERNAL_ERROR ||
+        simulated_time > time_failed + 2 * test_ctx->c_to_s_link->microsec_latency)) {
+        DBG_PRINTF("Event %d failed %d times at %" PRIu64 ", server state %d, error 0x%" PRIx64 " at %" PRIu64,
+            failing_event, error_ctx.nb_failed, time_failed, test_ctx->cnx_server->cnx_state,
+            test_ctx->cnx_server->remote_error, simulated_time);
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+
+    return ret;
+}
+
+int datagram_lost_error_test(void)
+{
+    return datagram_callback_error_one(picoquic_callback_datagram_lost);
+}
+
+int datagram_acked_error_test(void)
+{
+    return datagram_callback_error_one(picoquic_callback_datagram_acked);
+}

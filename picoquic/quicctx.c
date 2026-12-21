@@ -2149,11 +2149,11 @@ void picoquic_delete_abandoned_paths(picoquic_cnx_t* cnx, uint64_t current_time,
     }
 
     if (cnx->nb_paths > path_index_good) {
-        do {
-            int d_path = cnx->nb_paths - 1;
+        /* The path deleted callback may create new paths, added at the end of the list: do not delete them */
+        for (int d_path = cnx->nb_paths - 1; d_path >= path_index_good; d_path--) {
             picoquic_dereference_stashed_cnxid(cnx, cnx->path[d_path], 0);
             picoquic_delete_path(cnx, d_path);
-        }  while (cnx->nb_paths > path_index_good);
+        }
         /* If paths have been deleted, it may become possible to create new ones. */
         picoquic_test_and_signal_new_path_allowed(cnx);
     }
@@ -2764,29 +2764,45 @@ int picoquic_demote_local_cnxid_list(picoquic_cnx_t* cnx, uint64_t unique_path_i
 }
 
 
-/* Count the paths that are not already marked for demotion and have a peer
- * CID. A path that was abandoned earlier is still counted in cnx->nb_paths
- * until its demotion timer expires and picoquic_delete_abandoned_paths()
- * physically removes it, so callers that need to know whether a path can
- * safely be demoted -- without eventually leaving the connection with
- * none -- must use this count rather than cnx->nb_paths.
+/* Check whether a path is the last one that can carry the connection. The other paths
+ * do not count if they are demoted, about to be demoted, or still wait for a peer CID.
+ * A demoted path is still counted in cnx->nb_paths until its demotion timer expires and
+ * picoquic_delete_abandoned_paths() removes it, so cnx->nb_paths cannot be used here.
  */
-int picoquic_nb_paths_not_demoted(picoquic_cnx_t* cnx)
+int picoquic_is_last_usable_path(picoquic_cnx_t* cnx, int path_index)
 {
-    int nb_active = 0;
+    int is_last = (cnx->path[path_index]->first_tuple->p_remote_cnxid != NULL);
 
-    for (int i = 0; i < cnx->nb_paths; i++) {
-        /* A path that still waits for a peer CID cannot carry the connection */
-        if (!cnx->path[i]->path_is_demoted && cnx->path[i]->first_tuple->p_remote_cnxid != NULL) {
-            nb_active++;
+    for (int i = 0; is_last && i < cnx->nb_paths; i++) {
+        if (i != path_index && !cnx->path[i]->path_is_demoted && !cnx->path[i]->is_abandon_requested &&
+            cnx->path[i]->first_tuple->p_remote_cnxid != NULL) {
+            is_last = 0;
         }
     }
 
-    return nb_active;
+    return is_last;
 }
 
-int picoquic_abandon_path(picoquic_cnx_t* cnx, uint64_t unique_path_id,
-    uint64_t reason, uint64_t current_time)
+/* Demote the paths abandoned by the application since the last packet was prepared. */
+void picoquic_demote_requested_paths(picoquic_cnx_t* cnx, uint64_t current_time)
+{
+    int path_index = 0;
+
+    cnx->is_path_abandon_requested = 0;
+    while (path_index < cnx->nb_paths) {
+        if (cnx->path[path_index]->is_abandon_requested) {
+            cnx->path[path_index]->is_abandon_requested = 0;
+            /* Demoting path 0 swaps it with another path, so the same index is checked again */
+            picoquic_demote_path(cnx, path_index, current_time, cnx->path[path_index]->abandon_reason);
+        }
+        else {
+            path_index++;
+        }
+    }
+}
+
+int picoquic_abandon_path_ex(picoquic_cnx_t* cnx, uint64_t unique_path_id,
+    uint64_t reason, uint64_t current_time, int is_immediate)
 {
     int ret = 0;
     PICOQUIC_THREAD_CHECK(cnx->quic);
@@ -2805,24 +2821,26 @@ int picoquic_abandon_path(picoquic_cnx_t* cnx, uint64_t unique_path_id,
 
         if (path_index >= 0) {
             if (!cnx->path[path_index]->path_is_demoted) {
-                /* Check whether this is the last path not already marked for
-                 * demotion that has a peer CID -- checking nb_paths alone is not
-                 * enough: it would let an application abandon every path in turn,
-                 * eventually leaving none.
-                 */
-                if (cnx->path[path_index]->first_tuple->p_remote_cnxid != NULL &&
-                    picoquic_nb_paths_not_demoted(cnx) <= 1) {
+                if (picoquic_is_last_usable_path(cnx, path_index)) {
                     /* That would mean leaving no path available. Don't do
                      * that: the application should close the connection
                      * instead, or probe a new path before abandoning this one.
                      */
                     ret = PICOQUIC_ERROR_PATH_LAST_REMAINING;
                 }
-                else {
+                else if (is_immediate) {
                     /* Demote the path, and if it can be properly identified,
                      * post a path abandon frame.
                      */
                     picoquic_demote_path(cnx, path_index, current_time, reason);
+                }
+                else if (!cnx->path[path_index]->is_abandon_requested) {
+                    /* The path may be in use if this is called from a callback: demote it at the next prepare */
+                    cnx->path[path_index]->is_abandon_requested = 1;
+                    cnx->path[path_index]->abandon_reason = reason;
+                    cnx->is_path_abandon_requested = 1;
+                    picoquic_reinsert_by_wake_time(cnx->quic, cnx, current_time);
+                    SET_LAST_WAKE(cnx->quic, PICOQUIC_QUICCTX);
                 }
             }
         }
@@ -2838,6 +2856,12 @@ int picoquic_abandon_path(picoquic_cnx_t* cnx, uint64_t unique_path_id,
     }
 
     return ret;
+}
+
+int picoquic_abandon_path(picoquic_cnx_t* cnx, uint64_t unique_path_id,
+    uint64_t reason, uint64_t current_time)
+{
+    return picoquic_abandon_path_ex(cnx, unique_path_id, reason, current_time, 0);
 }
 
 /* Management of "path_quality" feedback.

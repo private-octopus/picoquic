@@ -3275,6 +3275,7 @@ static int multipath_unreachable_one(int demote_path1_first)
 
         if (demote_path1_first) {
             ret = picoquic_abandon_path(cnx, cnx->path[1]->unique_path_id, 0, simulated_time);
+            picoquic_demote_requested_paths(cnx, simulated_time);
             if (ret == 0 && (!cnx->path[1]->path_is_demoted || cnx->path[1]->first_tuple->p_remote_cnxid != NULL)) {
                 DBG_PRINTF("%s", "Path 1 was not demoted before the socket error");
                 ret = -1;
@@ -3316,6 +3317,364 @@ static int multipath_unreachable_one(int demote_path1_first)
         !test_ctx->cnx_client->path[target]->first_tuple->challenge_verified)) {
         DBG_PRINTF("Path %d was not verified after the socket error, state %d, error 0x%" PRIx64,
             target, test_ctx->cnx_client->cnx_state, test_ctx->cnx_client->local_error);
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+
+    return ret;
+}
+
+/* The client abandons the path on which a packet is being prepared, from the callback raised by that preparation.
+ * The path must be demoted soon after that, and the connection must continue on the other path. */
+typedef enum {
+    multipath_abandon_cb_stream = 0, /* prepare_to_send, data is provided */
+    multipath_abandon_cb_no_data, /* prepare_to_send, no data is provided */
+    multipath_abandon_cb_datagram, /* prepare_datagram */
+    multipath_abandon_cb_lost, /* datagram_lost, detected by timer, the callback may not cause a packet to be sent */
+    multipath_abandon_cb_max
+} multipath_abandon_cb_enum;
+
+typedef struct st_multipath_abandon_cb_ctx_t {
+    multipath_abandon_cb_enum mode;
+    int is_abandoned;
+    uint64_t path_id;
+    uint64_t abandon_time;
+    int nb_prepared_after;
+    int nb_errors;
+} multipath_abandon_cb_ctx_t;
+
+static int multipath_abandon_test_callback(picoquic_cnx_t* cnx,
+    uint64_t stream_id, uint8_t* bytes, size_t length,
+    picoquic_call_back_event_t fin_or_event, void* callback_ctx, void* UNUSED(stream_ctx))
+{
+#ifdef _WINDOWS
+    UNREFERENCED_PARAMETER(stream_ctx);
+#endif
+    multipath_abandon_cb_ctx_t* cb_ctx = (multipath_abandon_cb_ctx_t*)callback_ctx;
+    int is_target = 0;
+    uint8_t* buffer = NULL;
+
+    if (cb_ctx != NULL) {
+        switch (fin_or_event) {
+        case picoquic_callback_prepare_to_send:
+            is_target = (cb_ctx->mode == multipath_abandon_cb_stream || cb_ctx->mode == multipath_abandon_cb_no_data);
+            cb_ctx->nb_prepared_after += cb_ctx->is_abandoned;
+            if (cb_ctx->mode == multipath_abandon_cb_no_data) {
+                (void)picoquic_provide_stream_data_buffer(bytes, 0, 0, 0);
+            }
+            else {
+                buffer = picoquic_provide_stream_data_buffer(bytes, length, 0, 1);
+            }
+            break;
+        case picoquic_callback_prepare_datagram:
+            is_target = (cb_ctx->mode == multipath_abandon_cb_datagram);
+            cb_ctx->nb_prepared_after += cb_ctx->is_abandoned;
+            length = (length > 100) ? 100 : length;
+            buffer = picoquic_provide_datagram_buffer_ex(bytes, length, picoquic_datagram_active_any_path);
+            break;
+        case picoquic_callback_datagram_lost:
+            is_target = (cb_ctx->mode == multipath_abandon_cb_lost);
+            break;
+        default:
+            break;
+        }
+        if (buffer != NULL) {
+            memset(buffer, 0xAA, length);
+        }
+        if (is_target && !cb_ctx->is_abandoned) {
+            /* The stream is pinned to path 1, the datagram callback carries the path ID */
+            cb_ctx->path_id = (fin_or_event == picoquic_callback_prepare_to_send) ? 1 :
+                ((fin_or_event == picoquic_callback_prepare_datagram) ? stream_id : cnx->path[cnx->last_path_polled]->unique_path_id);
+            cb_ctx->is_abandoned = 1;
+            cb_ctx->abandon_time = picoquic_get_quic_time(cnx->quic);
+            if (picoquic_abandon_path(cnx, cb_ctx->path_id, 0, cb_ctx->abandon_time) != 0 ||
+                picoquic_abandon_path(cnx, 1 - cb_ctx->path_id, 0, cb_ctx->abandon_time) != PICOQUIC_ERROR_PATH_LAST_REMAINING) {
+                cb_ctx->nb_errors++;
+            }
+        }
+    }
+    return 0;
+}
+
+static int multipath_abandon_callback_one(multipath_abandon_cb_enum mode)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t time_out;
+    int was_active = 0;
+    int path_index = -1;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_connection_id_t initial_cid = { {0x1b, 0x11, 0xab, 4, 5, 6, 7, 8}, 8 };
+    picoquic_tp_t server_parameters;
+    multipath_abandon_cb_ctx_t cb_ctx = { 0 };
+    int ret;
+
+    cb_ctx.mode = mode;
+    initial_cid.id[3] = (uint8_t)mode;
+    ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 1, 0, &initial_cid,
+        8, 0, 0, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        multipath_init_params(&server_parameters, 0);
+        server_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
+        picoquic_set_default_tp(test_ctx->qserver, &server_parameters);
+        test_ctx->cnx_client->local_parameters.initial_max_path_id = 3;
+        test_ctx->cnx_client->local_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
+        picoquic_enable_path_callbacks(test_ctx->cnx_client, 1);
+        picoquic_start_client_cnx(test_ctx->cnx_client);
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 2 * test_ctx->s_to_c_link->microsec_latency, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_client_connection_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = multipath_test_add_links(test_ctx, 0);
+    }
+
+    if (ret == 0) {
+        ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*)&test_ctx->server_addr,
+            (struct sockaddr*)&test_ctx->client_addr_2, simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_multipath_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0) {
+        picoquic_set_callback(test_ctx->cnx_server, multipath_abandon_test_callback, NULL);
+        picoquic_set_callback(test_ctx->cnx_client, multipath_abandon_test_callback, &cb_ctx);
+        /* Wait until the connection is idle, so only the abandon can cause the next packet */
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 1000000);
+    }
+
+    if (ret == 0) {
+        if (mode == multipath_abandon_cb_stream || mode == multipath_abandon_cb_no_data) {
+            uint64_t stream_id = picoquic_get_next_local_stream_id(test_ctx->cnx_client, 0);
+            ret = picoquic_mark_active_stream(test_ctx->cnx_client, stream_id, 1, NULL);
+            if (ret == 0) {
+                ret = picoquic_set_stream_path_affinity(test_ctx->cnx_client, stream_id, 1);
+            }
+        }
+        else {
+            ret = picoquic_mark_datagram_ready(test_ctx->cnx_client, 1);
+        }
+    }
+
+    if (ret == 0 && mode == multipath_abandon_cb_lost) {
+        /* Send some datagrams, then lose all packets, so the losses are found by timer while preparing packets */
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 50000);
+        loss_mask = UINT64_MAX;
+    }
+
+    time_out = simulated_time + 2000000;
+    while (ret == 0 && !cb_ctx.is_abandoned && simulated_time < time_out) {
+        ret = tls_api_one_sim_round(test_ctx, &simulated_time, time_out, &was_active);
+    }
+    loss_mask = 0;
+
+    /* The path is demoted at once, even if no packet was sent after the callback */
+    if (ret == 0) {
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 1000);
+    }
+    if (ret == 0) {
+        path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_client, cb_ctx.path_id);
+        if (!cb_ctx.is_abandoned || cb_ctx.nb_errors != 0 ||
+            (path_index >= 0 && !test_ctx->cnx_client->path[path_index]->path_is_demoted)) {
+            DBG_PRINTF("Mode %d, abandoned %d, %d errors, path %" PRIu64 " was not demoted", mode,
+                cb_ctx.is_abandoned, cb_ctx.nb_errors, cb_ctx.path_id);
+            ret = -1;
+        }
+    }
+
+    /* The peer gets the PATH_ABANDON, and the client keeps sending */
+    if (ret == 0) {
+        cb_ctx.nb_prepared_after = 0;
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 1000000);
+    }
+    if (ret == 0) {
+        path_index = picoquic_find_path_by_unique_id(test_ctx->cnx_server, cb_ctx.path_id);
+        if (test_ctx->cnx_client->cnx_state != picoquic_state_ready ||
+            test_ctx->cnx_server->cnx_state != picoquic_state_ready ||
+            (path_index >= 0 && !test_ctx->cnx_server->path[path_index]->path_abandon_received) ||
+            (mode != multipath_abandon_cb_no_data && cb_ctx.nb_prepared_after == 0)) {
+            DBG_PRINTF("Mode %d, client state %d, server state %d, path index %d, prepared %d", mode,
+                test_ctx->cnx_client->cnx_state, test_ctx->cnx_server->cnx_state, path_index, cb_ctx.nb_prepared_after);
+            ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+
+    return ret;
+}
+
+int multipath_abandon_callback_test(void)
+{
+    int ret = 0;
+
+    for (int mode = 0; ret == 0 && mode < (int)multipath_abandon_cb_max; mode++) {
+        ret = multipath_abandon_callback_one((multipath_abandon_cb_enum)mode);
+        if (ret != 0) {
+            DBG_PRINTF("Abandon from callback fails in mode %d", mode);
+        }
+    }
+
+    return ret;
+}
+
+/* The peer abandons a path that the application just abandoned: the other path still works, no error. */
+int multipath_abandon_both_ends_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_tp_t server_parameters;
+    uint8_t frame[2] = { 1, 0 }; /* path ID and reason, the frame type is already skipped */
+    int ret = tls_api_init_ctx(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 1, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        multipath_init_params(&server_parameters, 0);
+        picoquic_set_default_tp(test_ctx->qserver, &server_parameters);
+        test_ctx->cnx_client->local_parameters.initial_max_path_id = 3;
+        (void)picoquic_start_client_cnx(test_ctx->cnx_client);
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 2 * test_ctx->s_to_c_link->microsec_latency, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_client_connection_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = multipath_test_add_links(test_ctx, 0);
+    }
+
+    if (ret == 0) {
+        ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*)&test_ctx->server_addr,
+            (struct sockaddr*)&test_ctx->client_addr_2, simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_multipath_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0 &&
+        (picoquic_abandon_path(test_ctx->cnx_client, 1, 0, simulated_time) != 0 ||
+            picoquic_decode_path_abandon_frame(frame, frame + sizeof(frame), test_ctx->cnx_client, simulated_time) == NULL ||
+            tls_api_wait_for_timeout(test_ctx, &simulated_time, 500000) != 0 ||
+            test_ctx->cnx_client->cnx_state != picoquic_state_ready ||
+            test_ctx->cnx_server->cnx_state != picoquic_state_ready)) {
+        DBG_PRINTF("Path 1 abandoned by both ends, client state %d", test_ctx->cnx_client->cnx_state);
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+
+    return ret;
+}
+
+/* The application probes a new path when told that the abandoned path is deleted: the new path must be kept. */
+typedef struct st_multipath_probe_cb_ctx_t {
+    picoquic_test_tls_api_ctx_t* test_ctx;
+    int nb_deleted;
+    int probe_ret;
+} multipath_probe_cb_ctx_t;
+
+static int multipath_probe_on_deleted_callback(picoquic_cnx_t* cnx,
+    uint64_t UNUSED(stream_id), uint8_t* UNUSED(bytes), size_t UNUSED(length),
+    picoquic_call_back_event_t fin_or_event, void* callback_ctx, void* UNUSED(stream_ctx))
+{
+#ifdef _WINDOWS
+    UNREFERENCED_PARAMETER(stream_id);
+    UNREFERENCED_PARAMETER(bytes);
+    UNREFERENCED_PARAMETER(length);
+    UNREFERENCED_PARAMETER(stream_ctx);
+#endif
+    multipath_probe_cb_ctx_t* cb_ctx = (multipath_probe_cb_ctx_t*)callback_ctx;
+
+    if (fin_or_event == picoquic_callback_path_deleted) {
+        cb_ctx->nb_deleted++;
+        if (cb_ctx->nb_deleted == 1) {
+            cb_ctx->probe_ret = picoquic_probe_new_path(cnx, (struct sockaddr*)&cb_ctx->test_ctx->server_addr,
+                (struct sockaddr*)&cb_ctx->test_ctx->client_addr_2, picoquic_get_quic_time(cnx->quic));
+        }
+    }
+    return 0;
+}
+
+int multipath_probe_on_deleted_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_tp_t server_parameters;
+    multipath_probe_cb_ctx_t cb_ctx = { NULL, 0, -1 };
+    int ret = tls_api_init_ctx(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 1, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        multipath_init_params(&server_parameters, 0);
+        picoquic_set_default_tp(test_ctx->qserver, &server_parameters);
+        test_ctx->cnx_client->local_parameters.initial_max_path_id = 3;
+        picoquic_enable_path_callbacks(test_ctx->cnx_client, 1);
+        (void)picoquic_start_client_cnx(test_ctx->cnx_client);
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 2 * test_ctx->s_to_c_link->microsec_latency, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_client_connection_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = multipath_test_add_links(test_ctx, 0);
+    }
+
+    if (ret == 0) {
+        ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*)&test_ctx->server_addr,
+            (struct sockaddr*)&test_ctx->client_addr_2, simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_multipath_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0) {
+        cb_ctx.test_ctx = test_ctx;
+        picoquic_set_callback(test_ctx->cnx_client, multipath_probe_on_deleted_callback, &cb_ctx);
+        ret = picoquic_abandon_path(test_ctx->cnx_client, 1, 0, simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 2000000);
+    }
+
+    if (ret == 0 && (cb_ctx.nb_deleted != 1 || cb_ctx.probe_ret != 0 || test_ctx->cnx_client->nb_paths != 2 ||
+        !test_ctx->cnx_client->path[1]->first_tuple->challenge_verified ||
+        test_ctx->cnx_client->path[1]->path_is_demoted)) {
+        DBG_PRINTF("Path probed on deletion was not kept: %d deleted, probe returns %d, %d paths", cb_ctx.nb_deleted,
+            cb_ctx.probe_ret, test_ctx->cnx_client->nb_paths);
         ret = -1;
     }
 
@@ -3685,12 +4044,13 @@ int multipath_demoted_path0_null_cnxid_test(void)
 
     /* Demote path 1, with a long retransmit timer so its demotion is far in
      * the future. This is normal, supported usage: two paths are available,
-     * so the call succeeds, path 1's remote CID is released right away, and
+     * so the call succeeds, path 1's remote CID is released at the next prepare, and
      * path 1 itself stays in the path array until its demotion timer
      * expires. */
     if (ret == 0) {
         test_ctx->cnx_client->path[1]->retransmit_timer = 10000000;
         ret = picoquic_abandon_path(test_ctx->cnx_client, 1, 0, simulated_time);
+        picoquic_demote_requested_paths(test_ctx->cnx_client, simulated_time);
         if (ret != 0) {
             DBG_PRINTF("Could not abandon path 1, ret=%d", ret);
         }
@@ -4453,6 +4813,7 @@ int multipath_trace_test_one(void)
         }
         else {
             /* fake a packet loss just after demoting the path */
+            picoquic_demote_requested_paths(test_ctx->cnx_server, simulated_time);
             picoquic_log_packet_lost(test_ctx->cnx_server,
                 test_ctx->cnx_server->path[1], picoquic_packet_1rtt_protected,
                 12345, "test", NULL,

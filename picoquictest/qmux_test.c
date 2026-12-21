@@ -93,6 +93,8 @@ typedef struct st_qmux_sim_ctx_t {
     int datagram_received;
     size_t datagram_length;
     int datagram_data_matches;
+    int datagram_ack_error;
+    int nb_datagram_acked;
 } qmux_sim_ctx_t;
 
 typedef struct st_qmux_sim_spec_t {
@@ -271,6 +273,9 @@ int qmux_test_callback(picoquic_cnx_t* cnx,
             break;
         case picoquic_callback_datagram_acked:
             /* Ack for packet carrying datagram-object received from peer */
+            sim_ctx->nb_datagram_acked++;
+            ret = (sim_ctx->datagram_ack_error) ? -1 : 0;
+            break;
         case picoquic_callback_datagram_lost:
             /* Packet carrying datagram-object probably lost */
         case picoquic_callback_datagram_spurious:
@@ -799,6 +804,41 @@ int qmux_datagram_test(void)
     }
 
     picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
+/* An error returned by the datagram acked callback closes the connection */
+int qmux_datagram_ack_error_test(void)
+{
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    qmux_sim_ctx_t qtc = { 0 };
+    uint8_t buffer[2048];
+    size_t send_length = 0;
+    int ret = picoquic_test_set_minimal_cnx(&quic, &cnx);
+
+    if (ret == 0) {
+        picoqmux_init(cnx, 1);
+        picoqmux_update_state_on_tp_sent(cnx);
+        picoqmux_update_state_on_tp_received(cnx);
+        cnx->remote_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
+        picoquic_set_callback(cnx, qmux_test_callback, &qtc);
+        qtc.datagram_ack_error = 1;
+        ret = picoquic_queue_datagram_frame(cnx, sizeof(qmux_test_data), qmux_test_data);
+    }
+
+    if (ret == 0) {
+        ret = picoqmux_prepare_cnx_packets(cnx, 12346, buffer, sizeof(buffer), &send_length);
+        if (qtc.nb_datagram_acked != 1 || cnx->local_error != PICOQUIC_TRANSPORT_INTERNAL_ERROR) {
+            DBG_PRINTF("Datagram acked %d times, state %d, error 0x%" PRIx64, qtc.nb_datagram_acked,
+                cnx->cnx_state, cnx->local_error);
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
     return ret;
 }
 
