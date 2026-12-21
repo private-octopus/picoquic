@@ -718,6 +718,7 @@ int picoquic_copy_before_retransmit(picoquic_packet_t * old_p,
         *do_not_detect_spurious = 1;
     }
     else if (old_p->was_preemptively_repeated) {
+        /* Frames are not examined, so a datagram frame in this packet gets no lost or spurious callback */
         *packet_is_pure_ack = 1;
         *do_not_detect_spurious = 1;
     }
