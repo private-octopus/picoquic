@@ -2878,10 +2878,9 @@ void picoquic_refresh_path_quality_thresholds(picoquic_path_t* path_x)
     }
 }
 
-int picoquic_issue_path_quality_update(picoquic_cnx_t* cnx, picoquic_path_t* path_x)
+/* Note that the RTT or the data rate crossed a threshold. Thresholds are only valid if the path was subscribed. */
+void picoquic_check_path_quality(picoquic_cnx_t* cnx, picoquic_path_t* path_x)
 {
-    int ret = 0;
-
     if ((path_x->rtt_update_delta > 0 && (
         path_x->smoothed_rtt < path_x->rtt_threshold_low || 
         path_x->smoothed_rtt > path_x->rtt_threshold_high)) ||
@@ -2890,10 +2889,9 @@ int picoquic_issue_path_quality_update(picoquic_cnx_t* cnx, picoquic_path_t* pat
             path_x->pacing.rate > path_x->pacing_rate_threshold_high ||
             path_x->receive_rate_estimate < path_x->receive_rate_threshold_low ||
             path_x->receive_rate_estimate > path_x->receive_rate_threshold_high))) {
-        picoquic_refresh_path_quality_thresholds(path_x);
-        ret = cnx->callback_fn(cnx, path_x->unique_path_id, NULL, 0, picoquic_callback_path_quality_changed, cnx->callback_ctx, path_x->app_path_ctx);
+        path_x->is_quality_changed = 1;
+        cnx->is_quality_signal_needed = 1;
     }
-    return ret;
 }
 
 /* All changes of nb_retransmit go through this function, so timeouts are only checked after a change */
@@ -2901,31 +2899,39 @@ void picoquic_set_path_nb_retransmit(picoquic_path_t* path_x, uint64_t nb_retran
 {
     if (path_x->nb_retransmit != nb_retransmit) {
         path_x->nb_retransmit = nb_retransmit;
-        path_x->cnx->is_path_timeout_changed = 1;
+        path_x->cnx->is_quality_signal_needed = 1;
     }
 }
 
-/* Tell the application when a subscribed path times out, or works again. Never call this while a packet is being
- * prepared or parsed, because the application may abandon the path. Signals at most one path, since the callback
- * may change the list of paths: the flag stays set for the next call. Returns 1 if the application was called. */
-int picoquic_signal_path_timeouts(picoquic_cnx_t* cnx)
+/* Tell the application that the pacing rate, the quality of a path or its number of timeouts changed. Never call this
+ * while a packet is being prepared or parsed, because the application may abandon the path. Makes at most one call, since
+ * the callback may change the list of paths: the flag stays set for the next time. Returns 1 if the application was called. */
+int picoquic_signal_quality_changes(picoquic_cnx_t* cnx)
 {
     int is_signalled = 0;
 
-    if (cnx->cnx_state == picoquic_state_ready) {
+    if (cnx->cnx_state <= picoquic_state_ready) {
+        if (cnx->is_pacing_signal_needed) {
+            cnx->is_pacing_signal_needed = 0;
+            cnx->pacing_rate_signalled = cnx->path[0]->pacing.rate;
+            (void)cnx->callback_fn(cnx, cnx->pacing_rate_signalled, NULL, 0, picoquic_callback_pacing_changed, cnx->callback_ctx, NULL);
+            is_signalled = 1;
+        }
         for (int i = 0; i < cnx->nb_paths && !is_signalled; i++) {
             picoquic_path_t* path_x = cnx->path[i];
 
-            if (path_x->nb_retransmit != path_x->nb_retransmit_signalled && !path_x->path_is_demoted) {
+            if ((path_x->is_quality_changed || path_x->nb_retransmit != path_x->nb_retransmit_signalled) && !path_x->path_is_demoted) {
+                path_x->is_quality_changed = 0;
                 path_x->nb_retransmit_signalled = path_x->nb_retransmit;
                 if (path_x->rtt_update_delta > 0 || path_x->pacing_rate_update_delta > 0) {
+                    picoquic_refresh_path_quality_thresholds(path_x);
                     (void)cnx->callback_fn(cnx, path_x->unique_path_id, NULL, 0, picoquic_callback_path_quality_changed,
                         cnx->callback_ctx, path_x->app_path_ctx);
                     is_signalled = 1;
                 }
             }
         }
-        cnx->is_path_timeout_changed = is_signalled;
+        cnx->is_quality_signal_needed = is_signalled;
     }
     return is_signalled;
 }

@@ -5131,6 +5131,18 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(multipath_quality_abandon) {
+            int ret = multipath_quality_abandon_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(quality_signal) {
+            int ret = quality_signal_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(multipath_socket0_error) {
             int ret = multipath_socket0_error_test();
 

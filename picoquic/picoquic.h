@@ -1234,6 +1234,9 @@ int picoquic_get_path_addr(picoquic_cnx_t* cnx, uint64_t unique_path_id, int loc
 * may want to wait for 2 or 3. Setting both thresholds to UINT64_MAX requests
 * updates for the timeouts only.
 *
+* The callback is never issued while a packet is being prepared or parsed. Several
+* changes occurring in the same packet are reported by a single callback.
+*
 * The function call "picoquic_default_quality_update"
 * can be used to set the default values of these parameters in
 * the quic context.
@@ -1990,7 +1993,8 @@ void picoquic_request_forced_probe_up(picoquic_cnx_t* cnx, unsigned int request_
  * - increase threshold, in bytes per second
  * An event will be generated each time the bandwidth increases or decreases by a value
  * larger than the specified threshold. The "stream_id" parameter of the callback will 
- * indicate the new pacing rate, in bytes per second.
+ * indicate the new pacing rate, in bytes per second. The event is generated after the
+ * packet being sent or received is processed, with the pacing rate at that time.
  *
  * By default, the threshold values are set to UINT64_MAX, and no event is generated.
  * 

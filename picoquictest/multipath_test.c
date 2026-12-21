@@ -3336,18 +3336,22 @@ int multipath_unreachable_last_test(void)
     return multipath_unreachable_one(1);
 }
 
-/* The server pins a stream to path 1, and only subscribes to the timeouts of that path.
- * It learns that path 1 stops working, then moves the stream, abandons the path, or waits until it works again. */
+/* The server pins a stream to a path, and only subscribes to the updates of that path.
+ * It learns that the path stops working, then moves the stream, abandons the path, or waits until it works again. */
 #define MULTIPATH_TIMEOUT_REACT 2
 
 typedef enum {
     multipath_timeout_wait = 0,
     multipath_timeout_move,
-    multipath_timeout_abandon
+    multipath_timeout_abandon,
+    multipath_timeout_abandon_on_quality /* Abandon at the first update after the break, whatever its cause */
 } multipath_timeout_action_enum;
 
 typedef struct st_multipath_timeout_ctx_t {
     multipath_timeout_action_enum action;
+    uint64_t path_id;
+    int is_broken;
+    int is_abandoned;
     int nb_calls;
     int nb_errors;
     uint64_t nb_timeouts;
@@ -3360,9 +3364,9 @@ static void multipath_timeout_quality_fn(picoquic_cnx_t* cnx, uint64_t unique_pa
     picoquic_path_quality_t quality = { 0 };
 
     timeout_ctx->nb_calls++;
-    if (unique_path_id != 1 || app_path_ctx != path_quality_ctx ||
+    if (unique_path_id != timeout_ctx->path_id || app_path_ctx != path_quality_ctx ||
         picoquic_get_path_quality(cnx, unique_path_id, &quality) != 0 ||
-        quality.nb_timeouts == timeout_ctx->nb_timeouts) {
+        (quality.nb_timeouts == timeout_ctx->nb_timeouts && timeout_ctx->action != multipath_timeout_abandon_on_quality)) {
         DBG_PRINTF("Unexpected quality update, path %" PRIu64 ", timeouts %" PRIu64, unique_path_id, quality.nb_timeouts);
         timeout_ctx->nb_errors++;
     }
@@ -3370,7 +3374,15 @@ static void multipath_timeout_quality_fn(picoquic_cnx_t* cnx, uint64_t unique_pa
     if (quality.nb_timeouts > timeout_ctx->max_timeouts) {
         timeout_ctx->max_timeouts = quality.nb_timeouts;
     }
-    if (quality.nb_timeouts == MULTIPATH_TIMEOUT_REACT) {
+    if (timeout_ctx->action == multipath_timeout_abandon_on_quality) {
+        if (timeout_ctx->is_broken && !timeout_ctx->is_abandoned) {
+            timeout_ctx->is_abandoned = 1;
+            if (picoquic_abandon_path(cnx, unique_path_id, 0, picoquic_get_quic_time(cnx->quic)) != 0) {
+                timeout_ctx->nb_errors++;
+            }
+        }
+    }
+    else if (quality.nb_timeouts == MULTIPATH_TIMEOUT_REACT) {
         if ((timeout_ctx->action == multipath_timeout_move && picoquic_set_stream_path_affinity(cnx, 4, 0) != 0) ||
             (timeout_ctx->action == multipath_timeout_abandon &&
                 picoquic_abandon_path(cnx, unique_path_id, 0, picoquic_get_quic_time(cnx->quic)) != 0)) {
@@ -3389,8 +3401,12 @@ static int multipath_timeout_one(multipath_timeout_action_enum action, uint64_t 
     picoquic_connection_id_t initial_cid = { {0x1b, 0x11, 0x70, 4, 5, 6, 7, 8}, 8 };
     picoquic_tp_t server_parameters;
     multipath_timeout_ctx_t timeout_ctx = { 0 };
+    uint64_t pacing_rate_delta = (action == multipath_timeout_abandon_on_quality) ? 0x10000 : UINT64_MAX;
+    uint64_t rtt_delta = (action == multipath_timeout_abandon_on_quality) ? 0x1000 : UINT64_MAX;
     int ret;
 
+    /* If path 0 breaks, the timeout is detected while preparing a packet for that same path */
+    timeout_ctx.path_id = (action == multipath_timeout_abandon_on_quality) ? 0 : 1;
     timeout_ctx.action = action;
     initial_cid.id[3] = (uint8_t)action;
     ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
@@ -3430,7 +3446,7 @@ static int multipath_timeout_one(multipath_timeout_action_enum action, uint64_t 
         ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_multipath_af_single, sizeof(test_scenario_multipath_af_single));
     }
 
-    /* When the request reaches the server, pin the response to path 1 */
+    /* When the request reaches the server, pin the response to the path that will break */
     for (int i = 0; ret == 0 && i < 100 && picoquic_find_stream(test_ctx->cnx_server, 4) == NULL; i++) {
         ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 1000);
     }
@@ -3438,30 +3454,31 @@ static int multipath_timeout_one(multipath_timeout_action_enum action, uint64_t 
     if (ret == 0) {
         test_ctx->path_quality_fn = multipath_timeout_quality_fn;
         test_ctx->path_quality_ctx = &timeout_ctx;
-        if (picoquic_set_stream_path_affinity(test_ctx->cnx_server, 4, 1) != 0 ||
-            picoquic_set_app_path_ctx(test_ctx->cnx_server, 1, &timeout_ctx) != 0 ||
-            picoquic_subscribe_to_quality_update_per_path(test_ctx->cnx_server, 1, UINT64_MAX, UINT64_MAX) != 0) {
-            DBG_PRINTF("%s", "Cannot pin stream 4, or subscribe to path 1");
+        if (picoquic_set_stream_path_affinity(test_ctx->cnx_server, 4, timeout_ctx.path_id) != 0 ||
+            picoquic_set_app_path_ctx(test_ctx->cnx_server, timeout_ctx.path_id, &timeout_ctx) != 0 ||
+            picoquic_subscribe_to_quality_update_per_path(test_ctx->cnx_server, timeout_ctx.path_id, pacing_rate_delta, rtt_delta) != 0) {
+            DBG_PRINTF("%s", "Cannot pin stream 4, or subscribe to the path");
             ret = -1;
         }
     }
 
-    /* While both paths work, the server is not called */
+    /* While both paths work, the server is only called if it asked for rate and RTT updates */
     if (ret == 0) {
         ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 200000);
-        if (ret == 0 && (timeout_ctx.nb_calls != 0 || test_ctx->test_finished)) {
+        if (ret == 0 && ((timeout_ctx.nb_calls != 0) != (action == multipath_timeout_abandon_on_quality) || test_ctx->test_finished)) {
             DBG_PRINTF("Before the break, %d quality updates, finished: %d", timeout_ctx.nb_calls, test_ctx->test_finished);
             ret = -1;
         }
     }
 
     if (ret == 0) {
-        multipath_test_kill_links(test_ctx, 1);
+        multipath_test_kill_links(test_ctx, (int)timeout_ctx.path_id);
+        timeout_ctx.is_broken = 1;
         time_out = simulated_time + 3000000;
-        while (ret == 0 && simulated_time < time_out && timeout_ctx.max_timeouts < MULTIPATH_TIMEOUT_REACT) {
+        while (ret == 0 && simulated_time < time_out && timeout_ctx.max_timeouts < MULTIPATH_TIMEOUT_REACT && !timeout_ctx.is_abandoned) {
             ret = tls_api_one_sim_round(test_ctx, &simulated_time, time_out, &was_active);
         }
-        if (ret == 0 && timeout_ctx.nb_timeouts != MULTIPATH_TIMEOUT_REACT) {
+        if (ret == 0 && timeout_ctx.nb_timeouts != MULTIPATH_TIMEOUT_REACT && !timeout_ctx.is_abandoned) {
             DBG_PRINTF("After the break, %" PRIu64 " timeouts signalled", timeout_ctx.nb_timeouts);
             ret = -1;
         }
@@ -3512,6 +3529,85 @@ int multipath_timeout_recover_test(void)
 int multipath_timeout_abandon_test(void)
 {
     return multipath_timeout_one(multipath_timeout_abandon, 1350000);
+}
+
+int multipath_quality_abandon_test(void)
+{
+    return multipath_timeout_one(multipath_timeout_abandon_on_quality, 1350000);
+}
+
+/* Changes of rate or RTT only set a flag. The application is called later, by picoquic_signal_quality_changes. */
+typedef struct st_quality_signal_ctx_t {
+    int nb_pacing;
+    int nb_quality;
+} quality_signal_ctx_t;
+
+static int quality_signal_callback(picoquic_cnx_t* UNUSED(cnx), uint64_t UNUSED(stream_id), uint8_t* UNUSED(bytes), size_t UNUSED(length),
+    picoquic_call_back_event_t fin_or_event, void* callback_ctx, void* UNUSED(v_stream_ctx))
+{
+    quality_signal_ctx_t* signal_ctx = (quality_signal_ctx_t*)callback_ctx;
+
+    if (fin_or_event == picoquic_callback_pacing_changed) {
+        signal_ctx->nb_pacing++;
+    }
+    else if (fin_or_event == picoquic_callback_path_quality_changed) {
+        signal_ctx->nb_quality++;
+    }
+    return 0;
+}
+
+static int quality_signal_check(picoquic_cnx_t* cnx, quality_signal_ctx_t* signal_ctx, char const* cause, int nb_pacing, int nb_quality)
+{
+    int ret = 0;
+    int nb_direct = signal_ctx->nb_pacing + signal_ctx->nb_quality;
+
+    /* At most one event per call */
+    for (int i = 0; i < nb_pacing + nb_quality; i++) {
+        if (!cnx->is_quality_signal_needed || !picoquic_signal_quality_changes(cnx)) {
+            ret = -1;
+        }
+    }
+    if (ret != 0 || nb_direct != 0 || picoquic_signal_quality_changes(cnx) || cnx->is_quality_signal_needed ||
+        signal_ctx->nb_pacing != nb_pacing || signal_ctx->nb_quality != nb_quality) {
+        DBG_PRINTF("After %s: %d direct calls, %d pacing events, %d quality events", cause, nb_direct,
+            signal_ctx->nb_pacing, signal_ctx->nb_quality);
+        ret = -1;
+    }
+    signal_ctx->nb_pacing = 0;
+    signal_ctx->nb_quality = 0;
+    return ret;
+}
+
+int quality_signal_test(void)
+{
+    uint64_t simulated_time = 1000000;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+    quality_signal_ctx_t signal_ctx = { 0 };
+    int ret = picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time);
+
+    if (ret == 0) {
+        picoquic_set_callback(cnx, quality_signal_callback, &signal_ctx);
+        picoquic_subscribe_pacing_rate_updates(cnx, 0x8000, 0x10000);
+        picoquic_subscribe_to_quality_update(cnx, 0x10000, 0x1000);
+        picoquic_update_pacing_rate(cnx->path[0], 1e8, 0x10000);
+        ret = quality_signal_check(cnx, &signal_ctx, "pacing rate change", 1, 1);
+    }
+    if (ret == 0) {
+        picoquic_subscribe_pacing_rate_updates(cnx, UINT64_MAX, UINT64_MAX);
+        picoquic_subscribe_to_quality_update(cnx, UINT64_MAX, 0x1000);
+        picoquic_update_path_rtt(cnx, cnx->path[0], picoquic_epoch_1rtt, simulated_time - 900000, simulated_time, 0, 0);
+        ret = quality_signal_check(cnx, &signal_ctx, "RTT change", 0, 1);
+    }
+    if (ret == 0) {
+        picoquic_set_path_nb_retransmit(cnx->path[0], 1);
+        ret = quality_signal_check(cnx, &signal_ctx, "timeout", 0, 1);
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
 }
 
 /* Test that abandoned paths are removed after some time

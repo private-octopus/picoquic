@@ -341,11 +341,8 @@ The subscription APIs take two thresholds: `pacing_rate_delta`, for changes of t
 both thresholds are zero, the application is not subscribed, and does not learn about timeouts either.
 An application that only wants to learn about timeouts can set both thresholds to `UINT64_MAX`.
 
-The application can call `picoquic_set_stream_path_affinity` or `picoquic_reset_stream` from the callback.
-If both thresholds are set to `UINT64_MAX`, it can also call `picoquic_abandon_path`, because changes of
-`nb_timeouts` are only signalled when no packet is being prepared. With other thresholds, the callback may
-be caused by a change of the data rate while picoquic prepares a packet for that path. The application should
-then wait until the callback returns before abandoning the path.
+The callback is never issued while picoquic is preparing or parsing a packet, so the application can
+call `picoquic_set_stream_path_affinity`, `picoquic_reset_stream` or `picoquic_abandon_path` from it.
 The event identifies the path, not the streams: the application must remember which streams it
 pinned to that path. Part of the lost data may already have been sent again on another path.
 

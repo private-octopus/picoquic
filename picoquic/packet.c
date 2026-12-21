@@ -2401,8 +2401,8 @@ int picoquic_incoming_segment(
             picoquic_ecn_accounting(cnx, received_ecn, ph.pc, ph.l_cid);
         }
         if (cnx != NULL) {
-            if (cnx->is_path_timeout_changed) {
-                (void)picoquic_signal_path_timeouts(cnx);
+            if (cnx->is_quality_signal_needed) {
+                (void)picoquic_signal_quality_changes(cnx);
             }
             picoquic_reinsert_by_wake_time(cnx->quic, cnx, current_time);
         }

@@ -915,6 +915,8 @@ static const picoquic_test_def_t test_table[] = {
     { "multipath_timeout_move", multipath_timeout_move_test },
     { "multipath_timeout_recover", multipath_timeout_recover_test },
     { "multipath_timeout_abandon", multipath_timeout_abandon_test },
+    { "multipath_quality_abandon", multipath_quality_abandon_test },
+    { "quality_signal", quality_signal_test },
     { "multipath_socket0_error", multipath_socket0_error_test },
     { "multipath_abandon", multipath_abandon_test },
     { "multipath_nat_abandon", multipath_nat_abandon_test },

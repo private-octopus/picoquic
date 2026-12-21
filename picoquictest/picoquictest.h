@@ -896,6 +896,8 @@ int multipath_unreachable_last_test(void);
 int multipath_timeout_move_test(void);
 int multipath_timeout_recover_test(void);
 int multipath_timeout_abandon_test(void);
+int multipath_quality_abandon_test(void);
+int quality_signal_test(void);
 int multipath_socket0_error_test(void);
 int multipath_abandon_test(void);
 int multipath_nat_abandon_test(void);

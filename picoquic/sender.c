@@ -3878,7 +3878,7 @@ int picoquic_prepare_packet_ex(picoquic_cnx_t* cnx,
     }
 
     /* The packet is complete, so the application can safely move streams or abandon paths */
-    if (cnx->is_path_timeout_changed && picoquic_signal_path_timeouts(cnx)) {
+    if (cnx->is_quality_signal_needed && picoquic_signal_quality_changes(cnx)) {
         next_wake_time = current_time;
         SET_LAST_WAKE(cnx->quic, PICOQUIC_SENDER);
     }
