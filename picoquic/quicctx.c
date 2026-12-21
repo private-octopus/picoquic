@@ -2303,7 +2303,8 @@ void picoquic_set_path_challenge(picoquic_cnx_t* cnx, int path_id, uint64_t curr
     }
 }
 
-/* Find path by address pair
+/* Find path by address pair, ignoring demoted paths.
+ * If several paths use the same addresses, only the first one is returned.
  */
 int picoquic_find_path_by_address(picoquic_cnx_t* cnx, const struct sockaddr* addr_local, 
     const struct sockaddr* addr_peer, int * partial_match)
@@ -2329,10 +2330,10 @@ int picoquic_find_path_by_address(picoquic_cnx_t* cnx, const struct sockaddr* ad
             is_null_from = 1;
         }
 
-        /* Find whether an existing path matches the  pair of addresses */
+        /* Find whether an existing path, not demoted, matches the pair of addresses */
         for (int i = 0; i < cnx->nb_paths; i++) {
-            if (picoquic_compare_addr((struct sockaddr*) & cnx->path[i]->first_tuple->peer_addr,
-                addr_peer) == 0) {
+            if (!cnx->path[i]->path_is_demoted &&
+                picoquic_compare_addr((struct sockaddr*) & cnx->path[i]->first_tuple->peer_addr, addr_peer) == 0) {
                 if (cnx->path[i]->first_tuple->local_addr.ss_family == 0) {
                     *partial_match = i;
                 }
@@ -2379,7 +2380,7 @@ void picoquic_notify_destination_unreachable(picoquic_cnx_t* cnx, uint64_t curre
 
         /* A socket error may be temporary or come from a forged ICMP message, so verify the path
          * with a path challenge instead of demoting it. A broken path then fails the challenge. */
-        if (path_id >= 0 && !cnx->path[path_id]->path_is_demoted && cnx->cnx_state == picoquic_state_ready) {
+        if (path_id >= 0 && cnx->cnx_state == picoquic_state_ready) {
             picoquic_tuple_t* tuple = cnx->path[path_id]->first_tuple;
             if (!tuple->challenge_required || tuple->challenge_verified) {
                 picoquic_log_app_message(cnx, "Verifying path %d after socket error %d, if %d", path_id, socket_err, if_index);

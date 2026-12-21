@@ -912,6 +912,7 @@ static const picoquic_test_def_t test_table[] = {
     { "multipath_socket_error", multipath_socket_error_test },
     { "multipath_unreachable", multipath_unreachable_test },
     { "multipath_unreachable_last", multipath_unreachable_last_test },
+    { "multipath_unreachable_reprobe", multipath_unreachable_reprobe_test },
     { "multipath_socket0_error", multipath_socket0_error_test },
     { "multipath_abandon", multipath_abandon_test },
     { "multipath_nat_abandon", multipath_nat_abandon_test },
