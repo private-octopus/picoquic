@@ -1153,8 +1153,8 @@ void picoquic_set_rejected_version(picoquic_cnx_t* cnx, uint32_t rejected_versio
  *        An existing path has been deleted. The application should delete
  *        all references to that path.
  *  - picoquic_callback_path_quality_changed:
- *        Path parameters like RTT, data rate or packet loss rate have
- *        changed.
+ *        Path parameters like RTT or data rate have changed, or the
+ *        path is timing out, or works again after timing out.
  * 
  * The "path" callback events use the same calling signature as the other 
  * callback events, but the definition of some fields changes:
@@ -1226,6 +1226,14 @@ int picoquic_get_path_addr(picoquic_cnx_t* cnx, uint64_t unique_path_id, int loc
 * for the connection, or "picoquic_subscribe_to_quality_update_per_path" API
 * for a specific path, setting the "change" thresholds
 * for the datarate and the rtt. 
+*
+* If either threshold is set, the callback is also issued each time `nb_timeouts`
+* changes: when the path times out, at each successive timeout, and when the
+* path works again. The application can then for example move streams away
+* from that path. A single timeout is often a false alarm, so applications
+* may want to wait for 2 or 3. Setting both thresholds to UINT64_MAX requests
+* updates for the timeouts only.
+*
 * The function call "picoquic_default_quality_update"
 * can be used to set the default values of these parameters in
 * the quic context.
@@ -1250,6 +1258,7 @@ typedef struct st_picoquic_path_quality_t {
     uint64_t bytes_in_transit; /* number of bytes currently in transit */
     uint64_t bytes_sent; /* Total amount of bytes sent on the path */
     uint64_t bytes_received; /* Total amount of bytes received from the path */
+    uint64_t nb_timeouts; /* number of successive timeouts since the last ACK, 0 if the path is working */
 
 } picoquic_path_quality_t;
 

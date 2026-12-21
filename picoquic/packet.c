@@ -2401,6 +2401,9 @@ int picoquic_incoming_segment(
             picoquic_ecn_accounting(cnx, received_ecn, ph.pc, ph.l_cid);
         }
         if (cnx != NULL) {
+            if (cnx->is_path_timeout_changed) {
+                (void)picoquic_signal_path_timeouts(cnx);
+            }
             picoquic_reinsert_by_wake_time(cnx->quic, cnx, current_time);
         }
     } else if (ret == PICOQUIC_ERROR_AEAD_CHECK || ret == PICOQUIC_ERROR_INITIAL_TOO_SHORT ||

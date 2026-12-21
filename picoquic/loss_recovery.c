@@ -301,7 +301,7 @@ static void picoquic_fail_path_first_tuple(picoquic_cnx_t* cnx, picoquic_path_t*
     picoquic_set_tuple_challenge_failed(path_x, failed_tuple, current_time);
     if (path_x->first_tuple != failed_tuple) {
         /* Restart the count, otherwise the next retransmit would also fail the new first tuple. */
-        path_x->nb_retransmit = 0;
+        picoquic_set_path_nb_retransmit(path_x, 0);
     }
     cnx->path_demotion_needed = 1;
 }
@@ -398,7 +398,7 @@ static size_t picoquic_retransmit_needed_packet(picoquic_cnx_t* cnx, picoquic_pa
             (((old_p->sequence_number > pkt_ctx->highest_acknowledged || pkt_ctx->highest_acknowledged == UINT64_MAX) &&
             old_p->send_time > old_path->last_loss_event_detected) ||
             old_path->last_loss_event_detected == 0)){
-            old_path->nb_retransmit++;
+            picoquic_set_path_nb_retransmit(old_path, old_path->nb_retransmit + 1);
             old_path->last_loss_event_detected = current_time;
         }
         old_p = picoquic_process_lost_packet(cnx, pkt_ctx, old_p, 1, pc, path_x, current_time,
@@ -455,7 +455,7 @@ static size_t picoquic_retransmit_needed_packet(picoquic_cnx_t* cnx, picoquic_pa
                     old_path->is_pto_required = 1;
                 }
                 if (old_path != NULL && is_after_cc_reset) {
-                    old_path->nb_retransmit++;
+                    picoquic_set_path_nb_retransmit(old_path, old_path->nb_retransmit + 1);
                     old_path->last_loss_event_detected = current_time;
                     if (cnx->is_multipath_enabled && cnx->nb_paths > 1) {
                         picoquic_retransmit_path_packet_queue(cnx, pkt_ctx, current_time);

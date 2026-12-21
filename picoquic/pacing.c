@@ -122,10 +122,13 @@ static void picoquic_report_pacing_update(picoquic_pacing_t* pacing, picoquic_pa
     if (cnx->is_path_quality_update_requested) {
         /* TODO: add a function "export path quality" */
         /* TODO: remember previous signalled value for change tests */
-        if (path_x->smoothed_rtt < path_x->rtt_threshold_low ||
-            path_x->smoothed_rtt > path_x->rtt_threshold_high ||
-            pacing->rate < path_x->pacing_rate_threshold_low ||
-            pacing->rate > path_x->pacing_rate_threshold_high) {
+        /* Thresholds are only valid if the path was subscribed */
+        if ((path_x->rtt_update_delta > 0 && (
+            path_x->smoothed_rtt < path_x->rtt_threshold_low ||
+            path_x->smoothed_rtt > path_x->rtt_threshold_high)) ||
+            (path_x->pacing_rate_update_delta > 0 && (
+                pacing->rate < path_x->pacing_rate_threshold_low ||
+                pacing->rate > path_x->pacing_rate_threshold_high))) {
             (void)cnx->callback_fn(cnx, path_x->unique_path_id, NULL, 0, picoquic_callback_path_quality_changed, cnx->callback_ctx, path_x->app_path_ctx);
             picoquic_refresh_path_quality_thresholds(path_x);
         }

@@ -1734,7 +1734,7 @@ int picoquic_prepare_packet_client_init(picoquic_cnx_t* cnx, picoquic_path_t * p
 
                     if (repeat_time <= current_time) {
                         force_handshake_ping = 1;
-                        cnx->path[0]->nb_retransmit++;
+                        picoquic_set_path_nb_retransmit(cnx->path[0], cnx->path[0]->nb_retransmit + 1);
                         cnx->path[0]->last_loss_event_detected = current_time;
                     }
                     else if (repeat_time < *next_wake_time) {
@@ -3875,6 +3875,12 @@ int picoquic_prepare_packet_ex(picoquic_cnx_t* cnx,
 
     if (ret == 0) {
         ret = picoquic_program_app_wake_time(cnx, &next_wake_time);
+    }
+
+    /* The packet is complete, so the application can safely move streams or abandon paths */
+    if (cnx->is_path_timeout_changed && picoquic_signal_path_timeouts(cnx)) {
+        next_wake_time = current_time;
+        SET_LAST_WAKE(cnx->quic, PICOQUIC_SENDER);
     }
 
     picoquic_reinsert_by_wake_time(cnx->quic, cnx, next_wake_time);

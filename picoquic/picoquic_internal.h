@@ -1147,6 +1147,7 @@ typedef struct st_picoquic_path_t {
     uint64_t last_packet_received_at;
     uint64_t last_loss_event_detected;
     uint64_t nb_retransmit; /* Number of timeout retransmissions since last ACK */
+    uint64_t nb_retransmit_signalled; /* Last value of nb_retransmit signalled to the application */
     uint64_t total_bytes_lost; /* Sum of length of packet lost on this path */
     uint64_t nb_losses_found;
     uint64_t nb_loss_ranges_found;
@@ -1339,6 +1340,7 @@ typedef struct st_picoquic_cnx_t {
     unsigned int is_time_stamp_sent : 1; /* Send time stamp with ACKS */
     unsigned int is_pacing_update_requested : 1; /* Whether the application subscribed to pacing updates */
     unsigned int is_path_quality_update_requested : 1; /* Whether the application subscribed to path quality updates */
+    unsigned int is_path_timeout_changed : 1; /* The number of timeouts changed on some path, see picoquic_signal_path_timeouts */
     unsigned int is_hcid_verified : 1; /* Whether the HCID was received from the peer */
     unsigned int do_grease_quic_bit : 1; /* Negotiated grease of QUIC bit */
     unsigned int quic_bit_greased : 1; /* Indicate whether the quic bit was greased at least once */
@@ -1827,6 +1829,8 @@ void picoquic_mark_path_app_limited(picoquic_path_t* path_x);
 /* Manage path quality updates */
 void picoquic_refresh_path_quality_thresholds(picoquic_path_t* path_x);
 int picoquic_issue_path_quality_update(picoquic_cnx_t* cnx, picoquic_path_t* path_x);
+void picoquic_set_path_nb_retransmit(picoquic_path_t* path_x, uint64_t nb_retransmit);
+int picoquic_signal_path_timeouts(picoquic_cnx_t* cnx);
 
 /* Next time is used to order the list of available connections,
         * so ready connections are polled first */

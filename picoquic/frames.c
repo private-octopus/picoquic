@@ -2797,7 +2797,7 @@ picoquic_packet_t* picoquic_check_spurious_retransmission(picoquic_cnx_t* cnx,
                 /* If this was the
                  * packet that triggered a retransmit, reset the retransmit count */
                 if (p->sequence_number >= picoquic_get_ack_number(cnx, old_path, pc)) {
-                    old_path->nb_retransmit = 0;
+                    picoquic_set_path_nb_retransmit(old_path, 0);
                 }
 
                 /* Record the updated delay and CC data in packet context
@@ -4007,7 +4007,7 @@ static int picoquic_process_ack_range(
                     old_path->delivered += p->length;
                     /* Track timer for the packet */
                     if (p->sequence_number >= picoquic_get_ack_number(cnx, old_path, pc)) {
-                        old_path->nb_retransmit = 0;
+                        picoquic_set_path_nb_retransmit(old_path, 0);
                     }
 
                     picoquic_record_ack_packet_data(ack_data, p);

@@ -3336,6 +3336,184 @@ int multipath_unreachable_last_test(void)
     return multipath_unreachable_one(1);
 }
 
+/* The server pins a stream to path 1, and only subscribes to the timeouts of that path.
+ * It learns that path 1 stops working, then moves the stream, abandons the path, or waits until it works again. */
+#define MULTIPATH_TIMEOUT_REACT 2
+
+typedef enum {
+    multipath_timeout_wait = 0,
+    multipath_timeout_move,
+    multipath_timeout_abandon
+} multipath_timeout_action_enum;
+
+typedef struct st_multipath_timeout_ctx_t {
+    multipath_timeout_action_enum action;
+    int nb_calls;
+    int nb_errors;
+    uint64_t nb_timeouts;
+    uint64_t max_timeouts;
+} multipath_timeout_ctx_t;
+
+static void multipath_timeout_quality_fn(picoquic_cnx_t* cnx, uint64_t unique_path_id, void* app_path_ctx, void* path_quality_ctx)
+{
+    multipath_timeout_ctx_t* timeout_ctx = (multipath_timeout_ctx_t*)path_quality_ctx;
+    picoquic_path_quality_t quality = { 0 };
+
+    timeout_ctx->nb_calls++;
+    if (unique_path_id != 1 || app_path_ctx != path_quality_ctx ||
+        picoquic_get_path_quality(cnx, unique_path_id, &quality) != 0 ||
+        quality.nb_timeouts == timeout_ctx->nb_timeouts) {
+        DBG_PRINTF("Unexpected quality update, path %" PRIu64 ", timeouts %" PRIu64, unique_path_id, quality.nb_timeouts);
+        timeout_ctx->nb_errors++;
+    }
+    timeout_ctx->nb_timeouts = quality.nb_timeouts;
+    if (quality.nb_timeouts > timeout_ctx->max_timeouts) {
+        timeout_ctx->max_timeouts = quality.nb_timeouts;
+    }
+    if (quality.nb_timeouts == MULTIPATH_TIMEOUT_REACT) {
+        if ((timeout_ctx->action == multipath_timeout_move && picoquic_set_stream_path_affinity(cnx, 4, 0) != 0) ||
+            (timeout_ctx->action == multipath_timeout_abandon &&
+                picoquic_abandon_path(cnx, unique_path_id, 0, picoquic_get_quic_time(cnx->quic)) != 0)) {
+            timeout_ctx->nb_errors++;
+        }
+    }
+}
+
+static int multipath_timeout_one(multipath_timeout_action_enum action, uint64_t max_completion_microsec)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t time_out;
+    int was_active = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_connection_id_t initial_cid = { {0x1b, 0x11, 0x70, 4, 5, 6, 7, 8}, 8 };
+    picoquic_tp_t server_parameters;
+    multipath_timeout_ctx_t timeout_ctx = { 0 };
+    int ret;
+
+    timeout_ctx.action = action;
+    initial_cid.id[3] = (uint8_t)action;
+    ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 1, 0, &initial_cid,
+        8, 0, 0, 0);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        multipath_init_params(&server_parameters, 0);
+        picoquic_set_default_tp(test_ctx->qserver, &server_parameters);
+        test_ctx->cnx_client->local_parameters.initial_max_path_id = 3;
+        picoquic_start_client_cnx(test_ctx->cnx_client);
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 2 * test_ctx->s_to_c_link->microsec_latency, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_client_connection_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = multipath_test_add_links(test_ctx, 0);
+    }
+
+    if (ret == 0) {
+        ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*)&test_ctx->server_addr,
+            (struct sockaddr*)&test_ctx->client_addr_2, simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_multipath_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_multipath_af_single, sizeof(test_scenario_multipath_af_single));
+    }
+
+    /* When the request reaches the server, pin the response to path 1 */
+    for (int i = 0; ret == 0 && i < 100 && picoquic_find_stream(test_ctx->cnx_server, 4) == NULL; i++) {
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 1000);
+    }
+
+    if (ret == 0) {
+        test_ctx->path_quality_fn = multipath_timeout_quality_fn;
+        test_ctx->path_quality_ctx = &timeout_ctx;
+        if (picoquic_set_stream_path_affinity(test_ctx->cnx_server, 4, 1) != 0 ||
+            picoquic_set_app_path_ctx(test_ctx->cnx_server, 1, &timeout_ctx) != 0 ||
+            picoquic_subscribe_to_quality_update_per_path(test_ctx->cnx_server, 1, UINT64_MAX, UINT64_MAX) != 0) {
+            DBG_PRINTF("%s", "Cannot pin stream 4, or subscribe to path 1");
+            ret = -1;
+        }
+    }
+
+    /* While both paths work, the server is not called */
+    if (ret == 0) {
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 200000);
+        if (ret == 0 && (timeout_ctx.nb_calls != 0 || test_ctx->test_finished)) {
+            DBG_PRINTF("Before the break, %d quality updates, finished: %d", timeout_ctx.nb_calls, test_ctx->test_finished);
+            ret = -1;
+        }
+    }
+
+    if (ret == 0) {
+        multipath_test_kill_links(test_ctx, 1);
+        time_out = simulated_time + 3000000;
+        while (ret == 0 && simulated_time < time_out && timeout_ctx.max_timeouts < MULTIPATH_TIMEOUT_REACT) {
+            ret = tls_api_one_sim_round(test_ctx, &simulated_time, time_out, &was_active);
+        }
+        if (ret == 0 && timeout_ctx.nb_timeouts != MULTIPATH_TIMEOUT_REACT) {
+            DBG_PRINTF("After the break, %" PRIu64 " timeouts signalled", timeout_ctx.nb_timeouts);
+            ret = -1;
+        }
+    }
+
+    if (ret == 0 && action == multipath_timeout_wait) {
+        multipath_test_unkill_links(test_ctx, 1, simulated_time);
+        time_out = simulated_time + 3000000;
+        while (ret == 0 && simulated_time < time_out && timeout_ctx.nb_timeouts != 0) {
+            ret = tls_api_one_sim_round(test_ctx, &simulated_time, time_out, &was_active);
+        }
+        if (ret == 0 && timeout_ctx.nb_timeouts != 0) {
+            DBG_PRINTF("Path 1 works again, but %" PRIu64 " timeouts signalled", timeout_ctx.nb_timeouts);
+            ret = -1;
+        }
+    }
+
+    if (ret == 0) {
+        ret = tls_api_data_sending_loop(test_ctx, &loss_mask, &simulated_time, 0);
+    }
+
+    if (ret == 0) {
+        ret = tls_api_one_scenario_body_verify(test_ctx, &simulated_time, max_completion_microsec);
+    }
+
+    if (ret == 0 && timeout_ctx.nb_errors != 0) {
+        DBG_PRINTF("%d unexpected quality updates out of %d", timeout_ctx.nb_errors, timeout_ctx.nb_calls);
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+
+    return ret;
+}
+
+int multipath_timeout_move_test(void)
+{
+    return multipath_timeout_one(multipath_timeout_move, 1200000);
+}
+
+int multipath_timeout_recover_test(void)
+{
+    return multipath_timeout_one(multipath_timeout_wait, 1350000);
+}
+
+int multipath_timeout_abandon_test(void)
+{
+    return multipath_timeout_one(multipath_timeout_abandon, 1350000);
+}
+
 /* Test that abandoned paths are removed after some time
  */
 int multipath_abandon_test(void)
