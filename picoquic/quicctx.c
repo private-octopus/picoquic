@@ -2374,24 +2374,17 @@ void picoquic_notify_destination_unreachable(picoquic_cnx_t* cnx, uint64_t curre
     PICOQUIC_THREAD_CHECK(cnx->quic);
 
     if (cnx != NULL && addr_peer != NULL) {
-        int no_path_left = 1;
         int partial_match = 0;
         int path_id = picoquic_find_path_by_address(cnx, addr_local, addr_peer, &partial_match);
 
-        if (path_id >= 0) {
-            for (int i = 0; no_path_left && i < cnx->nb_paths; i++) {
-                no_path_left &= !cnx->path[i]->path_is_demoted;         
+        /* A socket error may be temporary or come from a forged ICMP message, so verify the path
+         * with a path challenge instead of demoting it. A broken path then fails the challenge. */
+        if (path_id >= 0 && !cnx->path[path_id]->path_is_demoted && cnx->cnx_state == picoquic_state_ready) {
+            picoquic_tuple_t* tuple = cnx->path[path_id]->first_tuple;
+            if (!tuple->challenge_required || tuple->challenge_verified) {
+                picoquic_log_app_message(cnx, "Verifying path %d after socket error %d, if %d", path_id, socket_err, if_index);
             }
-            if (no_path_left) {
-                /* Caution here: ICMP packets could be forged */
-                if (cnx->cnx_state == picoquic_state_ready) {
-                    picoquic_set_path_challenge(cnx, path_id, current_time);
-                }
-            }
-            else {
-                picoquic_log_app_message(cnx, "Demoting path %d after socket error %d, if %d", path_id, socket_err, if_index);
-                picoquic_demote_path(cnx, path_id, current_time, 0);
-            }
+            picoquic_set_path_challenge(cnx, path_id, current_time);
         }
     }
 }
