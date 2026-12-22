@@ -622,7 +622,7 @@ static int test_api_direct_receive_callback(picoquic_cnx_t* UNUSED(cnx),
 
 int test_api_callback(picoquic_cnx_t* cnx,
     uint64_t stream_id, uint8_t* bytes, size_t length,
-    picoquic_call_back_event_t fin_or_event, void* callback_ctx, void* UNUSED(v_stream_ctx))
+    picoquic_call_back_event_t fin_or_event, void* callback_ctx, void* stream_ctx)
 {
     /* Need to implement the server sending strategy */
     test_api_callback_t* cb_ctx = (test_api_callback_t*)callback_ctx;
@@ -716,7 +716,10 @@ int test_api_callback(picoquic_cnx_t* cnx,
         fin_or_event == picoquic_callback_path_quality_changed ||
         fin_or_event == picoquic_callback_next_path_allowed) {
         int ret = 0;
-        if (ctx->path_events != NULL) {
+        if (fin_or_event == picoquic_callback_path_quality_changed && ctx->path_quality_fn != NULL) {
+            ctx->path_quality_fn(cnx, stream_id, stream_ctx, ctx->path_quality_ctx);
+        }
+        else if (ctx->path_events != NULL) {
             if (fin_or_event == picoquic_callback_path_quality_changed) {
                 uint64_t unique_path_id = stream_id;
                 picoquic_path_quality_t quality;

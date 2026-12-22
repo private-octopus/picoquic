@@ -104,31 +104,20 @@ int picoquic_is_authorized_by_pacing(picoquic_pacing_t * pacing, uint64_t curren
     return ret;
 }
 
-/* Report pacing updates if required
+/* Note pacing updates if required. The application is only called when no packet is being prepared or parsed.
  */
 static void picoquic_report_pacing_update(picoquic_pacing_t* pacing, picoquic_path_t* path_x)
 {
     picoquic_cnx_t* cnx = path_x->cnx;
 
     if (cnx->is_pacing_update_requested && path_x == cnx->path[0]) {
-        if ((pacing->rate > cnx->pacing_rate_signalled &&
-            (pacing->rate - cnx->pacing_rate_signalled >= cnx->pacing_increase_threshold)) ||
-            (pacing->rate < cnx->pacing_rate_signalled &&
-                (cnx->pacing_rate_signalled - pacing->rate > cnx->pacing_decrease_threshold))){
-            (void)cnx->callback_fn(cnx, pacing->rate, NULL, 0, picoquic_callback_pacing_changed, cnx->callback_ctx, NULL);
-            cnx->pacing_rate_signalled = pacing->rate;
+        if (picoquic_is_pacing_change_significant(cnx, pacing->rate)) {
+            cnx->is_pacing_signal_needed = 1;
+            cnx->is_quality_signal_needed = 1;
         }
     }
     if (cnx->is_path_quality_update_requested) {
-        /* TODO: add a function "export path quality" */
-        /* TODO: remember previous signalled value for change tests */
-        if (path_x->smoothed_rtt < path_x->rtt_threshold_low ||
-            path_x->smoothed_rtt > path_x->rtt_threshold_high ||
-            pacing->rate < path_x->pacing_rate_threshold_low ||
-            pacing->rate > path_x->pacing_rate_threshold_high) {
-            (void)cnx->callback_fn(cnx, path_x->unique_path_id, NULL, 0, picoquic_callback_path_quality_changed, cnx->callback_ctx, path_x->app_path_ctx);
-            picoquic_refresh_path_quality_thresholds(path_x);
-        }
+        picoquic_check_path_quality(cnx, path_x);
     }
 }
 

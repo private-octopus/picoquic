@@ -223,8 +223,9 @@ will be signalled by callbacks:
        An existing path has been deleted. The application should delete
        all references to that path.
  - picoquic_callback_path_quality_changed:
-       Path parameters like RTT, data rate or packet loss rate have
-       changed.
+       Path parameters like RTT or data rate have changed, or the path
+       is timing out, or works again after timing out (see
+       "Detecting that a path stops working").
 
 The "path" callback events use the same calling signature as the other 
 callback events, but the definition of some fields changes:
@@ -315,6 +316,35 @@ acknowledged with the transmission delay, the path is considered downgraded.
 It will only be used to send upon "probe timeout". If this path was the only
 path with "available" status, picoquic will start scheduling data in one of the paths
 with "standby" status.
+
+### Detecting that a path stops working
+
+An application may want to react when a path stops working, for example to move the
+streams pinned to that path, or to reset them. It can learn about it with the path quality API:
+
+- subscribe to quality updates, with `picoquic_subscribe_to_quality_update_per_path` for
+  one path, or `picoquic_subscribe_to_quality_update` for all the paths of the connection,
+
+- when receiving the callback `picoquic_callback_path_quality_changed`, call
+  `picoquic_get_path_quality` and check the field `nb_timeouts`.
+
+The field `nb_timeouts` is the number of successive timeouts since the last acknowledgement on
+that path. The callback is issued each time that number changes: at the first timeout, at each of
+the following ones, and when it returns to zero because the path works again, or because picoquic
+starts using another address for that path. The delay between
+successive timeouts increases, so there are few such callbacks. A single timeout can be caused by the
+loss of the last packets of a burst or by a delay spike, and is often a false alarm. Each application can choose
+how many timeouts it waits for before reacting.
+
+The subscription APIs take two thresholds: `pacing_rate_delta`, for changes of the data rate, and
+`rtt_delta`, for changes of the RTT. Setting a threshold to zero disables the corresponding updates. If
+both thresholds are zero, the application is not subscribed, and does not learn about timeouts either.
+An application that only wants to learn about timeouts can set both thresholds to `UINT64_MAX`.
+
+The callback is never issued while picoquic is preparing or parsing a packet, so the application can
+call `picoquic_set_stream_path_affinity`, `picoquic_reset_stream` or `picoquic_abandon_path` from it.
+The event identifies the path, not the streams: the application must remember which streams it
+pinned to that path. Part of the lost data may already have been sent again on another path.
 
 ### Path affinity {#affinity}
 
