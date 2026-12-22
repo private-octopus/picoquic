@@ -649,12 +649,14 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
         TEST_METHOD(stream_fin_after_reset_direct)
         {
             int ret = stream_fin_after_reset_direct_test();
 
             Assert::AreEqual(ret, 0);
         }
+#endif
 
         TEST_METHOD(null_callback_setters)
         {
@@ -3390,11 +3392,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
         TEST_METHOD(reset_fin_direct_receive) {
             int ret = reset_fin_direct_receive_test();
 
             Assert::AreEqual(ret, 0);
         }
+#endif
 
         TEST_METHOD(stream_data_nodes) {
             int ret = stream_data_nodes_test();
@@ -3420,17 +3424,21 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
         TEST_METHOD(direct_receive_duplicate) {
             int ret = direct_receive_duplicate_test();
 
             Assert::AreEqual(ret, 0);
         }
+#endif
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
         TEST_METHOD(direct_receive_flow_control) {
             int ret = direct_receive_flow_control_test();
 
             Assert::AreEqual(ret, 0);
         }
+#endif
 
         TEST_METHOD(initial_pto)
         {
@@ -4158,11 +4166,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
         TEST_METHOD(direct_receive) {
             int ret = direct_receive_test();
 
             Assert::AreEqual(ret, 0);
         }
+#endif
 
         TEST_METHOD(address_discovery) {
             int ret = address_discovery_test();

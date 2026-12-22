@@ -788,8 +788,10 @@ typedef struct st_picoquic_stream_head_t {
     uint64_t reliable_size; /* Length guaranteed when sending "reset at" */
     picoquic_stream_queue_node_t* send_queue; /* if the stream is not "active", list of data segments ready to send */
     void * app_stream_ctx;
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     picoquic_stream_direct_receive_fn direct_receive_fn; /* direct receive function, if not NULL */
     void* direct_receive_ctx; /* direct receive context */
+#endif
     picoquic_sack_list_t sack_list; /* Track which parts of the stream were acknowledged by the peer */
     /* Stream priority -- lowest is most urgent.
     * The stream priority should only be modified through the `picoquic_set_stream_priority` API.

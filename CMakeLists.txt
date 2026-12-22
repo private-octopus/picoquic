@@ -466,6 +466,12 @@ IF (WITH_IO_URING)
     endif()
 ENDIF ()
 
+OPTION(WITH_DIRECT_RECEIVE "enable the experimental direct receive API, scheduled for deprecation" OFF)
+if (WITH_DIRECT_RECEIVE)
+    message(STATUS "Enabling the direct receive API")
+    list(APPEND PICOQUIC_COMPILE_DEFINITIONS PICOQUIC_WITH_DIRECT_RECEIVE)
+endif ()
+
 OPTION(WITH_THREAD_CHECK "enable thread check" OFF)
 if (WITH_THREAD_CHECK)
     message(STATUS "Enabling thread check")
