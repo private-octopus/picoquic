@@ -49,7 +49,7 @@ application.
 The `param` argument contains data to parameterize the packet loop:
 
 * `local_port`: the value of the local port to which the socket will be
-  bound, in host order (e.g., if chosing port 443, the value 443). If
+  bound, in host order (e.g., if choosing port 443, the value 443). If
   that value is set to zero, the socket will be open on a random port,
   as chosen by the system.
 
