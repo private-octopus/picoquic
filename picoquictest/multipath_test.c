@@ -3319,7 +3319,7 @@ static int multipath_unreachable_one(int demote_path1_first, int reprobe_path1)
             ret = -1;
         }
         if (ret == 0 && reprobe_path1 && !cnx->path[1]->first_tuple->challenge_verified) {
-            DBG_PRINTF("%s", "Demoted path 1 was challenged instead of the new path");
+            DBG_PRINTF("%s", "Demoted path 1 was also challenged after the socket error");
             ret = -1;
         }
     }
