@@ -1149,6 +1149,8 @@ typedef struct st_picoquic_path_t {
     uint64_t last_packet_received_at;
     uint64_t last_loss_event_detected;
     uint64_t nb_retransmit; /* Number of timeout retransmissions since last ACK */
+    uint64_t nb_retransmit_signalled; /* Last value of nb_retransmit signalled to the application */
+    int is_quality_changed; /* RTT or data rate crossed a threshold, not signalled yet */
     uint64_t total_bytes_lost; /* Sum of length of packet lost on this path */
     uint64_t nb_losses_found;
     uint64_t nb_loss_ranges_found;
@@ -1342,6 +1344,8 @@ typedef struct st_picoquic_cnx_t {
     unsigned int is_time_stamp_sent : 1; /* Send time stamp with ACKS */
     unsigned int is_pacing_update_requested : 1; /* Whether the application subscribed to pacing updates */
     unsigned int is_path_quality_update_requested : 1; /* Whether the application subscribed to path quality updates */
+    unsigned int is_quality_signal_needed : 1; /* Pacing rate, path quality or timeouts changed, see picoquic_signal_quality_changes */
+    unsigned int is_pacing_signal_needed : 1; /* The pacing rate change must be signalled to the application */
     unsigned int is_hcid_verified : 1; /* Whether the HCID was received from the peer */
     unsigned int do_grease_quic_bit : 1; /* Negotiated grease of QUIC bit */
     unsigned int quic_bit_greased : 1; /* Indicate whether the quic bit was greased at least once */
@@ -1831,7 +1835,10 @@ void picoquic_update_pacing_rate(picoquic_path_t* path_x, double pacing_rate, ui
 void picoquic_mark_path_app_limited(picoquic_path_t* path_x);
 /* Manage path quality updates */
 void picoquic_refresh_path_quality_thresholds(picoquic_path_t* path_x);
-int picoquic_issue_path_quality_update(picoquic_cnx_t* cnx, picoquic_path_t* path_x);
+void picoquic_check_path_quality(picoquic_cnx_t* cnx, picoquic_path_t* path_x);
+int picoquic_is_pacing_change_significant(picoquic_cnx_t* cnx, uint64_t rate);
+void picoquic_set_path_nb_retransmit(picoquic_path_t* path_x, uint64_t nb_retransmit);
+int picoquic_signal_quality_changes(picoquic_cnx_t* cnx);
 
 /* Next time is used to order the list of available connections,
         * so ready connections are polled first */

@@ -316,7 +316,7 @@ void picoquic_update_path_rtt(picoquic_cnx_t* cnx, picoquic_path_t* old_path, in
         if (is_first) {
             picoquic_validate_bdp_seed(cnx, old_path, rtt_estimate, current_time);
         }
-        /* Perform a quality changed callback if needed */
-        (void)picoquic_issue_path_quality_update(cnx, old_path);
+        /* Request a quality changed callback if needed */
+        picoquic_check_path_quality(cnx, old_path);
     }
 }

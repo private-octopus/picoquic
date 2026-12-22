@@ -1734,7 +1734,7 @@ int picoquic_prepare_packet_client_init(picoquic_cnx_t* cnx, picoquic_path_t * p
 
                     if (repeat_time <= current_time) {
                         force_handshake_ping = 1;
-                        cnx->path[0]->nb_retransmit++;
+                        picoquic_set_path_nb_retransmit(cnx->path[0], cnx->path[0]->nb_retransmit + 1);
                         cnx->path[0]->last_loss_event_detected = current_time;
                     }
                     else if (repeat_time < *next_wake_time) {
@@ -3882,9 +3882,11 @@ int picoquic_prepare_packet_ex(picoquic_cnx_t* cnx,
         ret = picoquic_program_app_wake_time(cnx, &next_wake_time);
     }
 
-    if (cnx->is_path_abandon_requested || (cnx->cnx_state != initial_state &&
-        (cnx->cnx_state == picoquic_state_disconnecting || cnx->cnx_state == picoquic_state_handshake_failure))) {
-        /* A path was abandoned or an error was raised from a callback: do not wait for the next event */
+    /* The packet is complete, so the application can safely move streams or abandon paths 
+     * If it was called, abandoned a path or caused an error, do not wait for the next event. */
+    if ((cnx->is_quality_signal_needed && picoquic_signal_quality_changes(cnx)) || cnx->is_path_abandon_requested ||
+        (cnx->cnx_state != initial_state &&
+            (cnx->cnx_state == picoquic_state_disconnecting || cnx->cnx_state == picoquic_state_handshake_failure))) {
         next_wake_time = current_time;
         SET_LAST_WAKE(cnx->quic, PICOQUIC_SENDER);
     }

@@ -2303,8 +2303,7 @@ void picoquic_set_path_challenge(picoquic_cnx_t* cnx, int path_id, uint64_t curr
     }
 }
 
-/* Find path by address pair
- */
+/* Find path by address pair, ignoring demoted paths, which may share their addresses with a new path */
 int picoquic_find_path_by_address(picoquic_cnx_t* cnx, const struct sockaddr* addr_local, 
     const struct sockaddr* addr_peer, int * partial_match)
 {
@@ -2329,10 +2328,10 @@ int picoquic_find_path_by_address(picoquic_cnx_t* cnx, const struct sockaddr* ad
             is_null_from = 1;
         }
 
-        /* Find whether an existing path matches the  pair of addresses */
+        /* Find whether an existing path, not demoted, matches the pair of addresses */
         for (int i = 0; i < cnx->nb_paths; i++) {
-            if (picoquic_compare_addr((struct sockaddr*) & cnx->path[i]->first_tuple->peer_addr,
-                addr_peer) == 0) {
+            if (!cnx->path[i]->path_is_demoted &&
+                picoquic_compare_addr((struct sockaddr*) & cnx->path[i]->first_tuple->peer_addr, addr_peer) == 0) {
                 if (cnx->path[i]->first_tuple->local_addr.ss_family == 0) {
                     *partial_match = i;
                 }
@@ -2379,7 +2378,7 @@ void picoquic_notify_destination_unreachable(picoquic_cnx_t* cnx, uint64_t curre
 
         /* A socket error may be temporary or come from a forged ICMP message, so verify the path
          * with a path challenge instead of demoting it. A broken path then fails the challenge. */
-        if (path_id >= 0 && !cnx->path[path_id]->path_is_demoted && cnx->cnx_state == picoquic_state_ready) {
+        if (path_id >= 0 && cnx->cnx_state == picoquic_state_ready) {
             picoquic_tuple_t* tuple = cnx->path[path_id]->first_tuple;
             if (!tuple->challenge_required || tuple->challenge_verified) {
                 picoquic_log_app_message(cnx, "Verifying path %d after socket error %d, if %d", path_id, socket_err, if_index);
@@ -2866,6 +2865,12 @@ int picoquic_abandon_path(picoquic_cnx_t* cnx, uint64_t unique_path_id,
 
 /* Management of "path_quality" feedback.
  */
+/* High thresholds saturate, so a delta of UINT64_MAX disables the update */
+static uint64_t picoquic_quality_threshold_high(uint64_t value, uint64_t delta)
+{
+    return (value > UINT64_MAX - delta) ? UINT64_MAX : value + delta;
+}
+
 void picoquic_refresh_path_quality_thresholds(picoquic_path_t* path_x)
 {
     if (path_x->rtt_update_delta > 0) {
@@ -2875,7 +2880,7 @@ void picoquic_refresh_path_quality_thresholds(picoquic_path_t* path_x)
         else {
             path_x->rtt_threshold_low = 0;
         }
-        path_x->rtt_threshold_high = path_x->smoothed_rtt + path_x->rtt_update_delta;
+        path_x->rtt_threshold_high = picoquic_quality_threshold_high(path_x->smoothed_rtt, path_x->rtt_update_delta);
     }
 
     if (path_x->pacing_rate_update_delta > 0) {
@@ -2885,33 +2890,96 @@ void picoquic_refresh_path_quality_thresholds(picoquic_path_t* path_x)
         else {
             path_x->pacing_rate_threshold_low = 0;
         }
-        path_x->pacing_rate_threshold_high = path_x->pacing.rate + path_x->pacing_rate_update_delta;
+        path_x->pacing_rate_threshold_high = picoquic_quality_threshold_high(path_x->pacing.rate, path_x->pacing_rate_update_delta);
         if (path_x->receive_rate_estimate > path_x->pacing_rate_update_delta) {
             path_x->receive_rate_threshold_low = path_x->receive_rate_estimate - path_x->pacing_rate_update_delta;
         }
         else {
             path_x->receive_rate_threshold_low = 0;
         }
-        path_x->receive_rate_threshold_high = path_x->receive_rate_estimate + path_x->pacing_rate_update_delta;
+        path_x->receive_rate_threshold_high = picoquic_quality_threshold_high(path_x->receive_rate_estimate, path_x->pacing_rate_update_delta);
     }
 }
 
-int picoquic_issue_path_quality_update(picoquic_cnx_t* cnx, picoquic_path_t* path_x)
+/* Thresholds are only valid if the path was subscribed */
+static int picoquic_is_path_quality_outside_thresholds(picoquic_path_t* path_x)
 {
-    int ret = 0;
-
-    if ((path_x->rtt_update_delta > 0 && (
-        path_x->smoothed_rtt < path_x->rtt_threshold_low || 
+    return ((path_x->rtt_update_delta > 0 && (
+        path_x->smoothed_rtt < path_x->rtt_threshold_low ||
         path_x->smoothed_rtt > path_x->rtt_threshold_high)) ||
         (path_x->pacing_rate_update_delta > 0 && (
             path_x->pacing.rate < path_x->pacing_rate_threshold_low ||
             path_x->pacing.rate > path_x->pacing_rate_threshold_high ||
             path_x->receive_rate_estimate < path_x->receive_rate_threshold_low ||
-            path_x->receive_rate_estimate > path_x->receive_rate_threshold_high))) {
-        picoquic_refresh_path_quality_thresholds(path_x);
-        ret = cnx->callback_fn(cnx, path_x->unique_path_id, NULL, 0, picoquic_callback_path_quality_changed, cnx->callback_ctx, NULL);
+            path_x->receive_rate_estimate > path_x->receive_rate_threshold_high)));
+}
+
+/* Note that the RTT or the data rate crossed a threshold */
+void picoquic_check_path_quality(picoquic_cnx_t* cnx, picoquic_path_t* path_x)
+{
+    if (picoquic_is_path_quality_outside_thresholds(path_x)) {
+        path_x->is_quality_changed = 1;
+        cnx->is_quality_signal_needed = 1;
     }
-    return ret;
+}
+
+/* Whether the pacing rate moved past the increase or decrease threshold since the last signal */
+int picoquic_is_pacing_change_significant(picoquic_cnx_t* cnx, uint64_t rate)
+{
+    return ((rate > cnx->pacing_rate_signalled &&
+        (rate - cnx->pacing_rate_signalled >= cnx->pacing_increase_threshold)) ||
+        (rate < cnx->pacing_rate_signalled &&
+            (cnx->pacing_rate_signalled - rate > cnx->pacing_decrease_threshold)));
+}
+
+/* All changes of nb_retransmit go through this function, so timeouts are only checked after a change */
+void picoquic_set_path_nb_retransmit(picoquic_path_t* path_x, uint64_t nb_retransmit)
+{
+    if (path_x->nb_retransmit != nb_retransmit) {
+        path_x->nb_retransmit = nb_retransmit;
+        path_x->cnx->is_quality_signal_needed = 1;
+    }
+}
+
+/* Tell the application that the pacing rate, the quality of a path or its number of timeouts changed. Never call this
+ * while a packet is being prepared or parsed, because the application may abandon the path. Makes at most one call, since
+ * the callback may change the list of paths: the flag stays set for the next time. Values are checked again, since they
+ * may have moved back within the thresholds. Returns 1 if the application was called. */
+int picoquic_signal_quality_changes(picoquic_cnx_t* cnx)
+{
+    int is_signalled = 0;
+
+    if (cnx->cnx_state <= picoquic_state_ready &&
+        cnx->cnx_state != picoquic_state_handshake_failure &&
+        cnx->cnx_state != picoquic_state_handshake_failure_resend) {
+        if (cnx->is_pacing_signal_needed) {
+            cnx->is_pacing_signal_needed = 0;
+            if (picoquic_is_pacing_change_significant(cnx, cnx->path[0]->pacing.rate)) {
+                cnx->pacing_rate_signalled = cnx->path[0]->pacing.rate;
+                (void)cnx->callback_fn(cnx, cnx->pacing_rate_signalled, NULL, 0, picoquic_callback_pacing_changed, cnx->callback_ctx, NULL);
+                is_signalled = 1;
+            }
+        }
+        for (int i = 0; i < cnx->nb_paths && !is_signalled; i++) {
+            picoquic_path_t* path_x = cnx->path[i];
+
+            if ((path_x->is_quality_changed || path_x->nb_retransmit != path_x->nb_retransmit_signalled) && !path_x->path_is_demoted) {
+                int is_timeout_changed = (path_x->nb_retransmit != path_x->nb_retransmit_signalled);
+
+                path_x->is_quality_changed = 0;
+                path_x->nb_retransmit_signalled = path_x->nb_retransmit;
+                if ((path_x->rtt_update_delta > 0 || path_x->pacing_rate_update_delta > 0) &&
+                    (is_timeout_changed || picoquic_is_path_quality_outside_thresholds(path_x))) {
+                    picoquic_refresh_path_quality_thresholds(path_x);
+                    (void)cnx->callback_fn(cnx, path_x->unique_path_id, NULL, 0, picoquic_callback_path_quality_changed,
+                        cnx->callback_ctx, path_x->app_path_ctx);
+                    is_signalled = 1;
+                }
+            }
+        }
+        cnx->is_quality_signal_needed = is_signalled;
+    }
+    return is_signalled;
 }
 
 static void picoquic_get_path_quality_from_context(picoquic_path_t* path_x, picoquic_path_quality_t* quality)
@@ -2935,6 +3003,7 @@ static void picoquic_get_path_quality_from_context(picoquic_path_t* path_x, pico
     quality->bytes_in_transit = path_x->bytes_in_transit;
     quality->bytes_sent = path_x->bytes_sent;
     quality->bytes_received = path_x->received;
+    quality->nb_timeouts = path_x->nb_retransmit;
 }
 
 int picoquic_get_path_quality(picoquic_cnx_t* cnx, uint64_t unique_path_id, picoquic_path_quality_t* quality)
@@ -3138,7 +3207,7 @@ static void picoquic_restart_path_counters(picoquic_cnx_t* cnx, picoquic_path_t*
         &path_x->pkt_ctx : &cnx->pkt_ctx[picoquic_packet_context_application];
 
     path_x->cc_reset_pn = pkt_ctx->send_sequence;
-    path_x->nb_retransmit = 0;
+    picoquic_set_path_nb_retransmit(path_x, 0);
     path_x->bytes_in_transit = 0;
     path_x->bandwidth_estimate = 0;
     path_x->bandwidth_estimate_max = 0;
