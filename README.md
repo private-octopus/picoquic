@@ -79,7 +79,7 @@ As explained in the Wiki, Picoquic is actively tested against other implementati
 during the QUIC Interop days. See https://github.com/private-octopus/picoquic/wiki/QUIC-milestones-and-interop-testing.
 The current version is aligned with version 1, [RFC 9000](https://datatracker.ietf.org/doc/rfc9000/).
 
-An implemention of DNS over QUIC is available
+An implementation of DNS over QUIC is available
 as [Quicdoq](https://github.com/private-octopus/quicdoq). DNS over Quic is interesting
 by itself, but it also provides an example for building an application different than
 HTTP on top of Picoquic.
