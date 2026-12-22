@@ -2303,9 +2303,7 @@ void picoquic_set_path_challenge(picoquic_cnx_t* cnx, int path_id, uint64_t curr
     }
 }
 
-/* Find path by address pair, ignoring demoted paths.
- * If several paths use the same addresses, only the first one is returned.
- */
+/* Find path by address pair, ignoring demoted paths, which may share their addresses with a new path */
 int picoquic_find_path_by_address(picoquic_cnx_t* cnx, const struct sockaddr* addr_local, 
     const struct sockaddr* addr_peer, int * partial_match)
 {

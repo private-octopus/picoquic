@@ -3223,8 +3223,8 @@ int multipath_socket0_error_test(void)
 }
 
 /* After a socket error on a path, picoquic starts a new challenge on that path and
- * keeps the connection. With demote_path1_first, path 0 is the last usable path.
- * With reprobe_path1, a new path uses the same addresses as the demoted path 1. */
+ * keeps the connection. With demote_path1_first, path 1 is demoted and the error hits path 0.
+ * With reprobe_path1, a new path 2 reuses the addresses of the demoted path 1: the error hits path 2, never path 1. */
 static int multipath_unreachable_one(int demote_path1_first, int reprobe_path1)
 {
     uint64_t simulated_time = 0;
