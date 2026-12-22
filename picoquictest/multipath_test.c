@@ -3223,20 +3223,21 @@ int multipath_socket0_error_test(void)
 }
 
 /* After a socket error on a path, picoquic starts a new challenge on that path and
- * keeps the connection. With demote_path1_first, path 0 is the last usable path. */
-static int multipath_unreachable_one(int demote_path1_first)
+ * keeps the connection. With demote_path1_first, path 1 is demoted and the error hits path 0.
+ * With reprobe_path1, a new path 2 reuses the addresses of the demoted path 1: the error hits path 2, never path 1. */
+static int multipath_unreachable_one(int demote_path1_first, int reprobe_path1)
 {
     uint64_t simulated_time = 0;
     uint64_t loss_mask = 0;
     uint64_t time_out;
     int was_active = 0;
-    int target = (demote_path1_first) ? 0 : 1;
+    int target = (reprobe_path1) ? 2 : ((demote_path1_first) ? 0 : 1);
     picoquic_test_tls_api_ctx_t* test_ctx = NULL;
     picoquic_connection_id_t initial_cid = { {0x1b, 0x11, 0xd2, 4, 5, 6, 7, 8}, 8 };
     picoquic_tp_t server_parameters;
     int ret;
 
-    initial_cid.id[3] = (uint8_t)demote_path1_first;
+    initial_cid.id[3] = (uint8_t)(demote_path1_first + reprobe_path1);
     ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
         PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 1, 0, &initial_cid,
         8, 0, 0, 0);
@@ -3290,6 +3291,21 @@ static int multipath_unreachable_one(int demote_path1_first)
                 }
             }
         }
+        if (ret == 0 && reprobe_path1) {
+            /* Validate a new path on the addresses of path 1, before path 1 is deleted */
+            ret = picoquic_probe_new_path(cnx, (struct sockaddr*)&test_ctx->server_addr,
+                (struct sockaddr*)&test_ctx->client_addr_2, simulated_time);
+            time_out = simulated_time + 2000000;
+            while (ret == 0 && simulated_time < time_out && cnx->nb_paths == 3 &&
+                !cnx->path[target]->first_tuple->challenge_verified) {
+                ret = tls_api_one_sim_round(test_ctx, &simulated_time, time_out, &was_active);
+            }
+            if (ret == 0 && (cnx->nb_paths != 3 || !cnx->path[1]->path_is_demoted ||
+                !cnx->path[target]->first_tuple->challenge_verified)) {
+                DBG_PRINTF("New path was not verified before path 1 was deleted, nb paths %d", cnx->nb_paths);
+                ret = -1;
+            }
+        }
         if (ret == 0) {
             picoquic_notify_destination_unreachable(cnx, simulated_time,
                 (struct sockaddr*)&cnx->path[target]->first_tuple->peer_addr,
@@ -3302,17 +3318,21 @@ static int multipath_unreachable_one(int demote_path1_first)
                 target, cnx->cnx_state, cnx->path[target]->path_is_demoted);
             ret = -1;
         }
+        if (ret == 0 && reprobe_path1 && !cnx->path[1]->first_tuple->challenge_verified) {
+            DBG_PRINTF("%s", "Demoted path 1 was also challenged after the socket error");
+            ret = -1;
+        }
     }
 
     /* The links work, so the challenge succeeds and the connection continues */
     time_out = simulated_time + 2000000;
     while (ret == 0 && simulated_time < time_out &&
-        test_ctx->cnx_client->cnx_state == picoquic_state_ready &&
+        test_ctx->cnx_client->cnx_state == picoquic_state_ready && test_ctx->cnx_client->nb_paths > target &&
         !test_ctx->cnx_client->path[target]->first_tuple->challenge_verified) {
         ret = tls_api_one_sim_round(test_ctx, &simulated_time, time_out, &was_active);
     }
 
-    if (ret == 0 && (test_ctx->cnx_client->cnx_state != picoquic_state_ready ||
+    if (ret == 0 && (test_ctx->cnx_client->cnx_state != picoquic_state_ready || test_ctx->cnx_client->nb_paths <= target ||
         !test_ctx->cnx_client->path[target]->first_tuple->challenge_verified)) {
         DBG_PRINTF("Path %d was not verified after the socket error, state %d, error 0x%" PRIx64,
             target, test_ctx->cnx_client->cnx_state, test_ctx->cnx_client->local_error);
@@ -3328,12 +3348,17 @@ static int multipath_unreachable_one(int demote_path1_first)
 
 int multipath_unreachable_test(void)
 {
-    return multipath_unreachable_one(0);
+    return multipath_unreachable_one(0, 0);
 }
 
 int multipath_unreachable_last_test(void)
 {
-    return multipath_unreachable_one(1);
+    return multipath_unreachable_one(1, 0);
+}
+
+int multipath_unreachable_reprobe_test(void)
+{
+    return multipath_unreachable_one(1, 1);
 }
 
 /* The server pins a stream to a path, and only subscribes to the updates of that path.

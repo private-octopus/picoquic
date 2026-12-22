@@ -893,6 +893,7 @@ int multipath_break1_test(void);
 int multipath_socket_error_test(void);
 int multipath_unreachable_test(void);
 int multipath_unreachable_last_test(void);
+int multipath_unreachable_reprobe_test(void);
 int multipath_timeout_move_test(void);
 int multipath_timeout_recover_test(void);
 int multipath_timeout_abandon_test(void);

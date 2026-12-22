@@ -5113,6 +5113,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(multipath_unreachable_reprobe) {
+            int ret = multipath_unreachable_reprobe_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(multipath_timeout_move) {
             int ret = multipath_timeout_move_test();
 
