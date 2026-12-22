@@ -1831,6 +1831,7 @@ void picoquic_mark_path_app_limited(picoquic_path_t* path_x);
 /* Manage path quality updates */
 void picoquic_refresh_path_quality_thresholds(picoquic_path_t* path_x);
 void picoquic_check_path_quality(picoquic_cnx_t* cnx, picoquic_path_t* path_x);
+int picoquic_is_pacing_change_significant(picoquic_cnx_t* cnx, uint64_t rate);
 void picoquic_set_path_nb_retransmit(picoquic_path_t* path_x, uint64_t nb_retransmit);
 int picoquic_signal_quality_changes(picoquic_cnx_t* cnx);
 

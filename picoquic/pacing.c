@@ -111,10 +111,7 @@ static void picoquic_report_pacing_update(picoquic_pacing_t* pacing, picoquic_pa
     picoquic_cnx_t* cnx = path_x->cnx;
 
     if (cnx->is_pacing_update_requested && path_x == cnx->path[0]) {
-        if ((pacing->rate > cnx->pacing_rate_signalled &&
-            (pacing->rate - cnx->pacing_rate_signalled >= cnx->pacing_increase_threshold)) ||
-            (pacing->rate < cnx->pacing_rate_signalled &&
-                (cnx->pacing_rate_signalled - pacing->rate > cnx->pacing_decrease_threshold))){
+        if (picoquic_is_pacing_change_significant(cnx, pacing->rate)) {
             cnx->is_pacing_signal_needed = 1;
             cnx->is_quality_signal_needed = 1;
         }
