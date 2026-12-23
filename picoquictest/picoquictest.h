@@ -673,6 +673,7 @@ int bbr1_long_test(void);
 int gbps_performance_test(void);
 int bbr_asym100_test(void);
 int bbr_asym100_nodelay_test(void);
+int bbr_extension_test(void);
 int bbr_asym400_test(void);
 int cc_lost_feedback_ack_only_test(void);
 int cc_reset_gate_test(void);
