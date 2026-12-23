@@ -1238,6 +1238,15 @@ static int h3zero_is_wt_connect_protocol(const picohttp_server_path_item_t* item
 	return h3zero_is_wt_protocol((const uint8_t*)item->connect_protocol, item->connect_protocol_length);
 }
 
+/* Paths that declare a connect protocol only accept CONNECT, not POST */
+static int h3zero_is_connect_only_path(const h3zero_stream_ctx_t* stream_ctx, const h3zero_callback_ctx_t* app_ctx)
+{
+    int path_item = h3zero_find_path_item(stream_ctx->ps.stream_state.header.path, stream_ctx->ps.stream_state.header.path_length,
+        app_ctx->path_table, app_ctx->path_table_nb);
+
+    return (path_item >= 0 && app_ctx->path_table[path_item].connect_protocol != NULL);
+}
+
 /* Processing of the request frame.
 * This function is called  after verifying that a request was received */
 int h3zero_process_request_frame(
@@ -1280,6 +1289,11 @@ int h3zero_process_request_frame(
 			 */
 		}
 	}
+    else if (stream_ctx->ps.stream_state.header.method == h3zero_method_post &&
+        stream_ctx->path_callback == NULL && h3zero_is_connect_only_path(stream_ctx, app_ctx)) {
+        picoquic_log_app_message(cnx, "POST refused on CONNECT path, stream: %"PRIu64, stream_ctx->stream_id);
+        o_bytes = h3zero_create_error_frame(o_bytes, o_bytes_max, "404", H3ZERO_USER_AGENT_STRING);
+    }
 	else if (stream_ctx->ps.stream_state.header.method == h3zero_method_post) {
 		/* Manage Post. */
 		if (stream_ctx->path_callback == NULL && stream_ctx->post_received == 0) {
@@ -1321,9 +1335,9 @@ int h3zero_process_request_frame(
 				if (item->connect_error_status >= 100 && item->connect_error_status <= 999) {
 					(void)snprintf(error_code, sizeof(error_code), "%03d", item->connect_error_status);
 				}
-				/* Routes without connect protocol only accept classic CONNECT */
-				if ((item->connect_protocol == NULL && stream_ctx->ps.stream_state.header.protocol != NULL) ||
-					(item->connect_protocol != NULL && h3zero_check_connect_protocol(item, stream_ctx) != 0)) {
+                /* Routes without connect protocol only accept POST */
+                if (item->connect_protocol == NULL ||
+					h3zero_check_connect_protocol(item, stream_ctx) != 0) {
 					picoquic_log_app_message(cnx, "Unsupported CONNECT protocol on stream: %"PRIu64 ", path:%s", stream_ctx->stream_id, item->path);
 					o_bytes = h3zero_create_error_frame(o_bytes, o_bytes_max, error_code, H3ZERO_USER_AGENT_STRING);
 				}
@@ -1552,8 +1566,9 @@ int h3zero_process_h3_server_data(picoquic_cnx_t* cnx,
 			else if (stream_ctx->ps.stream_state.header_found && stream_ctx->post_received == 0 &&
 				stream_ctx->ps.stream_state.header.method == h3zero_method_post) {
 				int path_item = h3zero_find_path_item(stream_ctx->ps.stream_state.header.path, stream_ctx->ps.stream_state.header.path_length, ctx->path_table, ctx->path_table_nb);
-				if (path_item >= 0) {
+				if (path_item >= 0 && ctx->path_table[path_item].connect_protocol == NULL) {
 					stream_ctx->path_callback = ctx->path_table[path_item].path_callback;
+                    stream_ctx->path_callback_ctx = ctx->path_table[path_item].path_app_ctx;
 					stream_ctx->path_callback(cnx, (uint8_t*)stream_ctx->ps.stream_state.header.path, stream_ctx->ps.stream_state.header.path_length, picohttp_callback_post,
 						stream_ctx, ctx->path_table[path_item].path_app_ctx);
 				}

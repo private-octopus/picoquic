@@ -1043,6 +1043,7 @@ int h3zero_settings_encode_too_short_test(void);
 int h3zero_get_content_type_by_path_test(void);
 int h3zero_find_path_item_test(void);
 int h3zero_process_request_frame_test(void);
+int h3zero_post_connect_path_test(void);
 int picomask_udp_test(void);
 int picomask_udp_path_test(void);
 int picomask_nat_test(void);
