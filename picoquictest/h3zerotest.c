@@ -5905,3 +5905,46 @@ int h3zero_frame_budget_test(void)
     }
     return ret;
 }
+
+/* Deleting an h3zero stream returns its frame bytes to the connection budget */
+int h3zero_delete_frame_budget_test(void)
+{
+    int ret = 0;
+    uint64_t error_found = 0;
+    h3zero_stream_ctx_t* stream_ctx[2] = { NULL, NULL };
+    uint64_t frame_length[2] = { 1000, 2000 };
+    h3zero_callback_ctx_t* h3_ctx = h3zero_callback_create_context(NULL);
+
+    if (h3_ctx == NULL) {
+        DBG_PRINTF("%s", "Cannot create the h3zero context");
+        ret = -1;
+    }
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        if ((stream_ctx[i] = h3zero_find_or_create_stream(NULL, 4 * (uint64_t)i, h3_ctx, 1, 1)) == NULL) {
+            DBG_PRINTF("Cannot create stream %d", i);
+            ret = -1;
+        }
+        else {
+            stream_ctx[i]->ps.stream_state.current_frame_length = frame_length[i];
+            if (h3zero_alloc_current_frame(&stream_ctx[i]->ps.stream_state, &error_found) != 0) {
+                DBG_PRINTF("Cannot allocate frame for stream %d", i);
+                ret = -1;
+            }
+        }
+    }
+    if (ret == 0 && h3_ctx->frame_bytes_held != frame_length[0] + frame_length[1]) {
+        DBG_PRINTF("Frame bytes held after allocation: %" PRIu64, h3_ctx->frame_bytes_held);
+        ret = -1;
+    }
+    if (ret == 0) {
+        h3zero_delete_stream(NULL, h3_ctx, stream_ctx[0]);
+        if (h3_ctx->frame_bytes_held != frame_length[1]) {
+            DBG_PRINTF("Frame bytes held after deleting a stream: %" PRIu64, h3_ctx->frame_bytes_held);
+            ret = -1;
+        }
+    }
+    if (h3_ctx != NULL) {
+        h3zero_callback_delete_context(NULL, h3_ctx);
+    }
+    return ret;
+}

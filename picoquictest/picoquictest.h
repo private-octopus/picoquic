@@ -585,6 +585,7 @@ int h3zero_parse_qpack_test(void);
 int h3zero_prepare_qpack_test(void);
 int h3zero_user_agent_test(void);
 int h3zero_frame_budget_test(void);
+int h3zero_delete_frame_budget_test(void);
 int h3zero_stream_end_test(void);
 int h3zero_uri_test(void);
 int h3zero_url_template_test(void);
