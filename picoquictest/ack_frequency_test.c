@@ -337,3 +337,112 @@ int ackfrq_gap_test(void)
     }
     return ret;
 }
+
+/* The min_ack_delay transport parameter is a unilateral indication of support.
+ * If the client sent it and the server did not, the server may still send
+ * ACK_FREQUENCY and IMMEDIATE_ACK frames. Verify that the client accepts them,
+ * and that the requested values are not replaced by locally computed ones.
+ */
+int ackfrq_unilateral_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    const uint64_t requested_gap = 7;
+    const uint64_t requested_delay = 7777;
+    picoquic_connection_id_t initial_cid = { {0xac, 0xf8, 0x01, 0, 0, 0, 0, 0}, 8 };
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_tp_t server_parameters;
+    int ret = 0;
+
+    memset(&server_parameters, 0, sizeof(picoquic_tp_t));
+    picoquic_init_transport_parameters(&server_parameters);
+    server_parameters.min_ack_delay = 0;
+
+    ret = tls_api_one_scenario_init_ex(&test_ctx, &simulated_time, PICOQUIC_INTERNAL_TEST_VERSION_1, NULL, &server_parameters, &initial_cid);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        ret = picoquic_start_client_cnx(test_ctx->cnx_client);
+    }
+
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_client_connection_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0 && (test_ctx->cnx_client->local_parameters.min_ack_delay == 0 ||
+        test_ctx->cnx_client->remote_parameters.min_ack_delay != 0)) {
+        DBG_PRINTF("%s", "Expected min_ack_delay from the client only");
+        ret = -1;
+    }
+
+    /* Send the frames from the server. Picoquic would not do that by itself, so queue them explicitly */
+    if (ret == 0) {
+        uint8_t frames[64];
+        uint8_t* bytes_max = frames + sizeof(frames);
+        uint8_t* bytes = frames;
+        int more_data = 0;
+
+        if ((bytes = picoquic_frames_varint_encode(bytes, bytes_max, picoquic_frame_type_ack_frequency)) == NULL ||
+            (bytes = picoquic_frames_varint_encode(bytes, bytes_max, 0)) == NULL ||
+            (bytes = picoquic_frames_varint_encode(bytes, bytes_max, requested_gap)) == NULL ||
+            (bytes = picoquic_frames_varint_encode(bytes, bytes_max, requested_delay)) == NULL ||
+            (bytes = picoquic_frames_varint_encode(bytes, bytes_max, 1)) == NULL) {
+            ret = -1;
+        }
+        else {
+            ret = picoquic_queue_misc_frame(test_ctx->cnx_server, frames, bytes - frames, 0,
+                picoquic_packet_context_application);
+        }
+        if (ret == 0) {
+            bytes = picoquic_format_immediate_ack_frame(frames, bytes_max, &more_data);
+            ret = picoquic_queue_misc_frame(test_ctx->cnx_server, frames, bytes - frames, 0,
+                picoquic_packet_context_application);
+        }
+    }
+
+    /* Receive enough data for the client to update its RTT and receive rate estimates */
+    if (ret == 0) {
+        ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_ackfrq, sizeof(test_scenario_ackfrq));
+    }
+
+    if (ret == 0) {
+        ret = tls_api_data_sending_loop(test_ctx, &loss_mask, &simulated_time, 0);
+    }
+
+    if (ret == 0 && (test_ctx->cnx_client->cnx_state != picoquic_state_ready ||
+        test_ctx->cnx_server->cnx_state != picoquic_state_ready)) {
+        DBG_PRINTF("Connection closed, client error 0x%" PRIx64, test_ctx->cnx_client->local_error);
+        ret = -1;
+    }
+
+    if (ret == 0 && (test_ctx->cnx_client->ack_gap_remote != requested_gap ||
+        test_ctx->cnx_client->ack_delay_remote != requested_delay)) {
+        DBG_PRINTF("Expected gap %" PRIu64 ", delay %" PRIu64 ", got %" PRIu64 ", %" PRIu64,
+            requested_gap, requested_delay,
+            test_ctx->cnx_client->ack_gap_remote, test_ctx->cnx_client->ack_delay_remote);
+        ret = -1;
+    }
+
+    /* The server did not ask for ACK_FREQUENCY frames, so the client must not send any */
+    if (ret == 0 && test_ctx->cnx_client->ack_frequency_sequence_local != UINT64_MAX) {
+        DBG_PRINTF("%s", "Client sent ACK_FREQUENCY to a server that did not support it");
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        ret = tls_api_one_scenario_body_verify(test_ctx, &simulated_time, 2000000);
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+
+    return ret;
+}

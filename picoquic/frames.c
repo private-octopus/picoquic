@@ -3112,6 +3112,17 @@ static uint64_t picoquic_compute_ack_gap(picoquic_cnx_t* cnx, uint64_t data_rate
     return ack_gap;
 }
 
+/* Check whether the ACK gap and ACK delay used when acknowledging the peer's packets
+ * are controlled by the peer. If they are not, they are computed locally.
+ * If the extension is negotiated both ways, wait for the peer's ACK_FREQUENCY frames.
+ * If only this endpoint sent min_ack_delay, the peer may or may not send such frames.
+ * Keep the local computation until the first one is received.
+ */
+int picoquic_is_ack_policy_set_by_peer(picoquic_cnx_t* cnx)
+{
+    return cnx->is_ack_frequency_negotiated || cnx->ack_frequency_sequence_remote != UINT64_MAX;
+}
+
 uint64_t picoquic_compute_ack_delay_max(picoquic_cnx_t* cnx, uint64_t rtt, uint64_t remote_min_ack_delay)
 {
     uint64_t ack_delay_max = rtt / 4;
@@ -5851,7 +5862,9 @@ const uint8_t* picoquic_decode_ack_frequency_frame(const uint8_t* bytes, const u
 
     /* This code assumes that the frame type is already skipped */
     if ((bytes = picoquic_parse_ack_frequency_frame(bytes, bytes_max, &seq, &packets, &microsec, &ignore_order, &reordering_threshold)) != NULL){
-        if (!cnx->is_ack_frequency_negotiated ||
+        /* Sending min_ack_delay is enough to allow the peer to send this frame,
+         * whether or not the peer also sent it. */
+        if (cnx->local_parameters.min_ack_delay == 0 ||
             microsec < cnx->local_parameters.min_ack_delay ||
             packets == 0 ||
             ignore_order > 1) {
@@ -5949,7 +5962,7 @@ const uint8_t* picoquic_decode_immediate_ack_frame(const uint8_t* bytes, picoqui
 {
     /* This code assumes that the frame type is already skipped */
     if (bytes != NULL){
-        if (!cnx->is_ack_frequency_negotiated) {
+        if (cnx->local_parameters.min_ack_delay == 0) {
             picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION,
                 picoquic_frame_type_immediate_ack);
             bytes = NULL;

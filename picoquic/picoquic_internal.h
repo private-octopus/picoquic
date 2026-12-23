@@ -2037,6 +2037,8 @@ int picoquic_process_ack_of_ack_frame(
  * that will be sent to the peer. Otherwise, they computes the values used locally.
  */
 void picoquic_compute_ack_gap_and_delay(picoquic_cnx_t* cnx, uint64_t rtt, uint64_t remote_min_ack_delay, uint64_t data_rate, uint64_t* ack_gap, uint64_t* ack_delay_max);
+/* Are the ACK gap and ACK delay used locally controlled by the peer, or computed locally? */
+int picoquic_is_ack_policy_set_by_peer(picoquic_cnx_t* cnx);
 
 /* seed the rtt and bandwidth discovery */
 void picoquic_seed_bandwidth(picoquic_cnx_t* cnx, uint64_t rtt_min, uint64_t cwin,

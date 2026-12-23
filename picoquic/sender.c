@@ -2467,7 +2467,7 @@ void picoquic_ready_state_transition(picoquic_cnx_t* cnx, uint64_t current_time)
     if (cnx->is_ack_frequency_negotiated) {
         cnx->is_ack_frequency_updated = 1;
     }
-    else {
+    else if (!picoquic_is_ack_policy_set_by_peer(cnx)) {
         picoquic_compute_ack_gap_and_delay(cnx, cnx->path[0]->rtt_min, PICOQUIC_ACK_DELAY_MIN,
             cnx->path[0]->receive_rate_max, &cnx->ack_gap_remote, &cnx->ack_delay_remote);
 
