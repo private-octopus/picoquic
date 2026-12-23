@@ -1656,6 +1656,56 @@ int qmux_loop_tls_test(void)
     return qmux_loop_one(&spec);
 }
 
+/* Key rotation does not apply to QMux connections: the call must fail without changing the connection. */
+static int qmux_key_rotation_one(int is_cleartext)
+{
+    qmux_sim_ctx_t sim_ctx;
+    qmux_sim_spec_t spec = { 0 };
+    int ret;
+
+    spec.is_cleartext = is_cleartext;
+    spec.idle_timeout = 15000;
+    spec.test_idle = 1;
+    ret = qmux_test_init(&sim_ctx, &spec);
+
+    if (ret == 0 &&
+        (sim_ctx.cnx[0] = picoqmux_create_qmux_cnx(sim_ctx.quic[0],
+            sim_ctx.simulated_time, 1, is_cleartext, PICOQUIC_TEST_SNI, "qmux_test", NULL)) == NULL) {
+        ret = -1;
+    }
+
+    while (ret == 0 && sim_ctx.simulated_time < 1000000 &&
+        (sim_ctx.cnx[0]->cnx_state != picoquic_state_ready || sim_ctx.cnx[1] == NULL ||
+            sim_ctx.cnx[1]->cnx_state != picoquic_state_ready)) {
+        ret = qmux_loop_iterate(&sim_ctx);
+    }
+
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        if (sim_ctx.cnx[i] == NULL || sim_ctx.cnx[i]->cnx_state != picoquic_state_ready) {
+            DBG_PRINTF("Connection %d is not ready", i);
+            ret = -1;
+        }
+        else if (picoquic_start_key_rotation(sim_ctx.cnx[i]) != PICOQUIC_ERROR_KEY_ROTATION_NOT_READY ||
+            sim_ctx.cnx[i]->cnx_state != picoquic_state_ready) {
+            DBG_PRINTF("Key rotation of connection %d does not fail, state %d", i, sim_ctx.cnx[i]->cnx_state);
+            ret = -1;
+        }
+    }
+
+    qmux_test_release(&sim_ctx);
+    return ret;
+}
+
+int qmux_key_rotation_test(void)
+{
+    int ret = qmux_key_rotation_one(1);
+
+    if (ret == 0) {
+        ret = qmux_key_rotation_one(0);
+    }
+    return ret;
+}
+
 int qmux_loop_tls_close_test(void)
 {
     qmux_sim_spec_t spec = { 0 };
