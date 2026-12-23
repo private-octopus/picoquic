@@ -3809,6 +3809,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(bbr_extension)
+        {
+            int ret = bbr_extension_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(bbr_asym400)
         {
             int ret = bbr_asym400_test();

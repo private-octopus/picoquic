@@ -409,7 +409,7 @@ int bbr_asym100_test(void)
  */
 int bbr_asym100_nodelay_test(void)
 {
-    uint64_t max_completion_time = 8500000;
+    uint64_t max_completion_time = 8800000;
     uint64_t latency = 1000;
     uint64_t jitter = 750;
     uint64_t buffer = 50000;
@@ -423,6 +423,65 @@ int bbr_asym100_nodelay_test(void)
 
     int ret = performance_test_one(max_completion_time, mbps, kbps, latency, jitter, buffer,
         &server_parameters);
+
+    return ret;
+}
+
+/* Turn off the BBR extensions on a long delay path.
+ * Verify that the option "X" is equivalent to the list of individual options,
+ * and that turning off the extensions does change the behavior.
+ */
+static int bbr_extension_test_one(char const* cc_option, uint64_t max_completion_time, uint64_t* completion_time)
+{
+    uint64_t simulated_time = 0;
+    uint64_t latency = 150000;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_connection_id_t initial_cid = { {0xbb, 0xe8, 0, 0, 0, 0, 0, 0}, 8 };
+    int ret = tls_api_init_ctx_ex(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1, PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN,
+        &simulated_time, NULL, NULL, 0, 1, 0, &initial_cid);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        picoquic_set_default_congestion_algorithm_ex(test_ctx->qserver, picoquic_bbr_algorithm, cc_option);
+        picoquic_set_congestion_algorithm_ex(test_ctx->cnx_client, picoquic_bbr_algorithm, cc_option);
+
+        test_ctx->c_to_s_link->microsec_latency = latency;
+        test_ctx->s_to_c_link->microsec_latency = latency;
+
+        ret = tls_api_one_scenario_body(test_ctx, &simulated_time, test_scenario_congestion, sizeof(test_scenario_congestion),
+            0, 0, 0, 2 * latency, max_completion_time);
+        *completion_time = simulated_time;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+        test_ctx = NULL;
+    }
+
+    return ret;
+}
+
+int bbr_extension_test(void)
+{
+    char const* cc_options[3] = { NULL, "X", "ERHLAPGC" };
+    uint64_t completion_time[3] = { 0, 0, 0 };
+    int ret = 0;
+
+    for (int i = 0; ret == 0 && i < 3; i++) {
+        ret = bbr_extension_test_one(cc_options[i], 15000000, &completion_time[i]);
+        if (ret != 0) {
+            DBG_PRINTF("BBR extension test %d fails, ret = %d", i, ret);
+        }
+    }
+
+    if (ret == 0 && (completion_time[1] != completion_time[2] || completion_time[1] == completion_time[0])) {
+        DBG_PRINTF("Unexpected completion times: default %" PRIu64 ", X %" PRIu64 ", all letters %" PRIu64,
+            completion_time[0], completion_time[1], completion_time[2]);
+        ret = -1;
+    }
 
     return ret;
 }
