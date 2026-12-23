@@ -497,7 +497,7 @@ static void BBRInitFullPipe(picoquic_bbr_state_t* bbr_state)
 *   Extensions defined in draft-huitema-ccwg-bbr-realtime-00:
 *   E: do_early_exit, exit startup if the RTT is too high (section 4.1)
 *   R: do_rapid_start, probe bandwidth sooner after startup (4.2)
-*   H: do_handle_suspension, re-enter startup after a PTO (4.3)
+*   H: do_handle_suspension, reduce cwnd on a PTO, then re-enter startup (4.3)
 *   L: do_control_lost, stop sending if feedback is lost (4.4)
 *   D: do_exit_probeBW_up_on_delay (4.5)
 *   A: do_enter_probeBW_after_limited, instead of on new streams (4.6)
@@ -2659,8 +2659,10 @@ static void picoquic_bbr_notify(
             break;
         case picoquic_congestion_notification_timeout:
             BBRExitLostFeedback(bbr_state, path_x);
-            /* if loss is PTO, we should start the OnPto processing */
-            BBROnEnterRTO(bbr_state, path_x, ack_state->lost_packet_number);
+            /* A PTO is not a proof of congestion. As an extension, use it to detect the end of a suspension */
+            if (BBRExpTest(bbr_state, do_handle_suspension)) {
+                BBROnEnterRTO(bbr_state, path_x, ack_state->lost_packet_number);
+            }
             break;
         case picoquic_congestion_notification_persistent_congestion:
             BBRExitLostFeedback(bbr_state, path_x);
