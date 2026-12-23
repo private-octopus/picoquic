@@ -5128,8 +5128,8 @@ int picoquic_start_key_rotation(picoquic_cnx_t* cnx)
     int ret = 0;
     PICOQUIC_THREAD_CHECK(cnx->quic);
 
-    /* Verify that a packet of the previous rotation was acked */
-    if (cnx->cnx_state != picoquic_state_ready ||
+    /* Verify that a packet of the previous rotation was acked. QMux connections have no QUIC keys to rotate. */
+    if (cnx->is_qmux || cnx->cnx_state != picoquic_state_ready ||
         cnx->crypto_epoch_sequence >
         picoquic_sack_list_last(&cnx->ack_ctx[picoquic_packet_context_application].sack_list)) {
         ret = PICOQUIC_ERROR_KEY_ROTATION_NOT_READY;

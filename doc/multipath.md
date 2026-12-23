@@ -399,7 +399,7 @@ at least one of three conditions are true:
    data to send.
 
 The "data to send" consideration incorporates the evaluation of path
-status and of steram affinity (see {{affinity}}). A path is deemed
+status and of stream affinity (see {{affinity}}). A path is deemed
 to have data to send if its status is "available" and there is
 data ready to be sent with no affinity to any other path, or
 regardless of status if a stream marked as having affinity to the path

@@ -68,7 +68,7 @@ This succession of steps provides a series of guarantees:
 - After step (3), the client knows that the server has accepted
   the connection, but cannot tell whether a "man in the middle"
   attacker has been intercepting and relaying messages.
-- After verifying the server signature and certicate at step (4),
+- After verifying the server signature and certificate at step (4),
   the client is assured that it has an end to end connection with
   the expected server.
 - After validating the client final message at step (6), the
@@ -192,13 +192,13 @@ Attacker replays
 
 The risk depends on the nature of the data sent in the
 zero RTT packets that the attacker replays. If the client
-only sent inocuous data, such as "GET homepage", there is
+only sent innocuous data, such as "GET homepage", there is
 little consequence apart from wasting server cycles. But not
-all data is inocuous, as discussed in 
+all data is innocuous, as discussed in 
 [Section 5.6 of RFC 9001](https://www.rfc-editor.org/info/rfc9001/#section-5.6).
 A worst case example would be for example a banking transaction that,
 if repeated, would repeat a payment. The recommendation to
-only send inocuous data or perform "idempotent" transactions
+only send innocuous data or perform "idempotent" transactions
 is also developed in 
 [Section 3.1 of RFC 9308](https://www.rfc-editor.org/rfc/rfc9308.html#name-replay-attacks).
 
@@ -213,7 +213,7 @@ eliminate the risk of replay
 Server applications can use the `picoquic_callback_ready` callback to differentiate
 between data sent before and after the TLS session is complete. Data received
 before theis callback was sent by the client as zero RTT. Servers should apply
-application specific protections to only process "idempotent" or "inocuous"
+application specific protections to only process "idempotent" or "innocuous"
 transactions before that callback. Data received before that callback was sent
 by the client as zero RTT. Picoquic deletes the zero RTT encryption keys
 just before issuing this callback on the server, so zero RTT data is never accepted
