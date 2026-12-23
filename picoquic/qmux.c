@@ -586,8 +586,8 @@ void picoqmux_auto_ack(picoquic_cnx_t* cnx, uint8_t * packet, size_t length, uin
             ret = picoquic_skip_frame(&packet[byte_index],
                 length - byte_index, &frame_length, &frame_is_pure_ack);
             byte_index += frame_length;
+            break;
         }
-        break;
     }
 }
 

@@ -824,12 +824,15 @@ int qmux_datagram_ack_error_test(void)
         cnx->remote_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
         picoquic_set_callback(cnx, qmux_test_callback, &qtc);
         qtc.datagram_ack_error = 1;
-        ret = picoquic_queue_datagram_frame(cnx, sizeof(qmux_test_data), qmux_test_data);
+        /* Both datagrams fit in one record, and both must be reported */
+        for (int i = 0; ret == 0 && i < 2; i++) {
+            ret = picoquic_queue_datagram_frame(cnx, sizeof(qmux_test_data), qmux_test_data);
+        }
     }
 
     if (ret == 0) {
         ret = picoqmux_prepare_cnx_packets(cnx, 12346, buffer, sizeof(buffer), &send_length);
-        if (qtc.nb_datagram_acked != 1 || cnx->local_error != PICOQUIC_TRANSPORT_INTERNAL_ERROR) {
+        if (qtc.nb_datagram_acked != 2 || cnx->local_error != PICOQUIC_TRANSPORT_INTERNAL_ERROR) {
             DBG_PRINTF("Datagram acked %d times, state %d, error 0x%" PRIx64, qtc.nb_datagram_acked,
                 cnx->cnx_state, cnx->local_error);
             ret = -1;
