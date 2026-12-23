@@ -2875,6 +2875,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(qmux_key_rotation)
+        {
+            int ret = qmux_key_rotation_test();
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(qmux_receive_stream_order)
         {
             int ret = qmux_receive_stream_order_test();
@@ -2986,6 +2992,13 @@ namespace UnitTest1
         TEST_METHOD(qmux_tls_handshake_idle_timeout_loop)
         {
             int ret = qmux_tls_handshake_idle_timeout_loop_test();
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(qmux_wake_tree)
+        {
+            int ret = qmux_wake_tree_test();
+
             Assert::AreEqual(ret, 0);
         }
 
@@ -5961,6 +5974,13 @@ namespace UnitTest1
 
 	    TEST_METHOD(h3zero_process_request_frame) {
             int ret = h3zero_process_request_frame_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(h3zero_post_connect_path)
+        {
+            int ret = h3zero_post_connect_path_test();
 
             Assert::AreEqual(ret, 0);
         }

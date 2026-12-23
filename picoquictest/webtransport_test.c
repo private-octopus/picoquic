@@ -1502,7 +1502,7 @@ static int picowt_is_webtransport_connect_test(void)
 }
 
 /* A classic CONNECT (no :protocol) on a path that does not declare a connect protocol
- * is accepted by h3zero, but the baton app refuses it with picowt_is_webtransport_connect,
+ * is refused by h3zero, and the baton app would also refuse it with picowt_is_webtransport_connect,
  * so no uncounted web transport session is created. */
 static int picowt_baton_refuses_classic_connect_test(void)
 {
