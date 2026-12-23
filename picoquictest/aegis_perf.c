@@ -26,6 +26,9 @@
 #include "picoquictest_internal.h"
 #include <picotls.h>
 #include "picoquic_crypto_provider_api.h"
+#ifdef PICOQUIC_WITH_HABERDASHERY
+#include "ptls_haberdashery.h"
+#endif
 #include <inttypes.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -46,6 +49,7 @@ typedef struct st_aegis_perf_config_t {
     size_t micro_bytes;
     size_t transfer_iters;
     size_t transfer_bytes;
+    char const* haberdashery;
 } aegis_perf_config_t;
 
 typedef struct st_aegis_perf_stats_t {
@@ -147,6 +151,9 @@ static int aegis_perf_parse_args(int argc, char** argv, aegis_perf_config_t* con
         else if (strcmp(argv[i], "--transfer-bytes") == 0) {
             ret = aegis_perf_parse_size(argv[++i], &config->transfer_bytes);
         }
+        else if (strcmp(argv[i], "--haberdashery") == 0) {
+            config->haberdashery = argv[++i];
+        }
         else {
             ret = -1;
         }
@@ -163,7 +170,8 @@ static int aegis_perf_parse_args(int argc, char** argv, aegis_perf_config_t* con
 
 static void aegis_perf_usage(char const* argv0)
 {
-    fprintf(stderr, "Usage: %s [--samples n] [--micro-iters n] [--micro-bytes n] [--transfer-iters n] [--transfer-bytes n]\n", argv0);
+    fprintf(stderr, "Usage: %s [--samples n] [--micro-iters n] [--micro-bytes n] [--transfer-iters n] [--transfer-bytes n]"
+        " [--haberdashery off|best|<implementation>]\n", argv0);
 }
 
 static int aegis_perf_micro_one(aegis_perf_suite_t* suite_spec, aegis_perf_config_t* config)
@@ -357,9 +365,45 @@ static int aegis_perf_transfer_one(aegis_perf_suite_t* suite_spec, aegis_perf_co
     return ret;
 }
 
+/* "off" disables haberdashery, an implementation name such as "broadwell" forces it
+ * where available, "best" keeps the default choice. */
+static int aegis_perf_set_haberdashery(char const* choice)
+{
+    int ret = 0;
+#ifdef PICOQUIC_WITH_HABERDASHERY
+    ptls_cipher_suite_t* aes128;
+    ptls_cipher_suite_t* aes256;
+
+    if (choice != NULL) {
+        /* Reset for every choice: a reset also reorders the key exchanges. */
+        picoquic_tls_api_reset((strcmp(choice, "off") == 0) ? TLS_API_INIT_FLAGS_NO_HABERDASHERY : 0);
+    }
+    if (choice != NULL && strcmp(choice, "off") != 0 && strcmp(choice, "best") != 0) {
+        int ret128 = ptls_haberdashery_select(PTLS_HABERDASHERY_AES128GCM, choice);
+        int ret256 = ptls_haberdashery_select(PTLS_HABERDASHERY_AES256GCM, choice);
+
+        if (ret128 != 0 && ret256 != 0) {
+            fprintf(stderr, "haberdashery implementation %s is not available on this CPU\n", choice);
+            ret = -1;
+        }
+    }
+    aes128 = (ptls_cipher_suite_t*)picoquic_get_cipher_suite_by_id_v(PICOQUIC_AES_128_GCM_SHA256);
+    aes256 = (ptls_cipher_suite_t*)picoquic_get_cipher_suite_by_id_v(PICOQUIC_AES_256_GCM_SHA384);
+    printf("# haberdashery aes128gcm=%s aes256gcm=%s\n",
+        (aes128 != NULL && aes128->aead == &ptls_haberdashery_aes128gcm) ? ptls_haberdashery_impl_name(PTLS_HABERDASHERY_AES128GCM) : "off",
+        (aes256 != NULL && aes256->aead == &ptls_haberdashery_aes256gcm) ? ptls_haberdashery_impl_name(PTLS_HABERDASHERY_AES256GCM) : "off");
+#else
+    if (choice != NULL && strcmp(choice, "off") != 0) {
+        fprintf(stderr, "picoquic was built without haberdashery\n");
+        ret = -1;
+    }
+#endif
+    return ret;
+}
+
 int main(int argc, char** argv)
 {
-    aegis_perf_config_t config = { 5, 10000, 16384, 1, 2 * 1024 * 1024 };
+    aegis_perf_config_t config = { 5, 10000, 16384, 1, 2 * 1024 * 1024, NULL };
     int ret = aegis_perf_parse_args(argc, argv, &config);
 
     if (ret != 0) {
@@ -370,6 +414,11 @@ int main(int argc, char** argv)
     debug_printf_suspend();
     picoquic_set_solution_dir(".");
     picoquic_tls_api_init();
+    if (aegis_perf_set_haberdashery(config.haberdashery) != 0) {
+        aegis_perf_usage(argv[0]);
+        picoquic_tls_api_unload();
+        return 1;
+    }
 
     printf("# samples=%zu micro_iters=%zu micro_bytes=%zu transfer_iters=%zu transfer_bytes=%zu\n",
         config.samples, config.micro_iters, config.micro_bytes, config.transfer_iters, config.transfer_bytes);

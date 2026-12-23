@@ -454,6 +454,48 @@ IF (WITH_MBEDTLS)
     ENDIF()
 ENDIF ()
 
+# haberdashery: AES-GCM assembly tuned per CPU micro-architecture, for x86_64
+# and aarch64 Linux. Its own CMake picks the assembly for the target
+# architecture; picoquic picks the implementation for the CPU at run time.
+OPTION(WITH_HABERDASHERY "Use haberdashery AES-GCM where the CPU supports it" OFF)
+OPTION(PICOQUIC_FETCH_HABERDASHERY "Fetch haberdashery during configuration when WITH_HABERDASHERY is enabled" OFF)
+# haberdashery has no release tags: pin a commit.
+set(PICOQUIC_FETCH_HABERDASHERY_TAG "13b6e1d445cb70ef7c448b98ea14954a8ca40b63" CACHE STRING "Git tag or commit used when PICOQUIC_FETCH_HABERDASHERY is enabled")
+set(PICOQUIC_HABERDASHERY_ENABLED OFF)
+set(PICOQUIC_HABERDASHERY_LIBRARIES "")
+if(WITH_HABERDASHERY)
+    if(PICOQUIC_FETCH_HABERDASHERY)
+        include(FetchContent)
+        FetchContent_Declare(haberdashery
+            GIT_REPOSITORY      https://github.com/facebookincubator/haberdashery.git
+            GIT_TAG             ${PICOQUIC_FETCH_HABERDASHERY_TAG})
+        FetchContent_MakeAvailable(haberdashery)
+        # Unsupported platforms define no library target.
+        if(TARGET haberdashery::haberdashery)
+            set(haberdashery_FOUND ON)
+        else()
+            set(haberdashery_FOUND OFF)
+        endif()
+    else()
+        find_package(haberdashery CONFIG QUIET)
+    endif()
+    if(haberdashery_FOUND)
+        message(STATUS "Enabling haberdashery AES-GCM")
+        set(PICOQUIC_HABERDASHERY_ENABLED ON)
+        set(PICOQUIC_HABERDASHERY_LIBRARIES haberdashery::haberdashery)
+        list(APPEND PICOQUIC_COMPILE_DEFINITIONS PICOQUIC_WITH_HABERDASHERY)
+        list(APPEND PICOQUIC_LIBRARY_FILES
+            picoquic/picoquic_haberdashery.c
+            picoquic_haberdashery/ptls_haberdashery.c)
+        list(APPEND PICOQUIC_TEST_LIBRARY_FILES picoquictest/haberdashery_test.c)
+    elseif(NOT PICOQUIC_FETCH_HABERDASHERY AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8
+        AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|ARM64)$")
+        message(FATAL_ERROR "WITH_HABERDASHERY: haberdashery not found. Install it, set haberdashery_DIR, or set PICOQUIC_FETCH_HABERDASHERY=ON.")
+    else()
+        message(WARNING "WITH_HABERDASHERY: haberdashery has no assembly for ${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR}; building without it.")
+    endif()
+endif()
+
 OPTION(WITH_IO_URING "enable IO_URING" OFF)
 IF (WITH_IO_URING)
     message(STATUS "Enabling IO_URING support")
@@ -528,12 +570,14 @@ target_include_directories(picoquic-core
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/picoquic>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/c4/src>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/picoquic_mbedtls>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/picoquic_haberdashery>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(picoquic-core
     PRIVATE
         ${LIBURING}
         ${OPENSSL_LIBRARIES}
         ${MBEDTLS_LIBRARIES}
+        ${PICOQUIC_HABERDASHERY_LIBRARIES}
     PUBLIC
         ${PTLS_LIBRARIES}
         ${PICOQUIC_CRYPTO_EXTRA_LIBRARIES}
