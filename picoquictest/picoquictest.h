@@ -681,6 +681,8 @@ int cc_persistent_congestion_test(void);
 int fastcc_timeout_test(void);
 int prague_restore_loss_test(void);
 int bbr1_rto_recovery_test(void);
+int bbr_rto_undo_test(void);
+int bbr_probe_rtt_test(void);
 int l4s_reno_test(void);
 int l4s_prague_test(void);
 int l4s_prague_updown_test(void);

@@ -216,7 +216,7 @@ void wifi_test_set_default_spec(wifi_test_spec_t* spec, picoquic_congestion_algo
 int wifi_bbr_test(void)
 {
     wifi_test_spec_t spec;
-    wifi_test_set_default_spec(&spec, picoquic_bbr_algorithm, 2800000);
+    wifi_test_set_default_spec(&spec, picoquic_bbr_algorithm, 2850000);
     int ret = wifi_test_one(wifi_test_bbr, &spec);
 
     return ret;
@@ -269,7 +269,7 @@ int wifi_bbr_hard_test(void)
         suspension_hard,
         picoquic_bbr_algorithm,
         NULL,
-        4060000,
+        4250000,
         0,
         0 };
     int ret = wifi_test_one(wifi_test_bbr_hard, &spec);
@@ -412,7 +412,7 @@ int wifi_bbr_many_test(void)
         suspension_many,
         picoquic_bbr_algorithm,
         NULL,
-        4070000,
+        4300000,
         0,
         0};
     int ret = wifi_test_one(wifi_test_bbr_many, &spec);

@@ -55,25 +55,32 @@ Hystart instead of startup if the RTT is above the Reno target of
 250 ms. 
 */
 
-/* Reaction to losses and ECN:
+/* Choices left open by the draft:
 *
-* Repeat losses feed the BBRv3 per-loss path while retaining picoquic's
-* recovery cwnd guard. ECN CE fractions are computed from ACK ECN accounting;
-* direct ECN notifications are intentionally not handled a second time.
- */
+* - ECN: BBR sends ECT(0), and treats the CE marks as packet losses (RFC 3168).
+*   The marks are counted from the ACK ECN counters, one MTU per mark. Direct
+*   ECN notifications are intentionally not handled a second time. The losses
+*   and marks are also checked on each ACK, not only when a packet is lost. More
+*   than 20% of CE marks end startup, and count as excess losses when probing.
+* - Careful resume: if a BDP is known from a previous connection, startup
+*   begins at the corresponding rate and window, with a gain of 1.25. It moves
+*   to the regular startup if the measured BDP exceeds the seed by 12.5%.
+* - Rate samples: computed by the transport, which ignores the intervals below a
+*   fixed minimum. The draft ignores those shorter than min_rtt.
+* - ACK frequency: does not depend on the BBR state, except for startup. The
+*   draft recommends more frequent ACKs when probing, and prompt ones in ProbeRTT.
+*/
 
-/*
-* Handling of suspension
-* 
-* Suspension is handled "almost" as specified in BBRv3. On an RTO (or PTO)
-* timer, the "revovery" and "pto" flags are set, and the CWIN is reduced
-* to "bytes in transit + 1 packet". If a second timer occurs, the
-* CWIN is progressively reduced to 1 packet.
-* 
-* The code exits the PTO situation if the packet that triggered the PTO
-* is acknowledged -- or if a later packet is acknowledged. The flags are reset,
-* the old version of the CWIN is restored, and BBR re-enters startup, using a
-* BDP seed derived from the prior bandwidth estimate when one is available.
+/* Timer losses, persistent congestion and spurious losses:
+*
+* A PTO is not a proof of congestion, BBR does not react to it. Persistent
+* congestion (RFC 9002, section 7.6) maps to the RTO of the draft: the CWIN is
+* reduced to "bytes in transit + 1 packet" for one round trip, then restored.
+*
+* The model is saved at the first loss of a round, and restored if all the
+* losses since then are found spurious. Timer losses are part of the count,
+* because persistent congestion may be based on them, but the model is only
+* restored if BBR reacted to at least one of the losses.
 */
 
 typedef enum {
@@ -113,6 +120,7 @@ typedef enum {
 #define BBRProbeRTTCwndGain 0.5
 #define BBRProbeRTTDuration 200000 /* 200msec, 200000 microsecs */
 
+#define BBRInitialPacingRtt 1000 /* 1 ms, used for the initial pacing rate before the first RTT sample */
 #define BBRStartupPacingGain 2.77 /* constant, 4*ln(2), approx 2.77 */
 #define BBRStartupCwndGain 2.0 /* constant */
 #define BBRStartupIncreaseThreshold 1.25
@@ -153,7 +161,6 @@ typedef enum {
 typedef struct st_bbr_exp {
     unsigned int do_early_exit : 1;
     unsigned int do_rapid_start : 1;
-    unsigned int do_handle_suspension : 1;
     unsigned int do_control_lost : 1;
     unsigned int do_exit_probeBW_up_on_delay : 1;
     unsigned int do_enter_probeBW_after_limited : 1;
@@ -164,6 +171,7 @@ typedef struct st_bbr_exp {
     unsigned int do_ignore_few_losses : 1;
     unsigned int do_wait_full_drain : 1;
     unsigned int do_count_loss_ranges : 1;
+    unsigned int do_slow_initial_pacing : 1;
 } bbr_exp;
 #else
 #define BBRExpGate(ctx, test, action) { action; }
@@ -174,11 +182,11 @@ typedef struct st_bbr_exp {
 typedef struct st_bbr_pre_reset_t {
     picoquic_bbr_alg_state_t state;
     uint64_t max_bw;
-    uint64_t MaxBwFilter[BBRMaxBwFilterLen];
+    uint64_t max_bw_filter[BBRMaxBwFilterLen];
     uint64_t min_rtt;
     uint64_t full_bw;
-    uint64_t inflight_hi;
-    unsigned int filled_pipe : 1;
+    uint64_t inflight_longterm;
+    unsigned int full_bw_reached : 1;
 } bbr_pre_reset_t;
 
 typedef struct st_picoquic_bbr_state_t {
@@ -201,8 +209,8 @@ typedef struct st_picoquic_bbr_state_t {
     unsigned int packet_conservation : 1; /* whether BBR is using conservation dynamics */
     /*  Data Rate parameters: */
     uint64_t max_bw; /* windowed maximum recent bandwidth sample -- new in BBRv3 */
-    uint64_t bw_lo; /* short term maximum -- new in BBRv3 */
-    uint64_t bw; /* max bw for current cycle, min(max_bw, bw_lo) -- new in BBRv3 */
+    uint64_t bw_shortterm; /* short term maximum -- new in BBRv3 */
+    uint64_t bw; /* max bw for current cycle, min(max_bw, bw_shortterm) -- new in BBRv3 */
 
     /* RTT parameters */
     uint64_t min_rtt; /* minimum RTT measured over last 10sec */
@@ -218,26 +226,26 @@ typedef struct st_picoquic_bbr_state_t {
     uint64_t extra_acked; /* estimate of ack aggregation on path -- new in BBRv3 */
     uint64_t offload_budget; /* data necessary for using TSO / GSO(or LRO, GRO) -- new in BBRv3 */
     uint64_t max_inflight; /* data necessary to fully use link, f(bdp, extra_acked, offload_budget, BBRMinPipeCwnd)  -- new in BBRv3 */
-    uint64_t inflight_hi; /* long term maximum inflight -- when packet losses are observed -- new in BBRv3 */
-    uint64_t inflight_lo; /* short term maximum, generally lower than inflight_hi -- new in BBRv3 */
+    uint64_t inflight_longterm; /* long term maximum inflight -- when packet losses are observed -- new in BBRv3 */
+    uint64_t inflight_shortterm; /* short term maximum, generally lower than inflight_longterm -- new in BBRv3 */
 
     /* State for responding to congestion: */
     uint64_t bw_latest; /* 1 roundtrip max of delivered bw  -- new in BBRv3 */
     uint64_t inflight_latest; /* 1 roundtrip max of delivered volume -- new in BBRv3 */
 
     /* Estimate max_bw */
-    uint64_t MaxBwFilter[BBRMaxBwFilterLen]; /* filter tracking maximum of ack.delivery_rate, for estimate max_bw -- new in BBRv3 */
+    uint64_t max_bw_filter[BBRMaxBwFilterLen]; /* filter tracking maximum of ack.delivery_rate, for estimate max_bw -- new in BBRv3 */
     unsigned int cycle_count; /* for estimating max_bw filter, rotating it. */
 
     /* estimate extra acked */
     uint64_t extra_acked_interval_start; /* start of interval for which extra acked is tracked,  -- new in BBRv3 */
     uint64_t extra_acked_delivered; /* data delivered since BBR.extra_acked_interval_start,  -- new in BBRv3 */
-    uint64_t ExtraACKedFilter[BBRExtraAckedFilterLen]; /* max filter tracking aggregation, -- new in BBRv3 */
+    uint64_t extra_acked_filter[BBRExtraAckedFilterLen]; /* max filter tracking aggregation, -- new in BBRv3 */
 
     /* startup parameters (only used in startup state) */
-    unsigned int filled_pipe : 1;
+    unsigned int full_bw_reached : 1;
     int drain_start_round; /* value of round_count when entering drain */
-    uint64_t full_bw; /* baseline max_bw if filled_pipe is true */
+    uint64_t full_bw; /* baseline max_bw if full_bw_reached is true */
     int full_bw_count; /* nb non-app-limited round trips without large increase of full_bw */
 
     /* probertt parameters */
@@ -249,29 +257,29 @@ typedef struct st_picoquic_bbr_state_t {
     unsigned int idle_restart : 1;
 
     /* probe BW parameters */
-    unsigned int probe_probe_bw_quickly : 1;
+    unsigned int bw_probe_quickly : 1;
     uint64_t bw_probe_wait;
     uint64_t bw_probe_ceiling; /* If bandwidth grows more than ceiling in probe_bw states, redo startup */
     uint64_t cycle_stamp;
     uint32_t rounds_since_probe_up;
     uint32_t bw_probe_up_cnt;
     uint32_t bw_probe_up_rounds;
-    uint32_t bw_probe_samples;
-    uint64_t bw_probe_up_acks;
+    uint32_t check_probe_loss;
+    uint64_t bw_probe_up_acked;
     picoquic_bbr_ack_phase_t ack_phase;
     uint64_t probe_full_bw; /* baseline delivery rate when probing up */
     int probe_full_bw_count; /* nb non-app-limited probe up rounds without large increase of the delivery rate */
     unsigned int prev_probe_too_high : 1; /* the last probe ended with excess losses */
-    unsigned int prev_probe_precautionary : 1; /* the last probe stopped when reaching inflight_hi */
+    unsigned int prev_probe_precautionary : 1; /* the last probe stopped when reaching inflight_longterm */
     unsigned int full_bw_now : 1; /* the delivery rate reached a plateau while probing up */
 #ifdef RTTJitterBuffer
     /* Management of RTT checks */
     unsigned int rtt_too_high_in_round : 1;
 #endif
     /* Management of packet losses and recovery */
-    unsigned int loss_in_round : 1;
+    unsigned int is_loss_in_round : 1;
     unsigned int loss_round_start : 1;
-    unsigned int ce_in_round : 1;
+    unsigned int is_ce_in_round : 1;
     uint64_t loss_events_in_round;
     unsigned int startup_inflight_too_high_in_round : 1;
     unsigned int startup_ce_in_round : 1;
@@ -279,20 +287,23 @@ typedef struct st_picoquic_bbr_state_t {
     uint64_t loss_round_delivered;
 
     unsigned int is_in_recovery;
-    unsigned int is_pto_recovery;
+    unsigned int is_rto_recovery;
     uint64_t recovery_packet_number;
     uint64_t recovery_delivered;
 
     /* State saved at the first loss, restored if all the losses since then were spurious */
     int undo_state; /* state exited because of the losses, or -1 */
-    uint64_t undo_bw_lo;
-    uint64_t undo_inflight_lo;
-    uint64_t undo_inflight_hi;
+    uint64_t undo_bw_shortterm;
+    uint64_t undo_inflight_shortterm;
+    uint64_t undo_inflight_longterm;
     uint64_t undo_first_lost; /* number of the first packet lost since the state was saved */
     uint64_t undo_nb_lost; /* number of losses since then, not found spurious yet */
+    unsigned int is_undo_saved_in_round : 1; /* the state was already saved in this loss round */
+    unsigned int is_undo_needed : 1; /* BBR reacted to losses since the state was saved */
 
     /* Management of lost feedback */
     unsigned int is_handling_lost_feedback : 1;
+    unsigned int is_pacing_rate_from_rtt : 1; /* the initial pacing rate was computed from an RTT sample */
     uint64_t cwin_before_lost_feedback;
 
     /* Management of App limited and transition */
@@ -401,7 +412,7 @@ static void BBRCheckProbeRTTDone(picoquic_bbr_state_t* bbr_state, picoquic_path_
 static void BBRUpdateMaxBw(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t* rs);
 static void BBRInitPacingRate(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x);
 static void BBRResetCongestionSignals(picoquic_bbr_state_t* bbr_state);
-static void BBRResetLowerBounds(picoquic_bbr_state_t* bbr_state);
+static void BBRResetShortTermModel(picoquic_bbr_state_t* bbr_state);
 static uint64_t BBRInflightWithBw(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, double gain, uint64_t bw);
 static void BBRUpdateMaxInflight(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x);
 static uint64_t BBRInflightWithHeadroom(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x);
@@ -417,7 +428,7 @@ static int IsRTTTooHigh(picoquic_bbr_state_t* bbr_state);
 
 /* Windowed max filter.
 * Several parts of the BBR algorithm use "filters":
-* MaxBwFilter[BBRMaxBwFilterLen]: max delivery rate during the last two cycles.
+* max_bw_filter[BBRMaxBwFilterLen]: max delivery rate during the last two cycles.
 * In the simple case, the value is updated at the end of the cycle (?)
  */
 
@@ -441,7 +452,7 @@ void start_windowed_max_filter_period(uint64_t* filter, unsigned int cycle, unsi
 
 #if 0
 /* Not called anywhere: no windowed-minimum quantity is tracked in BBRv3, unlike its sibling
- * update_windowed_max_filter (MaxBwFilter, ExtraACKedFilter). Kept as a reminder in case this
+ * update_windowed_max_filter (max_bw_filter, extra_acked_filter). Kept as a reminder in case this
  * reflects a missing piece of the BBRv3 port rather than a genuinely unneeded helper. */
 uint64_t update_windowed_min_filter(uint64_t* filter, uint64_t v, unsigned int cycle, unsigned int filterLen)
 {
@@ -486,7 +497,7 @@ static void BBRInitRandom(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path
 
 static void BBRInitFullPipe(picoquic_bbr_state_t* bbr_state)
 {
-    bbr_state->filled_pipe = 0;
+    bbr_state->full_bw_reached = 0;
     bbr_state->full_bw = 0;
     bbr_state->full_bw_count = 0;
 }
@@ -497,7 +508,6 @@ static void BBRInitFullPipe(picoquic_bbr_state_t* bbr_state)
 *   Extensions defined in draft-huitema-ccwg-bbr-realtime-00:
 *   E: do_early_exit, exit startup if the RTT is too high (section 4.1)
 *   R: do_rapid_start, probe bandwidth sooner after startup (4.2)
-*   H: do_handle_suspension, reduce cwnd on a PTO, then re-enter startup (4.3)
 *   L: do_control_lost, stop sending if feedback is lost (4.4)
 *   D: do_exit_probeBW_up_on_delay (4.5)
 *   A: do_enter_probeBW_after_limited, instead of on new streams (4.6)
@@ -509,6 +519,7 @@ static void BBRInitFullPipe(picoquic_bbr_state_t* bbr_state)
 *   N: do_ignore_few_losses, no reaction to 3 packet losses or less
 *   W: do_wait_full_drain, no limit of 3 rounds to the drain state
 *   F: do_count_loss_ranges, exit startup on 6 discontiguous loss ranges instead of 6 losses in recovery
+*   I: do_slow_initial_pacing, initial pacing rate assuming a 250 ms RTT, instead of 1 ms then the first RTT sample
 *   X: turn off all the extensions above, to follow the BBR draft
 * - Complex options, ends with ':'
 *   T999999999: wifi_shadow_rtt, microseconds
@@ -527,7 +538,6 @@ static void BBRSetOptions(picoquic_bbr_state_t* bbr_state)
 #ifdef BBRExperiment
     bbr_state->exp_flags.do_early_exit = 1;
     bbr_state->exp_flags.do_rapid_start = 1;
-    bbr_state->exp_flags.do_handle_suspension = 1;
     bbr_state->exp_flags.do_control_lost = 1;
     bbr_state->exp_flags.do_exit_probeBW_up_on_delay = 1;
     bbr_state->exp_flags.do_enter_probeBW_after_limited = 1;
@@ -538,6 +548,7 @@ static void BBRSetOptions(picoquic_bbr_state_t* bbr_state)
     bbr_state->exp_flags.do_ignore_few_losses = 1;
     bbr_state->exp_flags.do_wait_full_drain = 1;
     bbr_state->exp_flags.do_count_loss_ranges = 1;
+    bbr_state->exp_flags.do_slow_initial_pacing = 1;
 #endif
 
     if (x != NULL) {
@@ -551,9 +562,6 @@ static void BBRSetOptions(picoquic_bbr_state_t* bbr_state)
                 break;
             case 'R':
                 bbr_state->exp_flags.do_rapid_start = 0;
-                break;
-            case 'H':
-                bbr_state->exp_flags.do_handle_suspension = 0;
                 break;
             case 'L':
                 bbr_state->exp_flags.do_control_lost = 0;
@@ -584,6 +592,9 @@ static void BBRSetOptions(picoquic_bbr_state_t* bbr_state)
                 break;
             case 'F':
                 bbr_state->exp_flags.do_count_loss_ranges = 0;
+                break;
+            case 'I':
+                bbr_state->exp_flags.do_slow_initial_pacing = 0;
                 break;
             case 'X':
                 memset(&bbr_state->exp_flags, 0, sizeof(bbr_exp));
@@ -676,7 +687,7 @@ static void BBROnInit(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, 
 {
     memset(bbr_state, 0, sizeof(picoquic_bbr_state_t));
     bbr_state->option_string = option_string;
-    bbr_state->inflight_hi = UINT64_MAX;
+    bbr_state->inflight_longterm = UINT64_MAX;
     /* The path keeps its ECN totals across a CC reset: count only the marks reported after it */
     bbr_state->ecn_ect0_last_round = path_x->ecn_ect0_total_remote;
     bbr_state->ecn_ect1_last_round = path_x->ecn_ect1_total_remote;
@@ -707,7 +718,7 @@ static void BBROnInit(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, 
     }
 
     BBRResetCongestionSignals(bbr_state);
-    BBRResetLowerBounds(bbr_state);
+    BBRResetShortTermModel(bbr_state);
     BBRInitRoundCounting(bbr_state, path_x);
     BBRInitFullPipe(bbr_state);
     BBRInitPacingRate(bbr_state, path_x);
@@ -721,11 +732,11 @@ static void picoquic_bbr_reset(picoquic_bbr_state_t* bbr_state, picoquic_path_t*
     memset(&pre_reset, 0, sizeof(bbr_pre_reset_t));
     pre_reset.state = bbr_state->state;
     pre_reset.max_bw = bbr_state->max_bw;
-    memcpy(pre_reset.MaxBwFilter, bbr_state->MaxBwFilter, sizeof(pre_reset.MaxBwFilter));
+    memcpy(pre_reset.max_bw_filter, bbr_state->max_bw_filter, sizeof(pre_reset.max_bw_filter));
     pre_reset.min_rtt = bbr_state->min_rtt;
     pre_reset.full_bw = bbr_state->full_bw;
-    pre_reset.inflight_hi = bbr_state->inflight_hi;
-    pre_reset.filled_pipe = bbr_state->filled_pipe;
+    pre_reset.inflight_longterm = bbr_state->inflight_longterm;
+    pre_reset.full_bw_reached = bbr_state->full_bw_reached;
     BBROnInit(bbr_state, path_x, current_time, bbr_state->option_string);
     bbr_state->pre_reset = pre_reset;
 }
@@ -754,7 +765,7 @@ static void picoquic_bbr_delete(picoquic_path_t* path_x)
 
 /* Path model functions */
 
-/* Managing PTO and recovery.
+/* Managing recovery.
  * The transport detects losses; BBR still owns cwnd packet-conservation
  * behavior after those loss signals are delivered.
  */
@@ -781,8 +792,8 @@ static void BBRBoundCwndForModel(picoquic_bbr_state_t* bbr_state, picoquic_path_
     uint64_t cap = UINT64_MAX;
     if (IsInAProbeBWState(bbr_state) &&
         bbr_state->state != picoquic_bbr_alg_probe_bw_cruise) {
-        if (bbr_state->inflight_hi > 0) {
-            cap = bbr_state->inflight_hi;
+        if (bbr_state->inflight_longterm > 0) {
+            cap = bbr_state->inflight_longterm;
         }
     }
     else if (bbr_state->state == picoquic_bbr_alg_probe_rtt ||
@@ -790,9 +801,9 @@ static void BBRBoundCwndForModel(picoquic_bbr_state_t* bbr_state, picoquic_path_
         cap = BBRInflightWithHeadroom(bbr_state, path_x);
     }
 
-    /* apply inflight_lo (possibly infinite): */
-    if (cap > bbr_state->inflight_lo) {
-        cap = bbr_state->inflight_lo;
+    /* apply inflight_shortterm (possibly infinite): */
+    if (cap > bbr_state->inflight_shortterm) {
+        cap = bbr_state->inflight_shortterm;
     }
     if (cap < BBRMinPipeCwnd * path_x->send_mtu) {
         cap = BBRMinPipeCwnd * path_x->send_mtu;
@@ -829,7 +840,7 @@ static void BBRSetCwnd(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x,
     BBRUpdateMaxInflight(bbr_state, path_x);
     BBRModulateCwndForRecovery(bbr_state, path_x, rs);
     if (!bbr_state->packet_conservation) {
-        if (bbr_state->filled_pipe) {
+        if (bbr_state->full_bw_reached) {
             path_x->cwin += rs->newly_acked;
             if (path_x->cwin > bbr_state->max_inflight) {
                 path_x->cwin = bbr_state->max_inflight;
@@ -894,7 +905,7 @@ static void BBROnEnterFastRecovery(picoquic_bbr_state_t* bbr_state, picoquic_pat
     }
     bbr_state->recovery_packet_number = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
     bbr_state->is_in_recovery = 1;
-    bbr_state->is_pto_recovery = 0;
+    bbr_state->is_rto_recovery = 0;
     bbr_state->recovery_delivered = path_x->delivered;
 }
 
@@ -923,37 +934,48 @@ static void BBRExitLostFeedback(picoquic_bbr_state_t* bbr_state, picoquic_path_t
     }
 }
 
-/* In picoquic, the arrival of an RTO maps to a "timer based" packet loss.
-* Question: do we want this on a loss signal, or simply when observing
-* loss data in ack notification?
- */
-static void BBROnEnterRTO(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, uint64_t lost_packet_number)
+/* Save the state in case all the losses starting with this one are found spurious */
+static void BBRSaveStateUponLoss(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, uint64_t lost_packet_number)
 {
-    if (!bbr_state->is_in_recovery) {
-        bbr_state->prior_cwnd = BBRSaveCwnd(bbr_state, path_x);
-        bbr_state->is_in_recovery = 1;
-    }
-    if (!bbr_state->is_pto_recovery) {
-        uint64_t prior_bw = (bbr_state->bw > 0) ? bbr_state->bw : bbr_state->max_bw;
-
-        if (prior_bw > 0 && bbr_state->min_rtt != UINT64_MAX) {
-            uint64_t bdp_seed = BBRInflightWithBw(bbr_state, path_x, 1.0, prior_bw);
-
-            if (bdp_seed > bbr_state->bdp_seed) {
-                bbr_state->bdp_seed = bdp_seed;
-            }
-        }
-        path_x->cwin = path_x->bytes_in_transit + path_x->send_mtu;
-        bbr_state->recovery_packet_number = lost_packet_number;
-        bbr_state->is_pto_recovery = 1;
-        bbr_state->recovery_delivered = path_x->delivered;
-    }
+    bbr_state->prior_cwnd = BBRSaveCwnd(bbr_state, path_x);
+    bbr_state->undo_state = -1;
+    bbr_state->undo_bw_shortterm = bbr_state->bw_shortterm;
+    bbr_state->undo_inflight_shortterm = bbr_state->inflight_shortterm;
+    bbr_state->undo_inflight_longterm = bbr_state->inflight_longterm;
+    bbr_state->undo_first_lost = lost_packet_number;
+    bbr_state->undo_nb_lost = 0;
+    bbr_state->is_undo_needed = 0;
+    bbr_state->is_undo_saved_in_round = 1;
 }
 
-/* Exit loss recovery
-* Could be either on end of the recovery period,
-* or in the case of PTO if the loss is declared spurious.
-*/
+/* Count a loss that may be found spurious later, saving the state if it is the first in the round */
+static void BBRCountLossForUndo(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, uint64_t lost_packet_number)
+{
+    if (!bbr_state->is_undo_saved_in_round) {
+        BBRSaveStateUponLoss(bbr_state, path_x, lost_packet_number);
+    }
+    if (lost_packet_number < bbr_state->undo_first_lost) {
+        bbr_state->undo_first_lost = lost_packet_number;
+    }
+    bbr_state->undo_nb_lost++;
+}
+
+/* React to persistent congestion. Its losses are notified first: keep the state saved at the first of them */
+static void BBROnEnterRTO(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, uint64_t lost_packet_number)
+{
+    bbr_state->prior_cwnd = BBRSaveCwnd(bbr_state, path_x);
+    if (!bbr_state->is_undo_saved_in_round) {
+        BBRSaveStateUponLoss(bbr_state, path_x, lost_packet_number);
+    }
+    bbr_state->is_undo_needed = 1;
+    path_x->cwin = path_x->bytes_in_transit + path_x->send_mtu;
+    bbr_state->is_in_recovery = 1;
+    bbr_state->is_rto_recovery = 1;
+    bbr_state->recovery_packet_number = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
+    bbr_state->recovery_delivered = path_x->delivered;
+}
+
+/* Exit loss recovery at the end of the recovery period */
 static void BBROnExitRecovery(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, uint64_t current_time)
 {
     if (bbr_state->is_in_recovery) {
@@ -962,41 +984,44 @@ static void BBROnExitRecovery(picoquic_bbr_state_t* bbr_state, picoquic_path_t* 
         bbr_state->recovery_packet_number = UINT64_MAX;
         bbr_state->packet_conservation = 0;
 
-        if (bbr_state->is_pto_recovery && BBRExpTest(bbr_state, do_handle_suspension)) {
-            BBRReEnterStartup(bbr_state, path_x);
-        }
-        else if (bbr_state->state == picoquic_bbr_alg_probe_bw_up && BBRExpTest(bbr_state, do_packet_conservation)) {
+        if (bbr_state->state == picoquic_bbr_alg_probe_bw_up && BBRExpTest(bbr_state, do_packet_conservation)) {
             /* Perform same processing as after encountering a high loss */
             BBRStartProbeBW_DOWN(bbr_state, path_x, current_time);
         }
         bbr_state->recovery_delivered = path_x->delivered;
         bbr_state->is_in_recovery = 0;
-        bbr_state->is_pto_recovery = 0;
+        bbr_state->is_rto_recovery = 0;
     }
 }
 
 /* All the losses since the state was saved were spurious: undo their effect */
-static void BBRUndoSpuriousLosses(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x)
+static void BBRHandleSpuriousLossDetection(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x)
 {
     path_x->cwin = BBRRestoreCwnd(bbr_state, path_x);
-    bbr_state->loss_in_round = 0;
+    if (bbr_state->is_rto_recovery) {
+        /* There was no persistent congestion */
+        bbr_state->recovery_packet_number = UINT64_MAX;
+        bbr_state->is_in_recovery = 0;
+        bbr_state->is_rto_recovery = 0;
+    }
+    bbr_state->is_loss_in_round = 0;
     bbr_state->loss_events_in_round = 0;
     bbr_state->full_bw_count = 0;
     bbr_state->probe_full_bw = 0;
     bbr_state->probe_full_bw_count = 0;
     bbr_state->full_bw_now = 0;
-    if (bbr_state->bw_lo < bbr_state->undo_bw_lo) {
-        bbr_state->bw_lo = bbr_state->undo_bw_lo;
+    if (bbr_state->bw_shortterm < bbr_state->undo_bw_shortterm) {
+        bbr_state->bw_shortterm = bbr_state->undo_bw_shortterm;
     }
-    if (bbr_state->inflight_lo < bbr_state->undo_inflight_lo) {
-        bbr_state->inflight_lo = bbr_state->undo_inflight_lo;
+    if (bbr_state->inflight_shortterm < bbr_state->undo_inflight_shortterm) {
+        bbr_state->inflight_shortterm = bbr_state->undo_inflight_shortterm;
     }
-    if (bbr_state->inflight_hi < bbr_state->undo_inflight_hi) {
-        bbr_state->inflight_hi = bbr_state->undo_inflight_hi;
+    if (bbr_state->inflight_longterm < bbr_state->undo_inflight_longterm) {
+        bbr_state->inflight_longterm = bbr_state->undo_inflight_longterm;
     }
     if (bbr_state->undo_state == picoquic_bbr_alg_startup) {
         bbr_state->full_bw = 0;
-        bbr_state->filled_pipe = 0;
+        bbr_state->full_bw_reached = 0;
         if (bbr_state->state != picoquic_bbr_alg_probe_rtt) {
             BBREnterStartup(bbr_state, path_x);
         }
@@ -1009,15 +1034,12 @@ static void BBRUndoSpuriousLosses(picoquic_bbr_state_t* bbr_state, picoquic_path
     bbr_state->undo_state = -1;
 }
 
-static void BBROnSpuriousLoss(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, uint64_t lost_packet_number, uint64_t current_time)
+static void BBROnSpuriousLoss(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, uint64_t lost_packet_number)
 {
-    if (bbr_state->recovery_packet_number <= lost_packet_number && bbr_state->is_pto_recovery) {
-        BBROnExitRecovery(bbr_state, path_x, current_time);
-    }
     if (bbr_state->undo_nb_lost > 0 && lost_packet_number >= bbr_state->undo_first_lost) {
         bbr_state->undo_nb_lost--;
-        if (bbr_state->undo_nb_lost == 0) {
-            BBRUndoSpuriousLosses(bbr_state, path_x);
+        if (bbr_state->undo_nb_lost == 0 && bbr_state->is_undo_needed) {
+            BBRHandleSpuriousLossDetection(bbr_state, path_x);
         }
     }
 }
@@ -1117,9 +1139,10 @@ static void BBRUpdateMaxInflight(picoquic_bbr_state_t* bbr_state, picoquic_path_
 /* Pacing rate functions */
 static void BBRInitPacingRate(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x)
 {
-    /* nominal_bandwidth = InitialCwnd / (SRTT ? SRTT : PICOQUIC_INITIAL_RTT); */
-    uint64_t initial_rtt = PICOQUIC_INITIAL_RTT; /* 250 ms */
-    if (path_x->smoothed_rtt != PICOQUIC_INITIAL_RTT || path_x->rtt_variant != 0) {
+    /* nominal_bandwidth = InitialCwnd / (SRTT ? SRTT : 1ms), computed again after the first RTT sample */
+    uint64_t initial_rtt = BBRExpTest(bbr_state, do_slow_initial_pacing) ? PICOQUIC_INITIAL_RTT : BBRInitialPacingRtt;
+    bbr_state->is_pacing_rate_from_rtt = (path_x->smoothed_rtt != PICOQUIC_INITIAL_RTT || path_x->rtt_variant != 0);
+    if (bbr_state->is_pacing_rate_from_rtt) {
         initial_rtt = path_x->smoothed_rtt;
     }
     double nominal_bandwidth = ((double)(1000000ull * PICOQUIC_CWIN_INITIAL)) / (double)initial_rtt;
@@ -1131,7 +1154,7 @@ static void BBRSetPacingRateWithGain(picoquic_bbr_state_t* bbr_state, double pac
     double rate = pacing_gain * ((double)(bbr_state->bw * (100 - BBRPacingMarginPercent))) / (double)100;
 
     if (bbr_state->state == picoquic_bbr_alg_startup_resume &&
-        !bbr_state->filled_pipe &&
+        !bbr_state->full_bw_reached &&
         bbr_state->bdp_seed > 0) {
         double bdp_rate = (((double)bbr_state->bdp_seed*1000000.0) / (double)bbr_state->min_rtt);
         if (bdp_rate > rate) {
@@ -1139,7 +1162,7 @@ static void BBRSetPacingRateWithGain(picoquic_bbr_state_t* bbr_state, double pac
         }
     }
 
-    if (bbr_state->filled_pipe || rate > bbr_state->pacing_rate) {
+    if (bbr_state->full_bw_reached || rate > bbr_state->pacing_rate) {
         bbr_state->pacing_rate = rate;
     }
 }
@@ -1194,15 +1217,15 @@ static void BBRAdvanceLatestDeliverySignals(picoquic_bbr_state_t* bbr_state, bbr
         bbr_state->bw_latest = rs->delivery_rate;
         bbr_state->inflight_latest = rs->delivered;
         bbr_state->loss_events_in_round = 0;
-        bbr_state->ce_in_round = 0;
+        bbr_state->is_ce_in_round = 0;
     }
 }
 
 static void BBRResetCongestionSignals(picoquic_bbr_state_t* bbr_state)
 {
-    bbr_state->loss_in_round = 0;
+    bbr_state->is_loss_in_round = 0;
     bbr_state->loss_events_in_round = 0;
-    bbr_state->ce_in_round = 0;
+    bbr_state->is_ce_in_round = 0;
 #ifdef RTTJitterBuffer
     bbr_state->rtt_too_high_in_round = 0;
 #endif
@@ -1213,26 +1236,26 @@ static void BBRResetCongestionSignals(picoquic_bbr_state_t* bbr_state)
 /* Handle the first congestion episode in this cycle */
 static void BBRInitLowerBounds(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x)
 {
-    if (bbr_state->bw_lo == UINT64_MAX) {
-        bbr_state->bw_lo = bbr_state->max_bw;
+    if (bbr_state->bw_shortterm == UINT64_MAX) {
+        bbr_state->bw_shortterm = bbr_state->max_bw;
     }
-    if (bbr_state->inflight_lo == UINT64_MAX) {
-        bbr_state->inflight_lo = path_x->cwin;
+    if (bbr_state->inflight_shortterm == UINT64_MAX) {
+        bbr_state->inflight_shortterm = path_x->cwin;
     }
 }
 
 /* Adjust model once per round based on loss */
 static void BBRLossLowerBounds(picoquic_bbr_state_t* bbr_state)
 {
-    /* set: bw_lo = max(bw_latest, bw_lo*BBRBeta) */
-    bbr_state->bw_lo = (uint64_t)(BBRBeta * (double)bbr_state->bw_lo);
-    if (bbr_state->bw_lo < bbr_state->bw_latest) {
-        bbr_state->bw_lo = bbr_state->bw_latest;
+    /* set: bw_shortterm = max(bw_latest, bw_shortterm*BBRBeta) */
+    bbr_state->bw_shortterm = (uint64_t)(BBRBeta * (double)bbr_state->bw_shortterm);
+    if (bbr_state->bw_shortterm < bbr_state->bw_latest) {
+        bbr_state->bw_shortterm = bbr_state->bw_latest;
     }
-    /* Set: inflight_lo = max(inflight_latest, BBRBeta * bbr_state->inflight_lo) */
-    bbr_state->inflight_lo = (uint64_t)(BBRBeta * (double)bbr_state->inflight_lo);
-    if (bbr_state->inflight_lo < bbr_state->inflight_latest) {
-        bbr_state->inflight_lo = bbr_state->inflight_latest;
+    /* Set: inflight_shortterm = max(inflight_latest, BBRBeta * bbr_state->inflight_shortterm) */
+    bbr_state->inflight_shortterm = (uint64_t)(BBRBeta * (double)bbr_state->inflight_shortterm);
+    if (bbr_state->inflight_shortterm < bbr_state->inflight_latest) {
+        bbr_state->inflight_shortterm = bbr_state->inflight_latest;
     }
 }
 
@@ -1243,9 +1266,9 @@ static void BBRAdaptLowerBoundsFromCongestion(picoquic_bbr_state_t* bbr_state, p
         return;
     }
 #ifdef RTTJitterBufferAdapt
-    if (bbr_state->loss_in_round || bbr_state->rtt_too_high_in_round) {
+    if (bbr_state->is_loss_in_round || bbr_state->rtt_too_high_in_round) {
 #else
-    if (bbr_state->loss_in_round) {
+    if (bbr_state->is_loss_in_round) {
 #endif
         BBRInitLowerBounds(bbr_state, path_x);
         BBRLossLowerBounds(bbr_state);
@@ -1257,10 +1280,10 @@ static void  BBRUpdateCongestionSignals(picoquic_bbr_state_t* bbr_state, picoqui
 {
     BBRUpdateMaxBw(bbr_state, path_x, rs);
     if (rs->newly_lost > 0 || rs->newly_ce > 0) {
-        bbr_state->loss_in_round = 1;
+        bbr_state->is_loss_in_round = 1;
     }
     if (rs->newly_ce > 0) {
-        bbr_state->ce_in_round = 1;
+        bbr_state->is_ce_in_round = 1;
     }
 #ifdef RTTJitterBufferAdapt
     if (IsRTTTooHigh(bbr_state)) {
@@ -1271,23 +1294,24 @@ static void  BBRUpdateCongestionSignals(picoquic_bbr_state_t* bbr_state, picoqui
         return;  /* wait until end of round trip */
     }
     BBRAdaptLowerBoundsFromCongestion(bbr_state, path_x);
-    bbr_state->loss_in_round = 0;
+    bbr_state->is_loss_in_round = 0;
+    bbr_state->is_undo_saved_in_round = 0;
 #ifdef RTTJitterBufferAdapt
     bbr_state->rtt_too_high_in_round = 0;
 #endif
 }
 
-static void BBRResetLowerBounds(picoquic_bbr_state_t* bbr_state)
+static void BBRResetShortTermModel(picoquic_bbr_state_t* bbr_state)
 {
-    bbr_state->bw_lo = UINT64_MAX;
-    bbr_state->inflight_lo = UINT64_MAX;
+    bbr_state->bw_shortterm = UINT64_MAX;
+    bbr_state->inflight_shortterm = UINT64_MAX;
 }
         
 static void  BBRBoundBWForModel(picoquic_bbr_state_t* bbr_state) {
-    /* set bw = min(max_bw, bw_lo)  */
+    /* set bw = min(max_bw, bw_shortterm)  */
     bbr_state->bw = bbr_state->max_bw;
-    if (bbr_state->bw > bbr_state->bw_lo) {
-        bbr_state->bw = bbr_state->bw_lo;
+    if (bbr_state->bw > bbr_state->bw_shortterm) {
+        bbr_state->bw = bbr_state->bw_shortterm;
     }
 }
 
@@ -1299,7 +1323,7 @@ static void BBRUpdateMaxBw(picoquic_bbr_state_t* bbr_state, picoquic_path_t* pat
 
     if (rs->delivery_rate >= bbr_state->max_bw || !rs->is_app_limited) {
         bbr_state->max_bw = update_windowed_max_filter(
-            bbr_state->MaxBwFilter, rs->delivery_rate, bbr_state->cycle_count, BBRMaxBwFilterLen);
+            bbr_state->max_bw_filter, rs->delivery_rate, bbr_state->cycle_count, BBRMaxBwFilterLen);
     }
 }
 
@@ -1311,7 +1335,7 @@ static void BBRAdvanceMaxBwFilter(picoquic_bbr_state_t* bbr_state)
     /* Should the current cycle value be set to zero? Or do we simply rely on the
      * natural rythm of updates, keeping the old value if we only see app limited updates?
      */
-    start_windowed_max_filter_period(bbr_state->MaxBwFilter, bbr_state->cycle_count, BBRMaxBwFilterLen);
+    start_windowed_max_filter_period(bbr_state->max_bw_filter, bbr_state->cycle_count, BBRMaxBwFilterLen);
 }
 
 static void BBRUpdateACKAggregation(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, bbr_per_ack_state_t* rs, uint64_t current_time)
@@ -1331,7 +1355,7 @@ static void BBRUpdateACKAggregation(picoquic_bbr_state_t* bbr_state, picoquic_pa
         extra = path_x->cwin;
     }
     bbr_state->extra_acked =
-        update_windowed_max_filter(bbr_state->ExtraACKedFilter, extra, bbr_state->round_count, BBRExtraAckedFilterLen);
+        update_windowed_max_filter(bbr_state->extra_acked_filter, extra, bbr_state->round_count, BBRExtraAckedFilterLen);
 }
 
 /* Do loss signals suggest inflight is too high?
@@ -1366,10 +1390,10 @@ static void BBRHandleInflightTooHigh(picoquic_bbr_state_t* bbr_state, picoquic_p
     /* The computation below compares the number of bytes in flight when the 
      * acked packet was sent to the current target */
     bbr_state->prev_probe_too_high = 1;
-    bbr_state->bw_probe_samples = 0;  /* only react once per bw probe */
+    bbr_state->check_probe_loss = 0;  /* only react once per bw probe */
     if (!rs->is_app_limited) {
         uint64_t beta_target = (uint64_t)(((double)BBRTargetInflight(bbr_state, path_x)) * BBRBeta);
-        bbr_state->inflight_hi = (rs->tx_in_flight > beta_target) ? rs->tx_in_flight : beta_target;
+        bbr_state->inflight_longterm = (rs->tx_in_flight > beta_target) ? rs->tx_in_flight : beta_target;
     }
     if(bbr_state->state == picoquic_bbr_alg_probe_bw_up) {
         bbr_state->undo_state = picoquic_bbr_alg_probe_bw_up;
@@ -1381,7 +1405,7 @@ static int CheckInflightTooHigh(picoquic_bbr_state_t* bbr_state, picoquic_path_t
 {
     if (IsInflightTooHigh(bbr_state, path_x, rs))
     {
-        if (bbr_state->bw_probe_samples)
+        if (bbr_state->check_probe_loss)
         {
             BBRHandleInflightTooHigh(bbr_state, path_x, rs, current_time);
         }
@@ -1415,11 +1439,11 @@ static void BBRUpdateRound(picoquic_bbr_state_t* bbr_state, picoquic_path_t * pa
         bbr_state->round_count++;
         bbr_state->rounds_since_probe_up++;
         bbr_state->round_start = 1;
-        if (!bbr_state->filled_pipe) {
+        if (!bbr_state->full_bw_reached) {
             /* In Startup, just remember 1 round */
-            memset(bbr_state->ExtraACKedFilter, 0, sizeof(bbr_state->ExtraACKedFilter));
+            memset(bbr_state->extra_acked_filter, 0, sizeof(bbr_state->extra_acked_filter));
         }
-        start_windowed_max_filter_period(bbr_state->ExtraACKedFilter, bbr_state->round_count, BBRExtraAckedFilterLen);
+        start_windowed_max_filter_period(bbr_state->extra_acked_filter, bbr_state->round_count, BBRExtraAckedFilterLen);
     }
     else {
         bbr_state->round_start = 0;
@@ -1540,9 +1564,9 @@ static void BBRUpdateMinRTT(picoquic_bbr_state_t* bbr_state, bbr_per_ack_state_t
 
 static void BBRExitProbeRTT(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, uint64_t current_time)
 {
-    BBRResetLowerBounds(bbr_state);
+    BBRResetShortTermModel(bbr_state);
     path_x->rtt_min = bbr_state->min_rtt;
-    if (bbr_state->filled_pipe) {
+    if (bbr_state->full_bw_reached) {
         BBREnterProbeBW(bbr_state, path_x, current_time);
         BBRStartProbeBW_CRUISE(bbr_state);
     }
@@ -1563,20 +1587,12 @@ static void BBRCheckProbeRTTDone(picoquic_bbr_state_t* bbr_state, picoquic_path_
     }
 }
 
-static void BBRHandleProbeRTT(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, bbr_per_ack_state_t * rs, uint64_t current_time)
+static void BBRHandleProbeRTT(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, uint64_t current_time)
 {
     /* Ignore low rate samples during ProbeRTT.*/
-    /* We do not implement:
-    * MarkConnectionAppLimited();
-    * because the app_limited status is maintained as part of app logic.
-    */
-    /* 
-    * testing the bytes in flight when the last ACK was sent,
-    * as they reflect the size of the queue encountered when
-    * measuring the RTT.
-    */
+    picoquic_mark_path_app_limited(path_x);
     if (bbr_state->probe_rtt_done_stamp == 0 &&
-        rs->tx_in_flight <= BBRProbeRTTCwnd(bbr_state, path_x)) {
+        path_x->bytes_in_transit <= BBRProbeRTTCwnd(bbr_state, path_x)) {
         /* Wait for at least ProbeRTTDuration to elapse: */
         bbr_state->probe_rtt_done_stamp =
             current_time + BBRProbeRTTDuration;
@@ -1614,7 +1630,7 @@ static void BBRCheckProbeRTT(picoquic_bbr_state_t* bbr_state, picoquic_path_t * 
         BBRStartRound(bbr_state, path_x);
     }
     if (bbr_state->state == picoquic_bbr_alg_probe_rtt) {
-        BBRHandleProbeRTT(bbr_state, path_x, rs, current_time);
+        BBRHandleProbeRTT(bbr_state, path_x, current_time);
     }
     if (rs->delivered > 0) {
         bbr_state->idle_restart = 0;
@@ -1655,12 +1671,16 @@ static int BBRIsProbingBW(picoquic_bbr_state_t* bbr_state)
 * RTTs and loss */
 static uint64_t BBRInflightWithHeadroom(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x)
 {
-    if (bbr_state->inflight_hi == UINT64_MAX) {
+    if (bbr_state->inflight_longterm == UINT64_MAX) {
         return UINT64_MAX;
     }
 
     /* This diverges from draft-bbr-02, but is correct per feedback from BBR authors. */
-    uint64_t inflight_with_headroom = (uint64_t)((1.0-BBRHeadroom) * ((double)bbr_state->inflight_hi));
+    uint64_t inflight_with_headroom = (uint64_t)((1.0-BBRHeadroom) * ((double)bbr_state->inflight_longterm));
+    if (inflight_with_headroom + path_x->send_mtu > bbr_state->inflight_longterm) {
+        /* Leave room for at least one packet */
+        inflight_with_headroom = (bbr_state->inflight_longterm > path_x->send_mtu) ? bbr_state->inflight_longterm - path_x->send_mtu : 0;
+    }
     if (inflight_with_headroom < (BBRMinPipeCwnd*path_x->send_mtu)) {
         inflight_with_headroom = BBRMinPipeCwnd*path_x->send_mtu;
     }
@@ -1689,18 +1709,18 @@ static void BBRCheckProbeFullBW(picoquic_bbr_state_t* bbr_state, bbr_per_ack_sta
 }
 
 /* Time to transition from UP to DOWN? */
-static int BBRCheckTimeToGoDown(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t* rs, uint64_t current_time)
+static int BBRIsTimeToGoDown(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t* rs, uint64_t current_time)
 {
     int is_time = 0;
 
     BBRCheckProbeFullBW(bbr_state, rs);
-    if (bbr_state->prev_probe_too_high && path_x->bytes_in_transit >= bbr_state->inflight_hi) {
+    if (bbr_state->prev_probe_too_high && path_x->bytes_in_transit >= bbr_state->inflight_longterm) {
         /* The previous probe caused excess losses at that level, do not stay there */
         bbr_state->prev_probe_precautionary = 1;
         is_time = 1;
     }
-    else if (rs->is_cwnd_limited && path_x->cwin >= bbr_state->inflight_hi) {
-        BBRResetProbeFullBW(bbr_state, rs); /* the delivery rate is limited by inflight_hi */
+    else if (rs->is_cwnd_limited && path_x->cwin >= bbr_state->inflight_longterm) {
+        BBRResetProbeFullBW(bbr_state, rs); /* the delivery rate is limited by inflight_longterm */
     }
     else if (bbr_state->full_bw_now) {
         is_time = 1;
@@ -1716,8 +1736,8 @@ static int BBRCheckTimeToGoDown(picoquic_bbr_state_t* bbr_state, picoquic_path_t
     return is_time;
 }
 
-/* Raise inflight_hi slope if appropriate. */
-static void BBRRaiseInflightHiSlope(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x)
+/* Raise inflight_longterm slope if appropriate. */
+static void BBRRaiseInflightLongtermSlope(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x)
 {
     uint64_t growth_this_round = path_x->send_mtu << bbr_state->bw_probe_up_rounds;
     bbr_state->bw_probe_up_rounds = (bbr_state->bw_probe_up_rounds + 1 < 30) ? bbr_state->bw_probe_up_rounds + 1 : 30;
@@ -1725,28 +1745,28 @@ static void BBRRaiseInflightHiSlope(picoquic_bbr_state_t* bbr_state, picoquic_pa
     bbr_state->bw_probe_up_cnt = (up_cnt > 1) ? up_cnt : 1;
 }
 
-/* Increase inflight_hi if appropriate. */
-static void BBRProbeInflightHiUpward(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, bbr_per_ack_state_t * rs)
+/* Increase inflight_longterm if appropriate. */
+static void BBRProbeInflightLongtermUpward(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, bbr_per_ack_state_t * rs)
 {
-    if (!rs->is_cwnd_limited || path_x->cwin < bbr_state->inflight_hi)
+    if (!rs->is_cwnd_limited || path_x->cwin < bbr_state->inflight_longterm)
     {
-        return;  /* not fully using inflight_hi, so don't grow it */
+        return;  /* not fully using inflight_longterm, so don't grow it */
     }
-    bbr_state->bw_probe_up_acks += rs->newly_acked;
-    if (bbr_state->bw_probe_up_acks >= bbr_state->bw_probe_up_cnt*path_x->send_mtu) {
-        uint64_t delta = (bbr_state->bw_probe_up_acks / bbr_state->bw_probe_up_cnt);
-        bbr_state->bw_probe_up_acks -= delta * bbr_state->bw_probe_up_cnt;
-        bbr_state->inflight_hi += delta;
+    bbr_state->bw_probe_up_acked += rs->newly_acked;
+    if (bbr_state->bw_probe_up_acked >= bbr_state->bw_probe_up_cnt*path_x->send_mtu) {
+        uint64_t delta = (bbr_state->bw_probe_up_acked / bbr_state->bw_probe_up_cnt);
+        bbr_state->bw_probe_up_acked -= delta * bbr_state->bw_probe_up_cnt;
+        bbr_state->inflight_longterm += delta;
     }
 
     if (bbr_state->round_start){
-        BBRRaiseInflightHiSlope(bbr_state, path_x);
+        BBRRaiseInflightLongtermSlope(bbr_state, path_x);
     }
 }
 
-/* Track ACK state and update BBR.max_bw window and BBR.inflight_hi.
+/* Track ACK state and update BBR.max_bw window and BBR.inflight_longterm.
  * Returns 1 if it decided a state transition. */
-static int BBRAdaptUpperBounds(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t* rs, uint64_t current_time)
+static int BBRAdaptLongTermModel(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t* rs, uint64_t current_time)
 {
     /*
     picoquic_bbr_acks_probe_starting = 0,
@@ -1759,7 +1779,7 @@ static int BBRAdaptUpperBounds(picoquic_bbr_state_t* bbr_state, picoquic_path_t*
     }
     if (bbr_state->ack_phase == picoquic_bbr_acks_probe_stopping && bbr_state->round_start) {
         /* end of samples from bw probing phase */
-        bbr_state->bw_probe_samples = 0;
+        bbr_state->check_probe_loss = 0;
         bbr_state->ack_phase = picoquic_bbr_acks_probe_feedback;
         if (IsInAProbeBWState(bbr_state)) {
             if (!rs->is_app_limited) {
@@ -1774,22 +1794,22 @@ static int BBRAdaptUpperBounds(picoquic_bbr_state_t* bbr_state, picoquic_path_t*
     }
     if (!CheckInflightTooHigh(bbr_state, path_x, rs, current_time)) {
         /* Loss rate is safe. Adjust upper bounds upward. */
-        if (bbr_state->inflight_hi == UINT64_MAX) {
+        if (bbr_state->inflight_longterm == UINT64_MAX) {
             return 0; /* no upper bounds to raise */
         }
-        if (rs->tx_in_flight > bbr_state->inflight_hi) {
+        if (rs->tx_in_flight > bbr_state->inflight_longterm) {
             /* the bytes in flight at the time the packet was sent did not create a queue. */
-            bbr_state->inflight_hi = rs->tx_in_flight;
+            bbr_state->inflight_longterm = rs->tx_in_flight;
         }
         if (bbr_state->state == picoquic_bbr_alg_probe_bw_up) {
-            BBRProbeInflightHiUpward(bbr_state, path_x, rs);
+            BBRProbeInflightLongtermUpward(bbr_state, path_x, rs);
         }
     }
     return 0;
 }
 
 /* Time to transition from DOWN to CRUISE? */
-static int BBRCheckTimeToCruise(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x)
+static int BBRIsTimeToCruise(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x)
 {
     if (path_x->bytes_in_transit > BBRInflightWithHeadroom(bbr_state, path_x)) {
         return 0; /* not enough headroom */
@@ -1859,8 +1879,8 @@ static int BBRCheckPathSaturated(picoquic_bbr_state_t* bbr_state, picoquic_path_
         bbr_state->prior_cwnd = rs->delivered;
         bbr_state->probe_rtt_done_stamp = 0;
         bbr_state->ack_phase = picoquic_bbr_acks_probe_stopping;
-        bbr_state->MaxBwFilter[0] = rs->delivery_rate;
-        bbr_state->MaxBwFilter[1] = rs->delivery_rate;
+        bbr_state->max_bw_filter[0] = rs->delivery_rate;
+        bbr_state->max_bw_filter[1] = rs->delivery_rate;
         bbr_state->max_bw = rs->delivery_rate;
         bbr_state->full_bw = rs->delivery_rate;
         BBREnterDrain(bbr_state, path_x);
@@ -1930,7 +1950,7 @@ static int BBRHasElapsedInPhase(picoquic_bbr_state_t* bbr_state, uint64_t interv
     return current_time > bbr_state->cycle_stamp + interval;
 }
 
-static int BBRCheckTimeToProbeBW(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, bbr_per_ack_state_t* rs, uint64_t current_time)
+static int BBRIsTimeToProbeBW(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, bbr_per_ack_state_t* rs, uint64_t current_time)
 {
     if (BBRHasElapsedInPhase(bbr_state, bbr_state->bw_probe_wait, current_time) ||
         BBRIsRenoCoexistenceProbeTime(bbr_state, path_x) ||
@@ -1948,8 +1968,8 @@ static void BBRStartProbeBW_DOWN(picoquic_bbr_state_t* bbr_state, picoquic_path_
     bbr_state->pacing_gain = BBRProbeBwDownPacingGain;  /* pace a bit slowly */
     bbr_state->cwnd_gain = BBRProbeBwDownCwndGain;   /* maintain cwnd */
     BBRResetCongestionSignals(bbr_state);
-    bbr_state->bw_probe_up_cnt = UINT32_MAX; /* not growing inflight_hi */
-    if (bbr_state->probe_probe_bw_quickly && BBRExpTest(bbr_state, do_rapid_start)) {
+    bbr_state->bw_probe_up_cnt = UINT32_MAX; /* not growing inflight_longterm */
+    if (bbr_state->bw_probe_quickly && BBRExpTest(bbr_state, do_rapid_start)) {
         BBRPickProbeWaitEarly(bbr_state);
     }
     else {
@@ -1977,9 +1997,9 @@ static void BBRStartProbeBW_REFILL(picoquic_bbr_state_t* bbr_state, picoquic_pat
 {
     bbr_state->pacing_gain = BBRProbeBwRefillPacingGain;  /* pace at rate */
     bbr_state->cwnd_gain = BBRProbeBwRefillCwndGain;   /* maintain cwnd */
-    BBRResetLowerBounds(bbr_state);
+    BBRResetShortTermModel(bbr_state);
     bbr_state->bw_probe_up_rounds = 0;
-    bbr_state->bw_probe_up_acks = 0;
+    bbr_state->bw_probe_up_acked = 0;
     bbr_state->prev_probe_precautionary = 0;
     bbr_state->full_bw = bbr_state->max_bw;
     bbr_state->ack_phase = picoquic_bbr_acks_refilling;
@@ -1998,42 +2018,42 @@ static void BBRStartProbeBW_UP(picoquic_bbr_state_t* bbr_state, picoquic_path_t 
     BBRStartRound(bbr_state, path_x);
     bbr_state->cycle_stamp = current_time; /* start wall clock */
     bbr_state->state = picoquic_bbr_alg_probe_bw_up;
-    BBRRaiseInflightHiSlope(bbr_state, path_x);
+    BBRRaiseInflightLongtermSlope(bbr_state, path_x);
     path_x->is_cca_probing_up = 1;
 }
 
 /* The core state machine logic for ProbeBW: */
 static void BBRUpdateProbeBWCyclePhase(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, bbr_per_ack_state_t * rs, uint64_t current_time)
 {
-    if (!bbr_state->filled_pipe) {
+    if (!bbr_state->full_bw_reached) {
         return;  /* only handling steady-state behavior here */
     }
-    if (BBRAdaptUpperBounds(bbr_state, path_x, rs, current_time)) {
+    if (BBRAdaptLongTermModel(bbr_state, path_x, rs, current_time)) {
         return; /* already decided state transition */
     }
 
     switch (bbr_state->state) {
     case picoquic_bbr_alg_probe_bw_down:
-        if (BBRCheckTimeToProbeBW(bbr_state, path_x, rs, current_time))
+        if (BBRIsTimeToProbeBW(bbr_state, path_x, rs, current_time))
             return; /* already decided state transition */
 #ifdef RTTJitterBufferProbe
         if (BBRCheckPathSaturated(bbr_state, path_x, rs)) {
             return;
         }
 #endif
-        if (BBRCheckTimeToCruise(bbr_state, path_x)) {
+        if (BBRIsTimeToCruise(bbr_state, path_x)) {
             if (15 * bbr_state->max_bw >= 16 * bbr_state->full_bw &&
                 rs->ecn_alpha <= BBRExcessiveEcnCE) {
                 /* still growing? */
                 bbr_state->full_bw = bbr_state->max_bw;    /* record new baseline level */
                 bbr_state->full_bw_count = 0;
-                bbr_state->probe_probe_bw_quickly = 1;
+                bbr_state->bw_probe_quickly = 1;
             }
             else {
                 bbr_state->full_bw_count++;
                 if (bbr_state->full_bw_count > 3 ||
                     rs->ecn_alpha > BBRExcessiveEcnCE) {
-                    bbr_state->probe_probe_bw_quickly = 0;
+                    bbr_state->bw_probe_quickly = 0;
                     bbr_state->full_bw_count = 0;
                 }
             }
@@ -2047,20 +2067,20 @@ static void BBRUpdateProbeBWCyclePhase(picoquic_bbr_state_t* bbr_state, picoquic
             return;
         }
 #endif
-        if (BBRCheckTimeToProbeBW(bbr_state, path_x, rs, current_time))
+        if (BBRIsTimeToProbeBW(bbr_state, path_x, rs, current_time))
             return; /* already decided state transition */
         break;
 
     case picoquic_bbr_alg_probe_bw_refill:
         /* After one round of REFILL, start UP */
         if (bbr_state->round_start) {
-            bbr_state->bw_probe_samples = 1;
+            bbr_state->check_probe_loss = 1;
             BBRStartProbeBW_UP(bbr_state, path_x, rs, current_time);
         }
         break;
 
     case picoquic_bbr_alg_probe_bw_up:
-        if (BBRCheckTimeToGoDown(bbr_state, path_x, rs, current_time)) {
+        if (BBRIsTimeToGoDown(bbr_state, path_x, rs, current_time)) {
             bbr_state->prev_probe_too_high = 0; /* no high loss yet */
             BBRStartProbeBW_DOWN(bbr_state, path_x, current_time);
         }
@@ -2110,7 +2130,7 @@ static void BBRCheckDrain(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path
 static void BBRCheckStartupFullBandwidthGeneric(picoquic_bbr_state_t* bbr_state,
     bbr_per_ack_state_t * rs, double threshold)
 {
-    if (bbr_state->filled_pipe ||
+    if (bbr_state->full_bw_reached ||
         !bbr_state->round_start || rs->is_app_limited) {
         return;  /* no need to check for a full pipe now */
     }
@@ -2123,7 +2143,7 @@ static void BBRCheckStartupFullBandwidthGeneric(picoquic_bbr_state_t* bbr_state,
     }
     bbr_state->full_bw_count++; /* another round w/o much growth */
     if (bbr_state->full_bw_count >= 3) {
-        bbr_state->filled_pipe = 1;
+        bbr_state->full_bw_reached = 1;
     }
 }
 
@@ -2142,15 +2162,15 @@ static void BBRCheckStartupResume(picoquic_bbr_state_t* bbr_state, picoquic_path
     if (bbr_state->state == picoquic_bbr_alg_startup_resume) {
         uint64_t min_rtt = (bbr_state->min_rtt == UINT64_MAX) ? path_x->rtt_sample : bbr_state->min_rtt;
         BBRCheckStartupHighLoss(bbr_state, path_x, rs);
-        if (!bbr_state->filled_pipe && PICOQUIC_BYTES_FROM_RATE(min_rtt, bbr_state->max_bw) > 
+        if (!bbr_state->full_bw_reached && PICOQUIC_BYTES_FROM_RATE(min_rtt, bbr_state->max_bw) > 
             (uint64_t)(BBRStartupResumeIncreaseThreshold * bbr_state->bdp_seed)) {
             BBREnterStartup(bbr_state, path_x);
         }
         else {
             BBRCheckStartupFullBandwidthGeneric(bbr_state, rs, BBRStartupResumeIncreaseThreshold);
-            if (bbr_state->filled_pipe) {
+            if (bbr_state->full_bw_reached) {
                 if (bbr_state->full_bw_count > 0) {
-                    bbr_state->probe_probe_bw_quickly = 1;
+                    bbr_state->bw_probe_quickly = 1;
                     bbr_state->full_bw_count = 0;
                 }
                 BBREnterDrain(bbr_state, path_x);
@@ -2174,7 +2194,7 @@ static void BBRCheckStartupHighLoss(picoquic_bbr_state_t* bbr_state, picoquic_pa
         if (bbr_state->round_start) {
             if (bbr_state->startup_inflight_too_high_in_round &&
                 bbr_state->startup_loss_ranges_in_round + bbr_state->startup_ce_in_round >= BBRStartupFullLossCnt) {
-                bbr_state->filled_pipe = 1;
+                bbr_state->full_bw_reached = 1;
             }
             bbr_state->startup_inflight_too_high_in_round = 0;
             bbr_state->startup_ce_in_round = 0;
@@ -2185,12 +2205,12 @@ static void BBRCheckStartupHighLoss(picoquic_bbr_state_t* bbr_state, picoquic_pa
         /* Exit startup if in recovery, with a loss rate above BBRLossThresh and at least
          * BBRStartupFullLossCnt losses in the round.
          * ECN counts cannot tell adjacent marks from scattered ones: CE marks count as one loss per round, however ACKs group them */
-        if (!bbr_state->filled_pipe && bbr_state->loss_round_start && InLossRecovery(bbr_state) &&
-            bbr_state->loss_events_in_round + bbr_state->ce_in_round >= BBRStartupFullLossCnt &&
+        if (!bbr_state->full_bw_reached && bbr_state->loss_round_start && InLossRecovery(bbr_state) &&
+            bbr_state->loss_events_in_round + bbr_state->is_ce_in_round >= BBRStartupFullLossCnt &&
             IsInflightTooHigh(bbr_state, path_x, rs)) {
-            bbr_state->filled_pipe = 1;
+            bbr_state->full_bw_reached = 1;
             bbr_state->undo_state = picoquic_bbr_alg_startup;
-            bbr_state->inflight_hi = (bbr_state->bdp > bbr_state->inflight_latest) ? bbr_state->bdp : bbr_state->inflight_latest;
+            bbr_state->inflight_longterm = (bbr_state->bdp > bbr_state->inflight_latest) ? bbr_state->bdp : bbr_state->inflight_latest;
         }
     }
 }
@@ -2198,7 +2218,7 @@ static void BBRCheckStartupHighLoss(picoquic_bbr_state_t* bbr_state, picoquic_pa
 static void BBRCheckStartupFullBandwidth(picoquic_bbr_state_t* bbr_state,
     bbr_per_ack_state_t * rs)
 {
-    if (bbr_state->filled_pipe ||
+    if (bbr_state->full_bw_reached ||
         !bbr_state->round_start || rs->is_app_limited) {
         return;  /* no need to check for a full pipe now */
     }
@@ -2213,7 +2233,7 @@ static void BBRCheckStartupFullBandwidth(picoquic_bbr_state_t* bbr_state,
     }
     bbr_state->full_bw_count++; /* another round w/o much growth */
     if (bbr_state->full_bw_count >= 3 || rs->ecn_frac >= BBRExcessiveEcnCE) {
-        bbr_state->filled_pipe = 1;
+        bbr_state->full_bw_reached = 1;
     }
 }
 
@@ -2225,11 +2245,11 @@ static void BBRCheckStartupDone(picoquic_bbr_state_t* bbr_state,
         BBRCheckStartupHighLoss(bbr_state, path_x, rs);
 #ifdef RTTJitterBufferStartup
         if (BBRExpTest(bbr_state, do_early_exit) && bbr_state->min_rtt > PICOQUIC_MINRTT_THRESHOLD && IsRTTTooHigh(bbr_state)) {
-            bbr_state->filled_pipe = 1;
+            bbr_state->full_bw_reached = 1;
         }
 #endif
-        if (bbr_state->filled_pipe) {
-            bbr_state->probe_probe_bw_quickly = 1;
+        if (bbr_state->full_bw_reached) {
+            bbr_state->bw_probe_quickly = 1;
             bbr_state->full_bw_count = 0;
             BBREnterDrain(bbr_state, path_x);
         }
@@ -2247,9 +2267,9 @@ static void BBREnterStartup(picoquic_bbr_state_t* bbr_state, picoquic_path_t* pa
 static void BBRReEnterStartup(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x)
 {
     bbr_state->full_bw = 0;
-    bbr_state->filled_pipe = 0;
+    bbr_state->full_bw_reached = 0;
     bbr_state->full_bw_count = 0;
-    bbr_state->probe_probe_bw_quickly = 1;
+    bbr_state->bw_probe_quickly = 1;
     if (bbr_state->bdp_seed > 0) {
         BBREnterStartupResume(bbr_state);
         path_x->is_cca_probing_up = 1;
@@ -2291,7 +2311,7 @@ static void BBRExitStartupLongRtt(picoquic_bbr_state_t* bbr_state, picoquic_path
     bbr_state->rounds_since_probe_up++;
     bbr_state->round_start = 1;
     /* Set the filled pipe indicator */
-    bbr_state->filled_pipe = 1;
+    bbr_state->full_bw_reached = 1;
     /* Check the RTT measurement for pathological cases */
     if ((bbr_state->rtt_filter.is_init || bbr_state->rtt_filter.sample_current > 0) &&
         bbr_state->min_rtt > 30000000 &&
@@ -2372,7 +2392,7 @@ void BBRSetBdpSeed(picoquic_bbr_state_t* bbr_state, uint64_t bdp_seed)
 /* BBRv3 per loss steps. */
 
 /* At what prefix of packet did losses exceed BBRLossThresh? */
-static uint64_t BBRInflightHiFromLostPacket(bbr_per_ack_state_t * rs, picoquic_per_ack_state_t* packet_state)
+static uint64_t BBRInflightAtLoss(bbr_per_ack_state_t * rs, picoquic_per_ack_state_t* packet_state)
 {
     uint64_t packet_size = packet_state->nb_bytes_newly_lost;
     /* What was in flight before this packet? */
@@ -2387,14 +2407,14 @@ static uint64_t BBRInflightHiFromLostPacket(bbr_per_ack_state_t * rs, picoquic_p
     uint64_t inflight = inflight_prev + (uint64_t)lost_prefix;
     return inflight;
 }
-/* PTO recovery has no fresh ACK rate sample when a repeated loss is declared.
- * Keep this direct cwnd guard scoped to PTO recovery; normal repeat losses
- * still flow through BBRHandleLostPacket() and the inflight_hi model.
+/* RTO recovery has no fresh ACK rate sample when a repeated loss is declared.
+ * Keep this direct cwnd guard scoped to RTO recovery; normal repeat losses
+ * still flow through BBRHandleLostPacket() and the inflight_longterm model.
  */
-static void BBRUpdatePtoRecoveryOnRepeatLoss(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, uint64_t newly_lost)
+static void BBRUpdateRtoRecoveryOnRepeatLoss(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, uint64_t newly_lost)
 {
     if (BBRExpTest(bbr_state, do_packet_conservation) &&
-        path_x->nb_retransmit >= 1 && bbr_state->is_in_recovery && bbr_state->is_pto_recovery) {
+        path_x->nb_retransmit >= 1 && bbr_state->is_in_recovery && bbr_state->is_rto_recovery) {
         if (path_x->cwin > newly_lost) {
             path_x->cwin -= newly_lost;
             if (path_x->cwin < 2 * path_x->send_mtu) {
@@ -2405,53 +2425,39 @@ static void BBRUpdatePtoRecoveryOnRepeatLoss(picoquic_bbr_state_t* bbr_state, pi
 }
 
 /* This is the handling specified in the draft.
-* Timeout losses are still covered by "BBROnRTO"; repeat losses use the
+* There is no reaction to timeout losses; repeat losses use the
 * packet snapshot populated by loss declaration.
  */
 static void BBRHandleLostPacket(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, picoquic_per_ack_state_t* packet_state, uint64_t current_time)
 {
-    if (bbr_state->bw_probe_samples == 0) {
+    if (bbr_state->check_probe_loss == 0) {
         return; /* not a packet sent while probing bandwidth */
     }
     bbr_per_ack_state_t rs = { 0 };
     BBRSetRsFromAckState(path_x, packet_state, &rs);
 
     if (IsInflightTooHigh(bbr_state, path_x, &rs)) {
-        rs.tx_in_flight = BBRInflightHiFromLostPacket(&rs, packet_state);
+        rs.tx_in_flight = BBRInflightAtLoss(&rs, packet_state);
         BBRHandleInflightTooHigh(bbr_state, path_x, &rs, current_time);
     }
-}
-
-static void BBRSaveStateUponLoss(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, uint64_t lost_packet_number)
-{
-    bbr_state->prior_cwnd = BBRSaveCwnd(bbr_state, path_x);
-    bbr_state->undo_state = -1;
-    bbr_state->undo_bw_lo = bbr_state->bw_lo;
-    bbr_state->undo_inflight_lo = bbr_state->inflight_lo;
-    bbr_state->undo_inflight_hi = bbr_state->inflight_hi;
-    bbr_state->undo_first_lost = lost_packet_number;
-    bbr_state->undo_nb_lost = 0;
 }
 
 /* Start a loss round at the first loss, count the losses in the round */
 static void BBRNoteLoss(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, uint64_t lost_packet_number)
 {
-    if (!bbr_state->loss_in_round) {
+    if (!bbr_state->is_loss_in_round) {
         bbr_state->loss_round_delivered = path_x->delivered;
-        BBRSaveStateUponLoss(bbr_state, path_x, lost_packet_number);
     }
-    if (lost_packet_number < bbr_state->undo_first_lost) {
-        bbr_state->undo_first_lost = lost_packet_number;
-    }
-    bbr_state->undo_nb_lost++;
-    bbr_state->loss_in_round = 1;
+    BBRCountLossForUndo(bbr_state, path_x, lost_packet_number);
+    bbr_state->is_undo_needed = 1;
+    bbr_state->is_loss_in_round = 1;
     bbr_state->loss_events_in_round++;
 }
 
 static void BBRUpdateOnLoss(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, picoquic_per_ack_state_t* packet_state, uint64_t current_time)
 {
     BBRNoteLoss(bbr_state, path_x, packet_state->lost_packet_number);
-    BBRUpdatePtoRecoveryOnRepeatLoss(bbr_state, path_x, packet_state->nb_bytes_newly_lost);
+    BBRUpdateRtoRecoveryOnRepeatLoss(bbr_state, path_x, packet_state->nb_bytes_newly_lost);
     BBRHandleLostPacket(bbr_state, path_x, packet_state, current_time);
 }
 
@@ -2596,6 +2602,9 @@ static void picoquic_bbr_notify_ack(
     bbr_per_ack_state_t rs = { 0 };
     BBRSetRsFromAckState(path_x, ack_state, &rs);
     BBRComputeEcnFrac(bbr_state, path_x, &rs);
+    if (!bbr_state->is_pacing_rate_from_rtt && !BBRExpTest(bbr_state, do_slow_initial_pacing)) {
+        BBRInitPacingRate(bbr_state, path_x);
+    }
     BBRUpdateOnACK(bbr_state, path_x, &rs, current_time);
 }
 
@@ -2610,14 +2619,14 @@ static void picoquic_bbr_reset_spurious(picoquic_bbr_state_t* bbr_state, picoqui
     if (path_x->pre_reset.is_valid && pre_reset.min_rtt != UINT64_MAX && pre_reset.min_rtt > 0) {
         bbr_state->min_rtt = pre_reset.min_rtt;
         bbr_state->min_rtt_stamp = current_time;
-        if (pre_reset.filled_pipe && pre_reset.max_bw > 0 && pre_reset.state != picoquic_bbr_alg_startup &&
+        if (pre_reset.full_bw_reached && pre_reset.max_bw > 0 && pre_reset.state != picoquic_bbr_alg_startup &&
             pre_reset.state != picoquic_bbr_alg_startup_long_rtt && pre_reset.state != picoquic_bbr_alg_startup_resume) {
             bbr_state->max_bw = pre_reset.max_bw;
-            memcpy(bbr_state->MaxBwFilter, pre_reset.MaxBwFilter, sizeof(pre_reset.MaxBwFilter));
+            memcpy(bbr_state->max_bw_filter, pre_reset.max_bw_filter, sizeof(pre_reset.max_bw_filter));
             bbr_state->bw = pre_reset.max_bw;
             bbr_state->full_bw = pre_reset.full_bw;
-            bbr_state->inflight_hi = pre_reset.inflight_hi;
-            bbr_state->filled_pipe = 1;
+            bbr_state->inflight_longterm = pre_reset.inflight_longterm;
+            bbr_state->full_bw_reached = 1;
             path_x->is_ssthresh_initialized = 1;
             BBREnterProbeBW(bbr_state, path_x, current_time);
             BBRSetPacingRate(bbr_state);
@@ -2659,20 +2668,15 @@ static void picoquic_bbr_notify(
             break;
         case picoquic_congestion_notification_timeout:
             BBRExitLostFeedback(bbr_state, path_x);
-            /* A PTO is not a proof of congestion. As an extension, use it to detect the end of a suspension */
-            if (BBRExpTest(bbr_state, do_handle_suspension)) {
-                BBROnEnterRTO(bbr_state, path_x, ack_state->lost_packet_number);
-            }
+            /* No reaction to a PTO, but the loss counts if persistent congestion is found spurious */
+            BBRCountLossForUndo(bbr_state, path_x, ack_state->lost_packet_number);
             break;
         case picoquic_congestion_notification_persistent_congestion:
             BBRExitLostFeedback(bbr_state, path_x);
-            /* RFC 9002 7.6 maps to the draft's OnEnterRTO, re-armed for one round trip even during PTO recovery. */
-            bbr_state->is_pto_recovery = 0;
-            BBROnEnterRTO(bbr_state, path_x, picoquic_cc_get_sequence_number(path_x->cnx, path_x));
+            BBROnEnterRTO(bbr_state, path_x, ack_state->lost_packet_number);
             break;
         case picoquic_congestion_notification_spurious_repeat:
-            /* handling of suspension */
-            BBROnSpuriousLoss(bbr_state, path_x, ack_state->lost_packet_number, current_time);
+            BBROnSpuriousLoss(bbr_state, path_x, ack_state->lost_packet_number);
             break;
         case picoquic_congestion_notification_lost_feedback:
             /* Feedback has been lost. It will be restored at the next notification. */
@@ -2735,9 +2739,9 @@ void picoquic_bbr_observe(picoquic_path_t* path_x, uint64_t* cc_state, uint64_t*
     /* Low 8 bits keep the primary BBR state. Higher bits add stable BBR
      * substate flags for qlog/memlog/perflog diagnostics. */
     observed_state |= (((uint64_t)bbr_state->ack_phase) & 0xff) << 8;
-    observed_state |= ((uint64_t)bbr_state->filled_pipe) << 16;
+    observed_state |= ((uint64_t)bbr_state->full_bw_reached) << 16;
     observed_state |= ((uint64_t)bbr_state->is_in_recovery) << 17;
-    observed_state |= ((uint64_t)bbr_state->is_pto_recovery) << 18;
+    observed_state |= ((uint64_t)bbr_state->is_rto_recovery) << 18;
     observed_state |= ((uint64_t)bbr_state->packet_conservation) << 19;
     observed_state |= ((uint64_t)bbr_state->idle_restart) << 20;
 
