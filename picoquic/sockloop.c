@@ -1152,8 +1152,8 @@ int picoquic_sockloop_finish_windows_send(
                 sqmux_sock_ctx->winbuf_w.buf_len = 0;
             }
             else {
-                /* Direct update of cnx_wak_time is OK, as we do not maintain a wae tree for qmux sockets. */
-                sqmux_sock_ctx->cnx->next_wake_time = picoquic_get_quic_time(sqmux_sock_ctx->cnx->quic);
+                picoquic_reinsert_by_wake_time(sqmux_sock_ctx->cnx->quic, sqmux_sock_ctx->cnx,
+                    picoquic_get_quic_time(sqmux_sock_ctx->cnx->quic));
             }
         }
         sqmux_sock_ctx->is_sending = 0;
@@ -2665,14 +2665,14 @@ int picoquic_packet_loop_do_tcp_send(
 #ifdef _WINDOWS
             int last_error = WSAGetLastError();
             if (last_error == WSAEWOULDBLOCK || last_error == WSAEINPROGRESS) {
-                sqmux_sock_ctx->cnx->next_wake_time = current_time;
+                picoquic_reinsert_by_wake_time(sqmux_sock_ctx->cnx->quic, sqmux_sock_ctx->cnx, current_time);
             }
             else {
                 ret = -1;
             }
 #else
             if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
-                sqmux_sock_ctx->cnx->next_wake_time = current_time;
+                picoquic_reinsert_by_wake_time(sqmux_sock_ctx->cnx->quic, sqmux_sock_ctx->cnx, current_time);
             }
             else {
                 ret = -1;
@@ -2689,7 +2689,7 @@ int picoquic_packet_loop_do_tcp_send(
                 sqmux_sock_ctx->send_buffer_length = 0;
             }
             else {
-                sqmux_sock_ctx->cnx->next_wake_time = current_time;
+                picoquic_reinsert_by_wake_time(sqmux_sock_ctx->cnx->quic, sqmux_sock_ctx->cnx, current_time);
             }
         }
     }
