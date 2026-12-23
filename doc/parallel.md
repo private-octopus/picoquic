@@ -3,7 +3,7 @@
 Picoquic was initially designed as a singled threaded module,
 with the assumption that
 deployments requiring higher performance would simply run multiple instances
-of picoquic in multiple parallel processes. Per developper demand, we have
+of picoquic in multiple parallel processes. Per developer demand, we have
 extended it with support for multithread operations:
 
 

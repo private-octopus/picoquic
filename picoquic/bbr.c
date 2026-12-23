@@ -31,9 +31,12 @@
 
 /*
 Implementation of the BBR3 algorithm, tuned for Picoquic.
-Based on https://datatracker.ietf.org/doc/html/draft-cardwell-iccrg-bbr-congestion-control-02,
-which describes BBR2 but incorporates the "bug fixes" that
-differentiate BBR3 from BBR2.
+Initially based on draft-cardwell-iccrg-bbr-congestion-control-02,
+now being aligned with https://datatracker.ietf.org/doc/html/draft-ietf-ccwg-bbr-07.
+The estimation of min_rtt, ProbeRTT, extra_acked and the offload budget follow
+draft-07. The picoquic extensions, most of them described in
+https://datatracker.ietf.org/doc/html/draft-huitema-ccwg-bbr-realtime-00,
+can be turned off with the option "X", see BBRSetOptions.
 
 Early testing showed that BBR startup phase requires several more RTT
 than the Hystart process used in modern versions of Reno or Cubic. BBR
@@ -109,7 +112,6 @@ typedef enum {
 #define BBRRTTJitterBufferLen 7 /* Number of RTT amples retained to filter out jitter */
 #define BBRProbeRTTCwndGain 0.5
 #define BBRProbeRTTDuration 200000 /* 200msec, 200000 microsecs */
-#define BBRProbeRTTInterval 5000000 /* 5 seconds */
 
 #define BBRStartupPacingGain 2.77 /* constant, 4*ln(2), approx 2.77 */
 #define BBRStartupCwndGain 2.0 /* constant */
@@ -131,14 +133,12 @@ typedef enum {
 
 #define BBRAppLimitedRoundsThreshold 3
 
-#define BBRMinRttMarginPercent 5 /* Margin factor of 5% for avoiding firing RTT Probe too often */
 #define BBRLongRttThreshold 250000
 
 #define BBRExcessiveEcnCE 0.2
 
-/* Temporary code, do define a set of BBR flags that
-* turn on and off individual extensions. We want to use that
-* to do "before/after" measurements.
+/* Flags that turn individual picoquic extensions on and off,
+* mostly used to do "before/after" measurements.
  */
 
 #define BBRExperiment on
@@ -155,6 +155,9 @@ typedef struct st_bbr_exp {
     unsigned int do_control_lost : 1;
     unsigned int do_exit_probeBW_up_on_delay : 1;
     unsigned int do_enter_probeBW_after_limited : 1;
+    unsigned int do_exit_on_path_saturated : 1;
+    unsigned int do_long_rtt : 1;
+    unsigned int do_bw_probe_ceiling : 1;
 } bbr_exp;
 #else
 #define BBRExpGate(ctx, test, action) { action; }
@@ -201,10 +204,9 @@ typedef struct st_picoquic_bbr_state_t {
     uint64_t rtt_jitter_buffer[BBRRTTJitterBufferLen];
     uint64_t rtt_jitter_cycle;
     uint64_t rtt_short_term_min;
-    uint64_t rtt_short_term_max;
     uint64_t last_rtt_sample_stamp;
-    int nb_rtt_excess;
 #endif
+    int nb_rtt_excess; /* Number of updates with recent RTT samples all well above min_rtt */
     /* Data volume parameters:*/
     uint64_t bdp; /* estimate of path BDP, bw* min_rtt  -- new part of state in BBRv3 */
     uint64_t extra_acked; /* estimate of ack aggregation on path -- new in BBRv3 */
@@ -233,11 +235,9 @@ typedef struct st_picoquic_bbr_state_t {
 
     /* probertt parameters */
     uint64_t min_rtt_stamp; /* when last min_rtt was obtained. -- new name in BBRv3 */
-    uint64_t probe_rtt_min_delay; /* rtt sample in last interval */
-    uint64_t probe_rtt_min_stamp; /* time when probe_rtt_min_delay was obtained */
+    uint64_t probe_rtt_cwnd; /* cap of the ProbeRTT cwnd, from the min_rtt known before it expired */
     uint64_t probe_rtt_done_stamp;
-    uint64_t min_rtt_margin; /* Margin of error for min RTT, to avoid spurious expiry of probe RTT timer. */
-    unsigned int probe_rtt_expired; /* indicates whether min rtt is due for a refresh */
+    unsigned int min_rtt_expired : 1; /* indicates whether min rtt is due for a refresh */
     unsigned int probe_rtt_round_done;
     unsigned int idle_restart : 1;
 
@@ -473,12 +473,19 @@ static void BBRInitFullPipe(picoquic_bbr_state_t* bbr_state)
 /* Initialization of optional variables defined in text string
 * Syntax:
 * - Single letter options that control the "BBR Experiment"
-*   E: do_early_exit
-*   R: do_rapid_start
-*   H: do_handle_suspension
-*   L: do_control_lost
-*   D: do_exit_probeBW_up_on_delay
-*   A: do_enter_probeBW_after_limited
+*   Extensions defined in draft-huitema-ccwg-bbr-realtime-00:
+*   E: do_early_exit, exit startup if the RTT is too high (section 4.1)
+*   R: do_rapid_start, probe bandwidth sooner after startup (4.2)
+*   H: do_handle_suspension, re-enter startup after a PTO (4.3)
+*   L: do_control_lost, stop sending if feedback is lost (4.4)
+*   D: do_exit_probeBW_up_on_delay (4.5)
+*   A: do_enter_probeBW_after_limited, instead of on new streams (4.6)
+*   Other picoquic extensions, not described in a draft:
+*   P: do_exit_on_path_saturated, drain if the delivery rate collapses
+*   G: do_long_rtt, hystart and longer timers if the RTT is above 250 ms
+*   C: do_bw_probe_ceiling, re-enter startup if the bandwidth grew by 50%
+*   X: turn off all the extensions above, except D: the BBR draft exits
+*      ProbeBW_UP on a bandwidth plateau, which is not implemented yet
 * - Complex options, ends with ':'
 *   T999999999: wifi_shadow_rtt, microseconds
 *   Q99999.999: quantum_ratio, %
@@ -500,6 +507,9 @@ static void BBRSetOptions(picoquic_bbr_state_t* bbr_state)
     bbr_state->exp_flags.do_control_lost = 1;
     bbr_state->exp_flags.do_exit_probeBW_up_on_delay = 1;
     bbr_state->exp_flags.do_enter_probeBW_after_limited = 1;
+    bbr_state->exp_flags.do_exit_on_path_saturated = 1;
+    bbr_state->exp_flags.do_long_rtt = 1;
+    bbr_state->exp_flags.do_bw_probe_ceiling = 1;
 #endif
 
     if (x != NULL) {
@@ -526,6 +536,21 @@ static void BBRSetOptions(picoquic_bbr_state_t* bbr_state)
             case 'A':
                 bbr_state->exp_flags.do_enter_probeBW_after_limited = 0;
                 break;
+            case 'P':
+                bbr_state->exp_flags.do_exit_on_path_saturated = 0;
+                break;
+            case 'G':
+                bbr_state->exp_flags.do_long_rtt = 0;
+                break;
+            case 'C':
+                bbr_state->exp_flags.do_bw_probe_ceiling = 0;
+                break;
+            case 'X': {
+                unsigned int exit_on_delay = bbr_state->exp_flags.do_exit_probeBW_up_on_delay;
+                memset(&bbr_state->exp_flags, 0, sizeof(bbr_exp));
+                bbr_state->exp_flags.do_exit_probeBW_up_on_delay = exit_on_delay;
+                break;
+            }
 #endif
             case 'T': {
                 /* Reading digits into an uint64_t  */
@@ -635,9 +660,8 @@ static void BBROnInit(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, 
 #ifdef RTTJitterBuffer
     BBRResetRTTJitterBuffer(bbr_state, bbr_state->min_rtt, current_time);
 #endif
-    bbr_state->probe_rtt_min_stamp = current_time;
-    bbr_state->probe_rtt_min_delay = bbr_state->min_rtt;
     bbr_state->min_rtt_stamp = current_time;
+    bbr_state->probe_rtt_cwnd = UINT64_MAX;
     bbr_state->extra_acked_interval_start = current_time;
     bbr_state->extra_acked_delivered = 0;
     if (bbr_state->quantum_ratio == 0) {
@@ -741,6 +765,9 @@ static void BBRBoundCwndForModel(picoquic_bbr_state_t* bbr_state, picoquic_path_
 static uint64_t BBRProbeRTTCwnd(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x)
 {
     uint64_t probe_rtt_cwnd = BBRBDPMultiple( bbr_state, BBRProbeRTTCwndGain);
+    if (probe_rtt_cwnd > bbr_state->probe_rtt_cwnd) {
+        probe_rtt_cwnd = bbr_state->probe_rtt_cwnd;
+    }
     if (probe_rtt_cwnd < BBRMinPipeCwnd * path_x->send_mtu) {
         probe_rtt_cwnd = BBRMinPipeCwnd * path_x->send_mtu;
     }
@@ -949,14 +976,20 @@ static uint64_t BBRBDPMultiple(picoquic_bbr_state_t* bbr_state, double gain)
     return BBRBDPMultipleWithBw(bbr_state, gain, bbr_state->bw);
 }
 
-static void BBRUpdateOffloadBudget(picoquic_bbr_state_t* bbr_state)
+/* QUIC offload budget: one quantum, plus the data sent while the peer holds its ACK if we asked for fewer ACKs */
+static void BBRUpdateOffloadBudget(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x)
 {
-    bbr_state->offload_budget = 3 * bbr_state->send_quantum;
+    bbr_state->offload_budget = bbr_state->send_quantum;
+    if (path_x->cnx->is_ack_frequency_negotiated) {
+        uint64_t ack_threshold = path_x->cnx->ack_gap_local * path_x->send_mtu;
+        uint64_t ack_delay_data = PICOQUIC_BYTES_FROM_RATE(path_x->cnx->max_ack_delay_local, bbr_state->max_bw);
+        bbr_state->offload_budget += (ack_threshold < ack_delay_data) ? ack_threshold : ack_delay_data;
+    }
 }
 
 static uint64_t BBRQuantizationBudget(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, uint64_t inflight)
 {
-    BBRUpdateOffloadBudget(bbr_state);
+    BBRUpdateOffloadBudget(bbr_state, path_x);
     if (inflight < bbr_state->offload_budget) {
         inflight = bbr_state->offload_budget;
     }
@@ -1290,6 +1323,10 @@ static void BBRUpdateRound(picoquic_bbr_state_t* bbr_state, picoquic_path_t * pa
         bbr_state->round_count++;
         bbr_state->rounds_since_probe_up++;
         bbr_state->round_start = 1;
+        if (!bbr_state->filled_pipe) {
+            /* In Startup, just remember 1 round */
+            memset(bbr_state->ExtraACKedFilter, 0, sizeof(bbr_state->ExtraACKedFilter));
+        }
         start_windowed_max_filter_period(bbr_state->ExtraACKedFilter, bbr_state->round_count, BBRExtraAckedFilterLen);
     }
     else {
@@ -1333,16 +1370,6 @@ static int BBROnTransmit(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_
 
 /* ProbeRTT processes for BBv3 */
 
-/* Adapt RTT min margin based on packet transmission time */
-static void BBRAdaptMinRttMargin(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x)
-{
-    uint64_t margin = ((bbr_state->min_rtt * BBRMinRttMarginPercent) / 100);
-    if (bbr_state->max_bw > 0) {
-        margin += 2 * path_x->send_mtu * 1000000 / bbr_state->max_bw;
-    }
-    bbr_state->min_rtt_margin = margin;
-}
-
 #ifdef RTTJitterBuffer
 static void BBRUpdateRTTJitterBuffer(picoquic_bbr_state_t* bbr_state, bbr_per_ack_state_t * rs, uint64_t current_time)
 {
@@ -1351,13 +1378,9 @@ static void BBRUpdateRTTJitterBuffer(picoquic_bbr_state_t* bbr_state, bbr_per_ac
         bbr_state->rtt_jitter_cycle++;
         bbr_state->last_rtt_sample_stamp = current_time;
         bbr_state->rtt_short_term_min = UINT64_MAX;
-        bbr_state->rtt_short_term_max = 0;
         for (unsigned int i = 0; i < BBRRTTJitterBufferLen; i++) {
             if (i >= bbr_state->rtt_jitter_cycle) {
                 break;
-            }
-            if (bbr_state->rtt_jitter_buffer[i] > bbr_state->rtt_short_term_max) {
-                bbr_state->rtt_short_term_max = bbr_state->rtt_jitter_buffer[i];
             }
             if (bbr_state->rtt_jitter_buffer[i] < bbr_state->rtt_short_term_min) {
                 bbr_state->rtt_short_term_min = bbr_state->rtt_jitter_buffer[i];
@@ -1371,51 +1394,12 @@ static void BBRResetRTTJitterBuffer(picoquic_bbr_state_t* bbr_state,  uint64_t r
     bbr_state->rtt_jitter_cycle = 0;
     bbr_state->last_rtt_sample_stamp = current_time;
     bbr_state->rtt_short_term_min = rtt_init_value;
-    bbr_state->rtt_short_term_max = rtt_init_value;
-    bbr_state->probe_rtt_min_delay = rtt_init_value;
     bbr_state->nb_rtt_excess = 0;
 }
 
-static void BBRUpdateMinRTT(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t * rs, uint64_t current_time)
+/* Count the updates for which even the shortest of the last RTT samples is well above min_rtt: that is a queue, not jitter */
+static void BBRUpdateRTTExcess(picoquic_bbr_state_t* bbr_state)
 {
-    BBRAdaptMinRttMargin(bbr_state, path_x);
-    /* maintain filter of last BBRRTTJitterBufferLen samples, to handle jitter */
-    BBRUpdateRTTJitterBuffer(bbr_state, rs, current_time);
-    /* Compute the BBR expired limit */
-    if (bbr_state->min_rtt < UINT64_MAX) {
-        if (bbr_state->min_rtt <= BBRLongRttThreshold) {
-            bbr_state->probe_rtt_expired =
-                current_time > bbr_state->probe_rtt_min_stamp + BBRProbeRTTInterval;
-        }
-        else {
-            bbr_state->probe_rtt_expired =
-                current_time > bbr_state->probe_rtt_min_stamp + bbr_state->min_rtt * 100;
-        }
-    }
-    /* Update min rtt */
-    if (bbr_state->rtt_short_term_max < bbr_state->probe_rtt_min_delay ||
-            bbr_state->probe_rtt_expired ||
-            bbr_state->rtt_jitter_cycle < BBRRTTJitterBufferLen) {
-        bbr_state->probe_rtt_min_delay = bbr_state->rtt_short_term_max;
-        bbr_state->probe_rtt_min_stamp = current_time;
-    }
-    else {
-        /* Deviation from BBRv3: test whether the new measurment does not differ from min_rtt
-         * by more than a "margin of error, and in that case delay the need to reevaluate min_rtt */
-        if (bbr_state->rtt_short_term_min < (bbr_state->min_rtt + bbr_state->min_rtt_margin)) {
-            bbr_state->probe_rtt_min_stamp = current_time;
-            bbr_state->min_rtt_stamp = current_time;
-        }
-    }
-    int min_rtt_expired =
-        current_time > bbr_state->min_rtt_stamp + BBRMinRTTFilterLen;
-    if (bbr_state->probe_rtt_min_delay < bbr_state->min_rtt ||
-        min_rtt_expired ||
-        bbr_state->rtt_jitter_cycle < BBRRTTJitterBufferLen) {
-        bbr_state->min_rtt = bbr_state->probe_rtt_min_delay;
-        bbr_state->min_rtt_stamp = bbr_state->probe_rtt_min_stamp;
-    }
-
     if (bbr_state->rtt_short_term_min > bbr_state->min_rtt && bbr_state->min_rtt > PICOQUIC_MINRTT_THRESHOLD)
     {
         uint64_t delta_max = PICOQUIC_MINRTT_MARGIN + bbr_state->min_rtt / 4;
@@ -1427,53 +1411,40 @@ static void BBRUpdateMinRTT(picoquic_bbr_state_t* bbr_state, picoquic_path_t* pa
     {
         bbr_state->nb_rtt_excess = 0;
     }
-
 }
 
 static int IsRTTTooHigh(picoquic_bbr_state_t* bbr_state)
 {
     return (bbr_state->nb_rtt_excess > BBRRTTJitterBufferLen);
 }
-#else
-static void BBRUpdateMinRTT(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t * rs, uint64_t current_time)
-{
-    BBRAdaptMinRttMargin(bbr_state, path_x);
-    /* Compute the BBR expired limit */
-    if (bbr_state->min_rtt < UINT64_MAX) {
-        if (bbr_state->min_rtt <= BBRLongRttThreshold) {
-            bbr_state->probe_rtt_expired =
-                current_time > bbr_state->probe_rtt_min_stamp + BBRProbeRTTInterval;
-        }
-        else {
-            bbr_state->probe_rtt_expired =
-                current_time > bbr_state->probe_rtt_min_stamp + bbr_state->min_rtt * 100;
-        }
-    }
-
-    if (rs->rtt_sample >= 0 && 
-       ( rs->rtt_sample < bbr_state->probe_rtt_min_delay ||
-            bbr_state->probe_rtt_expired)) {
-        /* Update min rtt */
-        bbr_state->probe_rtt_min_delay = rs->rtt_sample;
-        bbr_state->probe_rtt_min_stamp = current_time;
-    }
-    else {
-        /* Deviation from BBRv3: test whether the new measurment does not differ from min_rtt
-        * by more than a "margin of error, and in that case delay the need to reevaluate min_rtt */
-        if (rs->rtt_sample < (bbr_state->min_rtt + bbr_state->min_rtt_margin)) {
-            bbr_state->probe_rtt_min_stamp = current_time;
-            bbr_state->min_rtt_stamp = current_time;
-        }
-    }
-    int min_rtt_expired =
-        current_time > bbr_state->min_rtt_stamp + BBRMinRTTFilterLen;
-    if (bbr_state->probe_rtt_min_delay < bbr_state->min_rtt ||
-        min_rtt_expired) {
-        bbr_state->min_rtt = bbr_state->probe_rtt_min_delay;
-        bbr_state->min_rtt_stamp = bbr_state->probe_rtt_min_stamp;
-    }
-}
 #endif
+
+/* As in the BBR specification, min_rtt is the minimum of the raw samples: filtering out jitter would let a delay spike lock a high value. */
+static void BBRUpdateMinRTT(picoquic_bbr_state_t* bbr_state, bbr_per_ack_state_t * rs, uint64_t current_time)
+{
+    bbr_state->min_rtt_expired = 0;
+    if (bbr_state->min_rtt < UINT64_MAX) {
+        uint64_t filter_len = BBRMinRTTFilterLen;
+
+        if (BBRExpTest(bbr_state, do_long_rtt) && bbr_state->min_rtt > BBRLongRttThreshold) {
+            /* Extension: spend at most a few percent of the time in ProbeRTT on long delay paths */
+            filter_len = 100 * bbr_state->min_rtt;
+        }
+        bbr_state->min_rtt_expired = current_time > bbr_state->min_rtt_stamp + filter_len;
+    }
+    if (bbr_state->min_rtt_expired) {
+        /* Use the old min_rtt, because the next sample may include a queue */
+        bbr_state->probe_rtt_cwnd = BBRBDPMultiple(bbr_state, BBRProbeRTTCwndGain);
+    }
+    if (rs->rtt_sample > 0 && (rs->rtt_sample < bbr_state->min_rtt || bbr_state->min_rtt_expired)) {
+        bbr_state->min_rtt = rs->rtt_sample;
+        bbr_state->min_rtt_stamp = current_time;
+    }
+#ifdef RTTJitterBuffer
+    BBRUpdateRTTJitterBuffer(bbr_state, rs, current_time);
+    BBRUpdateRTTExcess(bbr_state);
+#endif
+}
 
 static void BBRExitProbeRTT(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, uint64_t current_time)
 {
@@ -1494,7 +1465,7 @@ static void BBRCheckProbeRTTDone(picoquic_bbr_state_t* bbr_state, picoquic_path_
         current_time > bbr_state->probe_rtt_done_stamp)
     {
         /* schedule next ProbeRTT: */
-        bbr_state->probe_rtt_min_stamp = current_time;
+        bbr_state->min_rtt_stamp = current_time;
         path_x->cwin = BBRRestoreCwnd(bbr_state, path_x);
         BBRExitProbeRTT(bbr_state, path_x, current_time);
     }
@@ -1542,11 +1513,10 @@ static void BBREnterProbeRTT(picoquic_bbr_state_t* bbr_state, picoquic_path_t * 
 static void BBRCheckProbeRTT(picoquic_bbr_state_t* bbr_state, picoquic_path_t * path_x, bbr_per_ack_state_t * rs, uint64_t current_time)
 {
     if (bbr_state->state != picoquic_bbr_alg_probe_rtt &&
-        bbr_state->probe_rtt_expired &&
+        bbr_state->min_rtt_expired &&
         !bbr_state->idle_restart) {
-        BBREnterProbeRTT(bbr_state, path_x);
-        bbr_state->min_rtt = rs->rtt_sample;
         bbr_state->prior_cwnd = BBRSaveCwnd(bbr_state, path_x);
+        BBREnterProbeRTT(bbr_state, path_x);
         bbr_state->probe_rtt_done_stamp = 0;
         bbr_state->ack_phase = picoquic_bbr_acks_probe_stopping;
         BBRStartRound(bbr_state, path_x);
@@ -1692,7 +1662,7 @@ static void BBRPickProbeWait(picoquic_bbr_state_t* bbr_state)
         (uint32_t)BBRRandomIntBetween(bbr_state, 0, 1); /* 0 or 1 */
     
     /* Decide the random wall clock bound for wait: */
-    if (bbr_state->min_rtt < BBRLongRttThreshold) {
+    if (bbr_state->min_rtt < BBRLongRttThreshold || !BBRExpTest(bbr_state, do_long_rtt)) {
         bbr_state->bw_probe_wait =
             2000000 + BBRRandomIntBetween(bbr_state, 0, 1000000); /* 0..1 sec, in usec */
     }
@@ -1728,7 +1698,8 @@ static uint64_t BBRTargetInflight(picoquic_bbr_state_t* bbr_state, picoquic_path
 #ifdef RTTJitterBufferProbe
 static int BBRCheckPathSaturated(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t * rs)
 {
-    if (IsInAProbeBWState(bbr_state) &&
+    if (BBRExpTest(bbr_state, do_exit_on_path_saturated) &&
+        IsInAProbeBWState(bbr_state) &&
         rs->rtt_sample > 2*bbr_state->min_rtt &&
         bbr_state->rounds_since_probe_up >= 1 &&
         bbr_state->pacing_rate > 3 * rs->delivery_rate &&
@@ -1947,7 +1918,7 @@ static void BBRUpdateProbeBWCyclePhase(picoquic_bbr_state_t* bbr_state, picoquic
         return;
     }
     /* Only in probe BW states, if BW > ceiling, enter startup */
-    if (bbr_state->bw > bbr_state->bw_probe_ceiling) {
+    if (BBRExpTest(bbr_state, do_bw_probe_ceiling) && bbr_state->bw > bbr_state->bw_probe_ceiling) {
         BBRReEnterStartup(bbr_state, path_x);
     }
 }
@@ -2092,7 +2063,7 @@ static void BBRCheckStartupDone(picoquic_bbr_state_t* bbr_state,
         BBRCheckStartupFullBandwidth(bbr_state, rs);
         BBRCheckStartupHighLoss(bbr_state, path_x, rs);
 #ifdef RTTJitterBufferStartup
-        if (bbr_state->min_rtt > PICOQUIC_MINRTT_THRESHOLD && IsRTTTooHigh(bbr_state)) {
+        if (BBRExpTest(bbr_state, do_early_exit) && bbr_state->min_rtt > PICOQUIC_MINRTT_THRESHOLD && IsRTTTooHigh(bbr_state)) {
             bbr_state->filled_pipe = 1;
         }
 #endif
@@ -2180,6 +2151,7 @@ void BBRCheckStartupLongRtt(picoquic_bbr_state_t* bbr_state, picoquic_path_t* pa
 {
     if ((bbr_state->state == picoquic_bbr_alg_startup ||
         bbr_state->state == picoquic_bbr_alg_startup_resume) &&
+        BBRExpTest(bbr_state, do_long_rtt) &&
         path_x->rtt_min > BBRLongRttThreshold) {
         BBREnterStartupLongRTT(bbr_state, path_x);
     }
@@ -2360,7 +2332,7 @@ static void BBRUpdateModelAndState(picoquic_bbr_state_t* bbr_state, picoquic_pat
     BBRCheckRecovery(bbr_state, path_x, rs, current_time);
     BBRCheckDrain(bbr_state, path_x, current_time);
     BBRUpdateProbeBWCyclePhase(bbr_state, path_x, rs, current_time);
-    BBRUpdateMinRTT(bbr_state, path_x, rs, current_time);
+    BBRUpdateMinRTT(bbr_state, rs, current_time);
     BBRCheckProbeRTT(bbr_state, path_x, rs, current_time);
     BBRAdvanceLatestDeliverySignals(bbr_state, rs);
     BBRAdvanceEcnFrac(bbr_state, path_x, rs);
@@ -2451,8 +2423,6 @@ static void picoquic_bbr_reset_spurious(picoquic_bbr_state_t* bbr_state, picoqui
     if (path_x->pre_reset.is_valid && pre_reset.min_rtt != UINT64_MAX && pre_reset.min_rtt > 0) {
         bbr_state->min_rtt = pre_reset.min_rtt;
         bbr_state->min_rtt_stamp = current_time;
-        bbr_state->probe_rtt_min_delay = pre_reset.min_rtt;
-        bbr_state->probe_rtt_min_stamp = current_time;
         if (pre_reset.filled_pipe && pre_reset.max_bw > 0 && pre_reset.state != picoquic_bbr_alg_startup &&
             pre_reset.state != picoquic_bbr_alg_startup_long_rtt && pre_reset.state != picoquic_bbr_alg_startup_resume) {
             bbr_state->max_bw = pre_reset.max_bw;

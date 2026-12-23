@@ -1324,19 +1324,26 @@ int picoqmux_prepare_packets(picoquic_cnx_t* cnx, uint64_t current_time, uint8_t
         ret = picoqmux_send_handshake(cnx, send_buffer, send_buffer_max, send_length);
     }
     if (ret == 0) {
+        uint64_t next_wake_time = cnx->next_wake_time;
+
         if (*send_length > 0) {
             /* something sent. Notice progress. */
             cnx->latest_progress_time = current_time;
-            cnx->next_wake_time = current_time;
+            next_wake_time = current_time;
             SET_LAST_WAKE(cnx->quic, PICOQUIC_SENDER);
         }
         else if (cnx->idle_timeout > 0) {
-            picoqmux_check_idle_timer(cnx, current_time, &cnx->next_wake_time);
+            picoqmux_check_idle_timer(cnx, current_time, &next_wake_time);
         }
         else {
-            cnx->next_wake_time = UINT64_MAX;
+            next_wake_time = UINT64_MAX;
             SET_LAST_WAKE(cnx->quic, PICOQUIC_SENDER);
         }
+        picoquic_reinsert_by_wake_time(cnx->quic, cnx, next_wake_time);
+    }
+    else {
+        /* The prepare functions write next_wake_time directly: restore the wake tree order */
+        picoquic_reinsert_by_wake_time(cnx->quic, cnx, cnx->next_wake_time);
     }
     return ret;
 }
@@ -1383,7 +1390,7 @@ int picoqmux_incoming_packets(picoquic_cnx_t* cnx, uint64_t current_time,
     else if (ret == 0) {
         /* something received. Notice progress. */
         cnx->latest_progress_time = current_time;
-        cnx->next_wake_time = current_time;
+        picoquic_reinsert_by_wake_time(cnx->quic, cnx, current_time);
         SET_LAST_WAKE(cnx->quic, PICOQUIC_QMUX);
     }
 

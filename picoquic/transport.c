@@ -1135,6 +1135,11 @@ int picoquic_receive_transport_extensions(picoquic_cnx_t* cnx, int extension_mod
         cnx->remote_parameters.is_reset_stream_at_enabled &&
         cnx->local_parameters.is_reset_stream_at_enabled;
 
+    /* Datagrams queued before the peer limit was known may exceed it */
+    if (ret == 0 && cnx->first_datagram != NULL) {
+        picoquic_drop_queued_datagrams_too_long(cnx);
+    }
+
     *consumed = byte_index;
 
     return ret;

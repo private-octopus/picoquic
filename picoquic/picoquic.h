@@ -1307,6 +1307,7 @@ int picoquic_set_socket_fn(picoquic_quic_t* quic, picoquic_create_socket_fn sock
  * "picoquic_get_next_wake_delay" and then let the quic context poll the 
  * right connection by calling picoquic_prepare_next_packet_ex.
  */
+/* Key rotation applies to QUIC connections only: it returns PICOQUIC_ERROR_KEY_ROTATION_NOT_READY for QMux connections. */
 int picoquic_start_key_rotation(picoquic_cnx_t * cnx);
 picoquic_quic_t* picoquic_get_quic_ctx(picoquic_cnx_t* cnx);
 picoquic_cnx_t* picoquic_get_first_cnx(picoquic_quic_t* quic);
