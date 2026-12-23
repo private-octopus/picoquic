@@ -14127,7 +14127,7 @@ int multi_segment_test(void)
         1050000,
         1250000,
         1350000,
-        1280000,
+        1320000,
         1050000
     };
     /* bbr1 uses the Hystart startup at this 70 ms RTT */

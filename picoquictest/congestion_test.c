@@ -466,7 +466,7 @@ static int bbr_extension_test_one(char const* cc_option, uint64_t max_completion
 
 int bbr_extension_test(void)
 {
-    char const* cc_options[3] = { NULL, "X", "ERHLAPGC" };
+    char const* cc_options[3] = { NULL, "X", "ERHLDAPGCKNWF" };
     uint64_t completion_time[3] = { 0, 0, 0 };
     int ret = 0;
 
