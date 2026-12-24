@@ -914,6 +914,238 @@ int picomask_migration_datagram_test(void)
     return ret;
 }
 
+/* Find the first connect-udp stream of the client in the proxy, NULL if it was deleted */
+static h3zero_stream_ctx_t* picomask_test_proxy_stream(picomask_test_ctx_t* pt_ctx)
+{
+    picoquic_cnx_t* cnx_p = picoquic_get_first_cnx(pt_ctx->quic[1]);
+    h3zero_callback_ctx_t* h3_ctx = (cnx_p == NULL) ? NULL : (h3zero_callback_ctx_t*)picoquic_get_callback_context(cnx_p);
+
+    return (h3_ctx == NULL) ? NULL : h3zero_find_stream(h3_ctx, 0);
+}
+
+/* Returns 1 once the proxy has released the association of the connect-udp stream */
+static int picomask_proxy_released(picomask_test_ctx_t* pt_ctx)
+{
+    int ret = picomask_proxy_broken(pt_ctx);
+
+    if (ret == 0) {
+        h3zero_stream_ctx_t* stream_ctx = picomask_test_proxy_stream(pt_ctx);
+        ret = (stream_ctx == NULL || stream_ctx->path_callback_ctx == NULL) ? 1 : 0;
+    }
+    return ret;
+}
+
+/* Returns 1 once the proxy has deleted the connect-udp stream */
+static int picomask_proxy_stream_gone(picomask_test_ctx_t* pt_ctx)
+{
+    int ret = picomask_proxy_broken(pt_ctx);
+
+    if (ret == 0 && picomask_test_proxy_stream(pt_ctx) == NULL) {
+        ret = 1;
+    }
+    return ret;
+}
+
+/* The client closes the connect-udp stream with a reset (issue 2500) or a FIN, and datagrams still arrive for
+ * that stream. The proxy drops them and closes the stream, then the client reaches the target on a new stream. */
+static int picomask_close_datagram_test_one(int is_reset)
+{
+    int ret = 0;
+    uint8_t frames[256];
+    uint8_t* bytes = NULL;
+    picomask_test_ctx_t* pt_ctx = picomask_test_config();
+
+    if (pt_ctx == NULL) {
+        ret = -1;
+    }
+    else {
+        ret = picomask_test_establish(pt_ctx);
+    }
+    if (ret == 0) {
+        picomask_udp_ctx_t* udp_ctx = picoquic_test_get_udp_ctx(pt_ctx);
+
+        if (udp_ctx == NULL || udp_ctx->h3_stream == NULL || udp_ctx->h3_stream->stream_id != 0 ||
+            (bytes = picomask_test_format_datagram(frames, frames + sizeof(frames), udp_ctx)) == NULL) {
+            DBG_PRINTF("%s", "No connect-udp stream.\n");
+            ret = -1;
+        }
+        else if (is_reset) {
+            ret = h3zero_reset_stream(pt_ctx->cnx_to_proxy, udp_ctx->h3_stream, H3ZERO_REQUEST_CANCELLED);
+        }
+        else {
+            ret = picoquic_add_to_stream_with_ctx(pt_ctx->cnx_to_proxy, 0, NULL, 0, 1, udp_ctx->h3_stream);
+        }
+    }
+    if (ret == 0) {
+        ret = picomask_test_loop(pt_ctx, picomask_proxy_released);
+    }
+    if (ret == 0) {
+        picoquic_cnx_t* cnx_p = picoquic_get_first_cnx(pt_ctx->quic[1]);
+        h3zero_stream_ctx_t* stream_ctx = picomask_test_proxy_stream(pt_ctx);
+
+        if (stream_ctx == NULL) {
+            DBG_PRINTF("%s", "The stream was deleted before the datagram arrived.\n");
+            ret = -1;
+        }
+        else {
+            ret = picoquic_decode_frames(cnx_p, cnx_p->path[0], frames, (size_t)(bytes - frames), NULL, picoquic_epoch_1rtt,
+                (struct sockaddr*)&pt_ctx->addr[0], (struct sockaddr*)&pt_ctx->addr[1], 0, 0, NULL, pt_ctx->simulated_time);
+        }
+        if (ret == 0) {
+            /* Same thing if the datagram is passed directly to the callback */
+            ret = picomask_callback(cnx_p, frames, (size_t)(bytes - frames), picohttp_callback_post_datagram, stream_ctx, NULL);
+        }
+        if (ret == 0 && h3zero_find_stream_prefix((h3zero_callback_ctx_t*)picoquic_get_callback_context(cnx_p), 0) != NULL) {
+            DBG_PRINTF("%s", "The proxy still routes datagrams to the stream.\n");
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        ret = picomask_test_loop(pt_ctx, picomask_proxy_stream_gone);
+    }
+    if (ret == 0) {
+        ret = picomask_test_loop(pt_ctx, picomask_target_ready);
+    }
+    if (pt_ctx != NULL) {
+        picomask_test_delete(pt_ctx);
+    }
+    return ret;
+}
+
+int picomask_reset_datagram_test(void)
+{
+    return picomask_close_datagram_test_one(1);
+}
+
+int picomask_fin_datagram_test(void)
+{
+    return picomask_close_datagram_test_one(0);
+}
+
+/* Returns 1 once the proxy has refused the target */
+static int picomask_target_refused(picomask_test_ctx_t* pt_ctx)
+{
+    int ret = picomask_proxy_broken(pt_ctx);
+    picomask_udp_ctx_t* udp_ctx = picoquic_test_get_udp_ctx(pt_ctx);
+
+    if (ret == 0 && udp_ctx != NULL && udp_ctx->is_refused) {
+        ret = 1;
+    }
+    return ret;
+}
+
+/* Submit a packet to the target, and verify that it was dropped or that it opened the expected stream */
+static int picomask_test_refused_packet(picomask_test_ctx_t* pt_ctx, uint64_t current_time, uint64_t expected_next_stream_id)
+{
+    uint8_t packet[64] = { 0 };
+    size_t length = sizeof(packet);
+    size_t msg_size = 0;
+    int if_index = PICOQUIC_RESERVED_IF_INDEX;
+    int ret = picomask_intercept(pt_ctx->quic[0], pt_ctx->client_app_ctx, current_time, packet, &length, &msg_size,
+        &pt_ctx->addr[2], &pt_ctx->addr[0], &if_index);
+
+    if (ret == 0 && (length != 0 ||
+        picoquic_get_next_local_stream_id(pt_ctx->cnx_to_proxy, 0) != expected_next_stream_id)) {
+        DBG_PRINTF("Unexpected next stream: %" PRIu64, picoquic_get_next_local_stream_id(pt_ctx->cnx_to_proxy, 0));
+        ret = -1;
+    }
+    return ret;
+}
+
+/* The proxy refuses the target. The client drops the packets sent to that target during the
+ * idle timeout, then tries again. The second refusal carries a body. */
+int picomask_refused_test(void)
+{
+    int ret = 0;
+    picomask_test_ctx_t* pt_ctx = picomask_test_config();
+
+    if (pt_ctx == NULL) {
+        ret = -1;
+    }
+    else {
+        pt_ctx->path_template = "/no_such_path?h={target_host}&p={target_port}";
+        ret = picomask_test_cnx_create(pt_ctx, 0);
+    }
+    if (ret == 0) {
+        picoquic_start_client_cnx(pt_ctx->cnx_to_proxy);
+        ret = picomask_test_loop(pt_ctx, picomask_proxy_ready);
+    }
+    if (ret == 0) {
+        ret = picomask_test_target_cnx_create(pt_ctx);
+    }
+    if (ret == 0) {
+        ret = picomask_test_loop(pt_ctx, picomask_target_refused);
+    }
+    if (ret == 0) {
+        uint64_t retry_time = picoquic_test_get_udp_ctx(pt_ctx)->refused_time + pt_ctx->cnx_to_proxy->idle_timeout;
+
+        if ((ret = picomask_test_refused_packet(pt_ctx, retry_time - 1, 4)) == 0) {
+            ret = picomask_test_refused_packet(pt_ctx, retry_time, 8);
+        }
+    }
+    if (ret == 0) {
+        uint8_t buffer[256];
+        uint8_t* bytes = h3zero_create_error_frame(&buffer[2], buffer + sizeof(buffer), "403", H3ZERO_USER_AGENT_STRING);
+
+        if (bytes == NULL || bytes - &buffer[2] > 63 || picomask_target_refused(pt_ctx) != 0) {
+            ret = -1;
+        }
+        else {
+            buffer[0] = h3zero_frame_header;
+            buffer[1] = (uint8_t)(bytes - &buffer[2]);
+            *bytes++ = h3zero_frame_data;
+            *bytes++ = 2;
+            *bytes++ = 'n';
+            *bytes++ = 'o';
+            ret = h3zero_callback(pt_ctx->cnx_to_proxy, 4, buffer, (size_t)(bytes - buffer), picoquic_callback_stream_fin,
+                pt_ctx->client_h3_ctx, NULL);
+            if (ret == 0 && picomask_target_refused(pt_ctx) != 1) {
+                ret = -1;
+            }
+        }
+    }
+    if (pt_ctx != NULL) {
+        picomask_test_delete(pt_ctx);
+    }
+    return ret;
+}
+
+/* If the connect request cannot be sent, there is no UDP context left, and no stream if the template is bad. */
+int picomask_connect_error_test(void)
+{
+    int ret = 0;
+    char long_text[1200];
+    picomask_test_ctx_t* pt_ctx = picomask_test_config();
+
+    memset(long_text, 'a', sizeof(long_text) - 1);
+    long_text[sizeof(long_text) - 1] = 0;
+    if (pt_ctx == NULL) {
+        ret = -1;
+    }
+    else {
+        ret = picomask_test_cnx_create(pt_ctx, 0);
+    }
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        /* First a path template that is too long, then an authority that is too long */
+        picomask_udp_ctx_t* udp_ctx = NULL;
+        uint64_t stream_id = picoquic_get_next_local_stream_id(pt_ctx->cnx_to_proxy, 0);
+
+        pt_ctx->client_app_ctx->path_template = (i == 0) ? long_text : pt_ctx->path_template;
+        if (picomask_connect_udp(pt_ctx->quic[0], (i == 0) ? NULL : long_text, (struct sockaddr*)&pt_ctx->addr[2], &udp_ctx) == 0 ||
+            udp_ctx != NULL || picoquic_test_get_udp_ctx(pt_ctx) != NULL ||
+            h3zero_find_stream(pt_ctx->client_h3_ctx, stream_id) != NULL ||
+            h3zero_find_stream_prefix(pt_ctx->client_h3_ctx, stream_id) != NULL ||
+            (i == 0 && picoquic_get_next_local_stream_id(pt_ctx->cnx_to_proxy, 0) != stream_id)) {
+            DBG_PRINTF("Connect error %d not cleaned.", i);
+            ret = -1;
+        }
+    }
+    if (pt_ctx != NULL) {
+        picomask_test_delete(pt_ctx);
+    }
+    return ret;
+}
+
 /* The client retires the proxy CID of the default tuple in a packet that arrives from a new
  * address, and that also carries a DATAGRAM. The proxy forwards it while path[0] has no local CID. */
 int picomask_retire_datagram_test(void)

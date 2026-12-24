@@ -317,6 +317,22 @@ void picomask_release_stream(h3zero_stream_ctx_t* stream_ctx)
     stream_ctx->path_callback = NULL;
 }
 
+/* The connect-udp stream was closed by the peer: release the association and stop routing datagrams.
+ * If the proxy did not accept the request, the client keeps the UDP context, without a stream. */
+static void picomask_end_association(picoquic_cnx_t* cnx, h3zero_stream_ctx_t* stream_ctx)
+{
+    picomask_udp_ctx_t* udp_ctx = (picomask_udp_ctx_t*)stream_ctx->path_callback_ctx;
+
+    if (picoquic_is_client(cnx) && udp_ctx != NULL && !stream_ctx->is_upgraded) {
+        udp_ctx->is_refused = 1;
+        udp_ctx->refused_time = picoquic_get_quic_time(picoquic_get_quic_ctx(cnx));
+        udp_ctx->h3_stream = NULL;
+        stream_ctx->path_callback_ctx = NULL;
+    }
+    picomask_release_stream(stream_ctx);
+    h3zero_delete_stream_prefix(cnx, (h3zero_callback_ctx_t*)picoquic_get_callback_context(cnx), stream_ctx->stream_id);
+}
+
 struct st_picomask_fns_t picomask_fns = {
     picomask_intercept,
     picomask_redirect
@@ -414,10 +430,17 @@ int picomask_expand_udp_path(char* text, size_t text_size, size_t* text_length, 
 int picomask_connect_udp(picoquic_quic_t* quic, const char* authority, struct sockaddr* target_addr, picomask_udp_ctx_t** udp_ctx)
 {
     int ret = 0;
+    char path[256];
+    size_t path_length = 0;
     picomask_ctx_t* picomask_ctx = (picomask_ctx_t*)quic->picomask_ctx;
+
     if (picomask_ctx == NULL || picomask_ctx->cnx == NULL ||
         picomask_ctx->h3_ctx == NULL || picomask_ctx->path_template == NULL) {
         ret = -1;
+    }
+    /* Set the path first, so that a bad template does not consume a stream. */
+    else if ((ret = picomask_expand_udp_path(path, sizeof(path), &path_length, picomask_ctx->path_template, target_addr)) != 0) {
+        DBG_PRINTF("Could not expand path template: %s", picomask_ctx->path_template);
     }
     else {
         h3zero_stream_ctx_t* stream_ctx = picomask_set_control_stream(picomask_ctx->cnx, picomask_ctx->h3_ctx);
@@ -441,25 +464,26 @@ int picomask_connect_udp(picoquic_quic_t* quic, const char* authority, struct so
         /* Finalize the context */
         else {
             /* WT_CONNECT establishes a mapping to a specific IP+port. */
-            char path[256];
-            size_t path_length;
             stream_ctx->is_open = 1;
-            /* Set target_addr from path and address  */
-            ret = picomask_expand_udp_path(path, sizeof(path), &path_length, picomask_ctx->path_template, target_addr);
-            /* Then, queue the UDP_CONNECT frame. */
-            if (ret == 0) {
-                ret = h3zero_queue_connect_header_frame(picomask_ctx->cnx, stream_ctx, authority, (const uint8_t*)path, path_length, "connect-udp",
-                    H3ZERO_USER_AGENT_STRING);
-            }
+            /* Without callback, the UDP context would keep pointing to the stream context after it is freed. */
+            stream_ctx->path_callback = picomask_callback;
+            /* Queue the UDP_CONNECT frame. */
+            ret = h3zero_queue_connect_header_frame(picomask_ctx->cnx, stream_ctx, authority, (const uint8_t*)path, path_length, "connect-udp",
+                H3ZERO_USER_AGENT_STRING);
         }
 
-        if (ret != 0 && *udp_ctx != NULL) {
-            /* remove the stream prefix */
-            h3zero_delete_stream_prefix(picomask_ctx->cnx, picomask_ctx->h3_ctx, stream_ctx->stream_id);
-            /* TODO: verify that UDP context is deleted. */
+        if (ret != 0) {
+            if (stream_ctx != NULL) {
+                /* Release the UDP context and the prefix, then abandon the stream */
+                picomask_release_stream(stream_ctx);
+                h3zero_delete_stream_prefix(picomask_ctx->cnx, picomask_ctx->h3_ctx, stream_ctx->stream_id);
+                (void)h3zero_reset_stream(picomask_ctx->cnx, stream_ctx, H3ZERO_REQUEST_CANCELLED);
+                h3zero_delete_stream(picomask_ctx->cnx, picomask_ctx->h3_ctx, stream_ctx);
+            }
+            *udp_ctx = NULL;
         }
     }
-    
+
     return ret;
 }
 
@@ -483,7 +507,11 @@ int picomask_receive_datagram(picoquic_cnx_t* cnx,
     uint64_t current_time = picoquic_get_quic_time(quic);
     picoquic_cnx_t* first_cnx = NULL;
 
-    if (picoquic_is_client(cnx)) {
+    if (udp_ctx == NULL) {
+        /* The association was released: drop the datagram. */
+        picoquic_log_app_message(cnx, "Datagram dropped, no UDP context on stream: %" PRIu64, stream_ctx->stream_id);
+    }
+    else if (picoquic_is_client(cnx)) {
         ret = picoquic_incoming_packet_ex(quic, bytes, length,
             (struct sockaddr*)&udp_ctx->target_addr, (struct sockaddr*)&udp_ctx->local_addr,
             PICOQUIC_RESERVED_IF_INDEX, 0, &first_cnx, current_time);
@@ -531,12 +559,11 @@ int picomask_queue_datagram_to_context(picoquic_cnx_t * cnx, picomask_udp_ctx_t*
     return ret;
 }
 
-int picomask_intercept(picoquic_quic_t* quic, struct st_picomask_ctx_t* picomask_ctx, uint64_t UNUSED(current_time),
+int picomask_intercept(picoquic_quic_t* quic, struct st_picomask_ctx_t* picomask_ctx, uint64_t current_time,
     uint8_t* send_buffer, size_t* send_length, size_t* UNUSED(send_msg_size),
     struct sockaddr_storage* p_addr_to, struct sockaddr_storage* UNUSED(p_addr_from), int* UNUSED(if_index))
 {
 #ifdef _WINDOWS
-    UNREFERENCED_PARAMETER(current_time);
     UNREFERENCED_PARAMETER(send_msg_size);
     UNREFERENCED_PARAMETER(if_index);
     UNREFERENCED_PARAMETER(p_addr_from);
@@ -546,13 +573,23 @@ int picomask_intercept(picoquic_quic_t* quic, struct st_picomask_ctx_t* picomask
 
     /* Check whether there is a context associated with the 4-tuple */
     udp_ctx = picomask_udp_ctx_find(picomask_ctx, (struct sockaddr*)p_addr_to);
+    if (udp_ctx != NULL && udp_ctx->is_refused &&
+        current_time - udp_ctx->refused_time >= picomask_ctx->cnx->idle_timeout) {
+        /* The refusal has expired: forget it, and try again */
+        picomask_udp_ctx_delete(picomask_ctx, udp_ctx);
+        udp_ctx = NULL;
+    }
     if (udp_ctx == NULL) {
         /* create a UDP CTX, and if needed create a connection */
         ret = picomask_connect_udp(quic, NULL, (struct sockaddr*)p_addr_to, &udp_ctx);
     }
 
     /* Queue a datagram in the context */
-    if (udp_ctx != NULL) {
+    if (udp_ctx != NULL && udp_ctx->h3_stream == NULL) {
+        /* The proxy refused this target: drop the packet */
+        DBG_PRINTF("%s", "Packet dropped, target refused by the proxy.\n");
+    }
+    else if (udp_ctx != NULL) {
         /* Force the path MTU so min length packets can be forwarded as datagrams */
         if (picomask_ctx->cnx->path[0]->send_mtu < PICOMASK_MTU_MIN) {
             picomask_ctx->cnx->path[0]->send_mtu = PICOMASK_MTU_MIN;
@@ -584,7 +621,7 @@ int picomask_redirect(struct st_picomask_ctx_t* picomask_ctx,
     /* Check whether there is a context associated with the 4-tuple */
     udp_ctx = picomask_udp_ctx_find(picomask_ctx, addr_from);
 
-    if (udp_ctx != NULL) {
+    if (udp_ctx != NULL && udp_ctx->h3_stream != NULL) {
         /* Force the path MTU so min length packets can be forwarded as datagrams */
         if (udp_ctx->h3_stream->cnx->path[0]->send_mtu < PICOMASK_MTU_MIN) {
             udp_ctx->h3_stream->cnx->path[0]->send_mtu = PICOMASK_MTU_MIN;
@@ -622,6 +659,8 @@ int picomask_callback(picoquic_cnx_t* cnx,
         /* The response from the server has arrived and it is negative. The 
         * application needs to close that stream.
         */
+        picomask_end_association(cnx, stream_ctx);
+        (void)picoquic_add_to_stream_with_ctx(cnx, stream_ctx->stream_id, NULL, 0, 1, stream_ctx);
         break;
     case picohttp_callback_connect_accepted:
         if (stream_ctx != NULL) {
@@ -630,11 +669,13 @@ int picomask_callback(picoquic_cnx_t* cnx,
         }
         break;
     case picohttp_callback_post_fin:
+        /* The peer closed the control stream: close our side too. */
+        picomask_end_association(cnx, stream_ctx);
+        (void)picoquic_add_to_stream_with_ctx(cnx, stream_ctx->stream_id, NULL, 0, 1, stream_ctx);
+        break;
     case picohttp_callback_post_data:
-        /* Receiving capsule data on the control stream. 
-         * if the FIN bit is set, the connection will be closed.
-         */
-        /* ret = picomask_stream_data(cnx, bytes, length, (wt_event == picohttp_callback_post_fin), stream_ctx, path_app_ctx); */
+        /* Receiving capsule data on the control stream. */
+        /* ret = picomask_stream_data(cnx, bytes, length, 0, stream_ctx, path_app_ctx); */
         break; 
     case picohttp_callback_provide_data: 
         /* callback to provide data. Provide the next capsule. */
@@ -650,8 +691,9 @@ int picomask_callback(picoquic_cnx_t* cnx,
         ret = -1;
         break;
     case picohttp_callback_reset: 
-        /* Control stream has been abandoned. */
-        picomask_release_stream(stream_ctx);
+        /* Control stream has been abandoned: stop routing datagrams, and close our side. */
+        picomask_end_association(cnx, stream_ctx);
+        (void)h3zero_reset_stream(cnx, stream_ctx, H3ZERO_REQUEST_CANCELLED);
         break;
     case picohttp_callback_drain:
         break;
