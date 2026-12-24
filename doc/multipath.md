@@ -220,9 +220,13 @@ will be signalled by callbacks:
        The same callback is used if a path was suspended, but becomes
        available again. 
  - picoquic_callback_path_suspended:
-       A path that was available has been suspended. This happens for
-       example if repeated transmission errors cause the scheduler to
-       stop using that path for sending packets. 
+       A path that was available has been suspended. Picoquic raises this
+       callback only when it starts to validate the path again, with a new
+       path challenge. For example, picoquic can validate the path again when
+       a send on the path fails with a socket error that means the peer is
+       unreachable. Picoquic does not yet raise this callback when repeated
+       transmission errors cause the scheduler to stop using the path (see
+       [#2456](https://github.com/private-octopus/picoquic/issues/2456)).
  - picoquic_callback_path_deleted:
        An existing path has been deleted. The application should delete
        all references to that path.
@@ -373,10 +377,29 @@ Sending on the affinity path will only happen if congestion control
 authorizes it.
 
 If the affinity path is blocked by transient issues such as repeated
-losses, sending on the stream will only resume when the transient issues
-are resolved, or when the stream is deleted. Applications can mitigate
+losses, sending new data on the stream will only resume when the transient
+issues are resolved, or when the stream is deleted. Applications can mitigate
 this issue by calling `picoquic_set_stream_path_affinity` again, setting
 the `unique_path_id` argument to `UINT64_MAX` to remove the affinity.
+
+Lost data of a pinned stream will also be sent again on the affinity path.
+However, picoquic will send the lost data on any path that is not a backup
+path in each of these cases:
+
+- the affinity path is in timeout (PTO),
+- the affinity path is demoted,
+- the affinity path is not validated,
+- the affinity path has no connection ID from the peer.
+
+The lost data will therefore not wait until the transient issues are resolved.
+
+Picoquic can promote a backup path, for example when all other paths are in
+timeout. A promoted path is no longer a backup path, and can then carry lost
+data.
+
+The section "Choosing paths for streams" in
+[send_receive_data.md](send_receive_data.md) explains how an application
+can choose the affinity path for each stream.
 
 ### Multipath scheduling
 

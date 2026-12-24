@@ -1149,9 +1149,13 @@ void picoquic_set_rejected_version(picoquic_cnx_t* cnx, uint32_t rejected_versio
  *        The same callback is used if a path was suspended, but becomes
  *        available again. 
  *  - picoquic_callback_path_suspended:
- *        A path that was available has been suspended. This happens for
- *        example if repeated transmission errors cause the scheduler to
- *        stop using that path for sending packets. 
+ *        A path that was available has been suspended. Picoquic raises this
+ *        callback only when it starts to validate the path again, with a new
+ *        path challenge. For example, picoquic can validate the path again
+ *        when a send on the path fails with a socket error that means the
+ *        peer is unreachable. Picoquic does not yet raise this callback when
+ *        repeated transmission errors cause the scheduler to stop using the
+ *        path.
  *  - picoquic_callback_path_deleted:
  *        An existing path has been deleted. The application should delete
  *        all references to that path.
