@@ -4357,6 +4357,11 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+        TEST_METHOD(c4_capacity_drop) {
+            int ret = c4_capacity_drop_test();
+
+            Assert::AreEqual(ret, 0);
+        }
         TEST_METHOD(c4_push_growth) {
             int ret = c4_push_growth_test();
 

@@ -68,6 +68,7 @@
 #define C4_ALPHA_PUSH_MIN 1088 /* 106.25%, lowest pacing after the first era of a push */
 #define C4_PUSH_NO_GROWTH_MAX 1536 /* Stop pushing after 1.5 intervals without growth, in 1/1024th */
 #define C4_PUSH_EFFICIENCY_MIN 768 /* 75%, efficiency of the push required to move from Pushing to Initial */
+#define C4_DROP_RATE_1024 512 /* 50%, samples below this fraction of the nominal rate may signal a capacity drop */
 #define C4_ALPHA_DRAINING 768 /* 75 % */ /* was 896 */
 #define C4_ALPHA_DRAINING_MID 896 /* 7/8th -- as used in initial draining tests */
 
@@ -144,6 +145,12 @@ typedef struct st_c4_state_t {
     uint64_t delay_threshold;
     uint64_t recent_delay_excess;
 
+    uint64_t drop_start_time; /* Time of the first of successive signs of a capacity drop, 0 if none */
+    uint64_t drop_end_sequence; /* First packet sent after the last reaction to a capacity drop */
+    uint64_t drop_saved_rate; /* Nominal rate before that reaction, 0 if it cannot be undone */
+    uint64_t drop_undo_rtt; /* RTT above which the reaction is undone, once the queue is drained */
+    uint64_t drop_drained_sequence; /* First packet sent after the queue drained, UINT64_MAX before that */
+
     uint64_t loss_window_seq; /* Sequence number at start of current loss window era */
     uint64_t nb_lost_era; /* Packets lost in current loss window era */
     uint64_t nb_lost_prev_era; /* Packets lost in previous loss window era */
@@ -163,6 +170,7 @@ typedef struct st_c4_state_t {
     unsigned int interval_was_blocked : 1; /* Same as era_was_blocked, per interval instead of per era */
     unsigned int use_seed_cwin : 1;
     unsigned int excess_ce_after_push : 1;
+    unsigned int is_after_drop : 1; /* Capacity drop: do not reenter Initial until the rate grows */
     unsigned int recovery_takes_samples : 1; /* congestion at the seed rate: rate samples in recovery still measure the path */
     /* Handling of options. */
     char const* option_string;
@@ -626,9 +634,18 @@ static void c4_era_reset(
     c4_loss_window_roll(path_x, c4_state);
 }
 
+/* Forget the signs of a capacity drop, and the last reaction to one */
+static void c4_drop_clear(c4_state_t* c4_state)
+{
+    c4_state->drop_start_time = 0;
+    c4_state->drop_saved_rate = 0;
+    c4_state->is_after_drop = 0;
+}
+
 static void c4_enter_initial(picoquic_path_t* path_x, c4_state_t* c4_state)
 {
     c4_state->alg_state = c4_initial;
+    c4_drop_clear(c4_state);
     c4_state->nominal_max_rtt = path_x->smoothed_rtt;
     if (c4_state->nominal_rate > 0) {
         c4_state->initial_cwnd = PICOQUIC_BYTES_FROM_RATE(c4_state->nominal_max_rtt, c4_state->nominal_rate);
@@ -974,6 +991,10 @@ static void c4_exit_recovery(
         c4_state->backlog_1024 = 0;
     }
 
+    if (is_growing) {
+        c4_state->is_after_drop = 0;
+    }
+
     if (is_growing && c4_state->excess_ce_after_push) {
         /* The rate grew, but the CE marks say the queue is full: cruise instead of pushing again */
         c4_state->probe_level = C4_PROBE_LEVEL_DEFAULT;
@@ -1253,6 +1274,96 @@ void c4_update_min_max_rtt(c4_state_t* c4_state)
     }
 }
 
+/* If the path became longer, not slower, the RTT remains high after the queue drains: restore the nominal rate */
+static void c4_check_drop_undo(picoquic_path_t* path_x, c4_state_t* c4_state, uint64_t rtt_measurement)
+{
+    if (c4_state->drop_drained_sequence == UINT64_MAX) {
+        if (path_x->bytes_in_transit <= path_x->cwin) {
+            c4_state->drop_drained_sequence = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
+        }
+    }
+    else if (picoquic_cc_get_ack_number(path_x->cnx, path_x) >= c4_state->drop_drained_sequence) {
+        if (rtt_measurement > c4_state->drop_undo_rtt && c4_state->drop_saved_rate > c4_state->nominal_rate) {
+            c4_state->nominal_rate = c4_state->drop_saved_rate;
+            c4_state->recent_maximum_rate = c4_state->drop_saved_rate;
+            c4_state->previous_maximum_rate = c4_state->drop_saved_rate;
+            if (c4_state->nominal_max_rtt < rtt_measurement) {
+                c4_state->nominal_max_rtt = rtt_measurement;
+            }
+            c4_state->delay_threshold = c4_delay_threshold(c4_state);
+            c4_state->is_after_drop = 0;
+        }
+        c4_state->drop_saved_rate = 0;
+    }
+}
+
+/* A sign of a capacity drop: high RTT and low rate, while the network limits the sender. An application limited
+ * sender also gets low rates, but its packets are acknowledged as fast as they are sent. */
+static int c4_is_drop_sign(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_ack_state_t* ack_state)
+{
+    uint64_t rate = path_x->bandwidth_estimate;
+    int is_network_limited = (5 * ack_state->send_delay < 4 * ack_state->rtt_measurement) ||
+        (path_x->bytes_in_transit + 2 * path_x->send_mtu >= path_x->cwin);
+
+    return (is_network_limited && path_x->smoothed_rtt > C4_MAX_RTT_MIN &&
+        rate > 0 && rate < MULT1024(C4_DROP_RATE_1024, c4_state->nominal_rate) &&
+        ack_state->rtt_measurement > c4_state->nominal_max_rtt + c4_state->delay_threshold &&
+        picoquic_cc_get_ack_number(path_x->cnx, path_x) >= c4_state->drop_end_sequence);
+}
+
+/* React to a capacity drop: adopt the measured rate, and drain the queue in Recovery */
+static void c4_on_capacity_drop(picoquic_path_t* path_x, c4_state_t* c4_state, uint64_t rtt_measurement)
+{
+    /* The older samples may predate the drop: use the last one, Recovery accepts higher ones */
+    uint64_t rate = path_x->bandwidth_estimate;
+    uint64_t high_rtt = (7 * rtt_measurement) / 8;
+
+    /* With the queue drained, the RTT should be close to the max RTT, plus the time to send a small window */
+    c4_state->drop_undo_rtt = 3 * c4_state->nominal_max_rtt + (2 * PICOQUIC_CWIN_MINIMUM * 1000000ull) / rate;
+    if (c4_state->drop_undo_rtt < high_rtt) {
+        c4_state->drop_undo_rtt = high_rtt;
+    }
+    c4_state->drop_saved_rate = c4_state->nominal_rate;
+    c4_state->drop_drained_sequence = UINT64_MAX;
+    c4_state->drop_end_sequence = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
+    c4_state->drop_start_time = 0;
+    c4_state->is_after_drop = 1;
+    c4_state->nominal_rate = rate;
+    c4_state->recent_maximum_rate = rate;
+    c4_state->previous_maximum_rate = rate;
+    c4_state->delay_threshold = c4_delay_threshold(c4_state);
+    c4_state->recent_delay_excess = 0;
+    c4_state->backlog_1024 = 1024;
+    c4_state->probe_level = C4_PROBE_LEVEL_DEFAULT;
+    c4_enter_recovery(path_x, c4_state, c4_congestion_none);
+    c4_growth_reset(c4_state);
+}
+
+/* Large buffers hide capacity drops: no loss, no CE mark, and delays are ignored in cruising. React if all the
+ * ACKs received during one max RTT show signs of a drop. Isolated late packets, as in Wi-Fi jitter, do not matter. */
+static int c4_check_capacity_drop(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_ack_state_t* ack_state, uint64_t current_time)
+{
+    int is_drop = 0;
+
+    if (ack_state->rtt_measurement > 0) {
+        if (c4_state->drop_saved_rate > 0) {
+            c4_check_drop_undo(path_x, c4_state, ack_state->rtt_measurement);
+        }
+        if (c4_state->alg_state == c4_initial || c4_state->alg_state == c4_recovery ||
+            !c4_is_drop_sign(path_x, c4_state, ack_state)) {
+            c4_state->drop_start_time = 0;
+        }
+        else if (c4_state->drop_start_time == 0) {
+            c4_state->drop_start_time = current_time;
+        }
+        else if (current_time >= c4_state->drop_start_time + c4_state->nominal_max_rtt) {
+            c4_on_capacity_drop(path_x, c4_state, ack_state->rtt_measurement);
+            is_drop = 1;
+        }
+    }
+    return is_drop;
+}
+
 /* Handle data ack event.
  */
 void c4_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_ack_state_t* ack_state, uint64_t current_time)
@@ -1314,8 +1425,9 @@ void c4_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_a
     if (c4_state->alg_state == c4_initial) {
         c4_initial_handle_ack(path_x, c4_state, ack_state, current_time);
     }
-    else {
-        if (c4_era_check(path_x, c4_state)) {
+    else if (!c4_check_capacity_drop(path_x, c4_state, ack_state, current_time)) {
+        /* During a possible capacity drop, wait: the max RTT should not reflect the queue */
+        if (c4_state->drop_start_time == 0 && c4_era_check(path_x, c4_state)) {
             /* Update max rtt and running min rtt */
             c4_update_min_max_rtt(c4_state);
             /* The initial phase may have exited too early if we have both high jitter and competition
@@ -1327,7 +1439,8 @@ void c4_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_a
             * do that if the RTT is low (lower than 50ms) or if the data rate is high enough
             * (higher than 1Mbps, i.e., 8Mbps).
             */
-            if (c4_state->nominal_max_rtt > 50000 &&
+            if (!c4_state->is_after_drop &&
+                c4_state->nominal_max_rtt > 50000 &&
                 c4_state->nominal_rate < 1000000 &&
                 5 * c4_state->running_min_rtt < 2 * c4_state->nominal_max_rtt &&
                 c4_state->initial_last_time > 0 &&
@@ -1405,6 +1518,8 @@ static void c4_notify_congestion(
     else {
         /* Clear the excess delay to avoid spurious delay measurements */
         c4_state->recent_delay_excess = 0;
+        /* Loss or CE confirm the last capacity drop */
+        c4_state->drop_saved_rate = 0;
     }
     /* Scale the back-off by (1 + sensitivity)/2, so faster flows give back more: fairness between C4 flows */
     beta = (beta + MULT1024(c4_sensitivity_1024(c4_state), beta)) / 2;
@@ -1463,7 +1578,9 @@ static void c4_update_rtt(
     uint64_t rtt_measurement)
 {
     /* The RTT of packets sent in a push may include the queue that they built. In Initial, only the cap applied on exit uses it. */
-    if (c4_state->alg_state == c4_initial || !c4_is_push_sample(path_x, c4_state)) {
+    /* The RTT of packets sent before the reaction to a capacity drop include the queue that caused it. */
+    if (c4_state->alg_state == c4_initial || (!c4_is_push_sample(path_x, c4_state) &&
+        picoquic_cc_get_ack_number(path_x->cnx, path_x) >= c4_state->drop_end_sequence)) {
         if (rtt_measurement > c4_state->era_max_rtt) {
             c4_state->era_max_rtt = rtt_measurement;
         }

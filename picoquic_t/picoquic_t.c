@@ -770,6 +770,7 @@ static const picoquic_test_def_t test_table[] = {
     { "c4_seed_delay_threshold", c4_seed_delay_threshold_test },
     { "c4_seed_backoff", c4_seed_backoff_test },
     { "c4_push_rtt", c4_push_rtt_test },
+    { "c4_capacity_drop", c4_capacity_drop_test },
     { "c4_push_growth", c4_push_growth_test },
     { "c4_push_ce_cruise", c4_push_ce_cruise_test },
     { "c4_push_initial_ce", c4_push_initial_ce_test },
