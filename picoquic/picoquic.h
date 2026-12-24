@@ -1074,7 +1074,10 @@ void picoquic_set_rejected_version(picoquic_cnx_t* cnx, uint32_t rejected_versio
  * one path is still available for use -- otherwise, just close the connection, or
  * probe a new path before abandoning this one. If the command is accepted, the
  * peer will be informed of the need to close the path, and the path will be
- * demoted after a short delay. Calling picoquic_abandon_path() on the last path
+ * demoted after a short delay. The abandon takes effect when the next packet is
+ * prepared, so picoquic_abandon_path() can be called from a callback; if the callback
+ * is called while preparing a packet, that packet may still be sent on the path.
+ * Calling picoquic_abandon_path() on the last path
  * that is not already marked for demotion returns PICOQUIC_ERROR_PATH_LAST_REMAINING
  * instead of demoting it, since that would eventually leave the connection with no
  * path to send on. A path that still waits for a connection ID from the peer cannot

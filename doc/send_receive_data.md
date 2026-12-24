@@ -397,7 +397,8 @@ picoquic_callback_datagram_spurious,
 ~~~
 
 The `bytes` and `length` arguments point to the datagram frame that
-was sent. The application is freed to undertake any corrective action,
+was sent. If the application returns a non-zero value for one of these callbacks,
+the connection is closed with an internal error. The application is freed to undertake any corrective action,
 but it should be aware that this is a "best effort" API, based on
 the acknowledgements of the carrying packets. Some implementations
 of QUIC may well acknowledge these packets before the data is

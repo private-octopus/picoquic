@@ -3921,11 +3921,13 @@ void picoquic_process_ack_of_frames(picoquic_cnx_t* cnx, picoquic_packet_t* p,
                     content_bytes = picoquic_decode_datagram_frame_header(&p->bytes[byte_index], &p->bytes[p->length],
                         &frame_id, &content_length);
 
-                    /* Do the callback but ignore its return code, because we always want to process
-                    * the frames that remain in the packet */
-                    (void)(cnx->callback_fn)(cnx, p->send_time, content_bytes, (size_t)content_length,
+                    if ((cnx->callback_fn)(cnx, p->send_time, content_bytes, (size_t)content_length,
                         (is_spurious) ? picoquic_callback_datagram_spurious : picoquic_callback_datagram_acked,
-                        cnx->callback_ctx, NULL);
+                        cnx->callback_ctx, NULL) != 0) {
+                        /* Close the connection, but process the frames that remain in the packet */
+                        (void)picoquic_connection_error_ex(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR,
+                            picoquic_frame_type_datagram, (is_spurious) ? "Datagram spurious callback failed." : "Datagram acked callback failed.");
+                    }
                     ret = picoquic_skip_frame(&p->bytes[byte_index],
                         p->length - byte_index, &frame_length, &frame_is_pure_ack);
                     byte_index += frame_length;
@@ -6100,8 +6102,7 @@ const uint8_t* picoquic_decode_path_abandon_frame(const uint8_t* bytes, const ui
         int path_index = picoquic_find_path_by_unique_id(cnx, unique_path_id);
         if (path_index >= 0) {
             if (!cnx->path[path_index]->path_is_demoted) {
-                if (cnx->path[path_index]->first_tuple->p_remote_cnxid != NULL &&
-                    picoquic_nb_paths_not_demoted(cnx) <= 1) {
+                if (picoquic_is_last_usable_path(cnx, path_index)) {
                     /* The peer is asking us to abandon our only remaining
                      * path. There would be nothing left to carry on the
                      * connection, so close it instead of demoting the path

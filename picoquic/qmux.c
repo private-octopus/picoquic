@@ -575,15 +575,19 @@ void picoqmux_auto_ack(picoquic_cnx_t* cnx, uint8_t * packet, size_t length, uin
                 content_bytes = picoquic_decode_datagram_frame_header(&packet[byte_index], &packet[length],
                     &frame_id, &content_length);
 
-                ret = (cnx->callback_fn)(cnx, current_time, content_bytes, (size_t)content_length,
-                    picoquic_callback_datagram_acked, cnx->callback_ctx, NULL);
+                if ((cnx->callback_fn)(cnx, current_time, content_bytes, (size_t)content_length,
+                    picoquic_callback_datagram_acked, cnx->callback_ctx, NULL) != 0) {
+                    /* Close the connection, but process the frames that remain in the packet */
+                    (void)picoquic_connection_error_ex(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR,
+                        picoquic_frame_type_datagram, "Datagram acked callback failed.");
+                }
             }
 
             ret = picoquic_skip_frame(&packet[byte_index],
                 length - byte_index, &frame_length, &frame_is_pure_ack);
             byte_index += frame_length;
+            break;
         }
-        break;
     }
 }
 
