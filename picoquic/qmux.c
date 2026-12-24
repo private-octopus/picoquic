@@ -565,6 +565,23 @@ void picoqmux_auto_ack(picoquic_cnx_t* cnx, uint8_t * packet, size_t length, uin
             ret = picoquic_process_ack_of_observed_address_frame(cnx->path[0], &packet[byte_index], length - byte_index, ftype, l_ftype, &frame_length);
             byte_index += frame_length;
             break;
+        case FRAME_TYPE_QX_TRANSPORT_PARAMETERS:
+        case FRAME_TYPE_QX_PING:
+        case FRAME_TYPE_QX_PING_R: {
+            /* The frames specific to qmux are not known by picoquic_skip_frame */
+            const uint8_t* bytes_max = packet + length;
+            const uint8_t* bytes_next = &packet[byte_index + l_ftype];
+
+            bytes_next = (ftype == FRAME_TYPE_QX_TRANSPORT_PARAMETERS) ?
+                picoquic_frames_length_data_skip(bytes_next, bytes_max) : picoquic_skip_qx_ping_frame(bytes_next, bytes_max);
+            if (bytes_next == NULL) {
+                ret = -1;
+            }
+            else {
+                byte_index = bytes_next - packet;
+            }
+            break;
+        }
         default:
             if (PICOQUIC_IN_RANGE(ftype, picoquic_frame_type_datagram, picoquic_frame_type_datagram_l)) {
                 uint8_t frame_id;
