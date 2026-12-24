@@ -466,7 +466,7 @@ static int bbr_extension_test_one(char const* cc_option, uint64_t max_completion
 
 int bbr_extension_test(void)
 {
-    char const* cc_options[3] = { NULL, "X", "ERHLAPGC" };
+    char const* cc_options[3] = { NULL, "X", "ERLDAPGCKNWFI" };
     uint64_t completion_time[3] = { 0, 0, 0 };
     int ret = 0;
 
@@ -3942,7 +3942,7 @@ static int cc_persistent_congestion_test_one(picoquic_congestion_algorithm_t* cc
         }
         cwin_before = path_x->cwin;
         if (with_losses && is_rto_response) {
-            /* A PTO during the outage already started the RTO recovery, ending when 11 is acked. */
+            /* A PTO during the outage does not start the RTO recovery. */
             cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_timeout, 11, 1200, current_time);
         }
         else if (with_losses) {
@@ -4207,6 +4207,168 @@ int bbr1_rto_recovery_test(void)
         cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, 0, 1200, current_time);
         if (ret == 0 && path_x->cwin < cwin_before) {
             DBG_PRINTF("RTO: cwin %" PRIu64 " not restored to %" PRIu64, path_x->cwin, cwin_before);
+            ret = -1;
+        }
+    }
+
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
+/* BBR ignores timer losses. It restores the state saved before persistent congestion if all the losses
+ * were spurious, whether they were found by timer or by repeat, but not if one of them was real. */
+#define BBR_RTO_FIRST_LOST 11
+#define BBR_RTO_NB_LOST 4
+#define BBR_RTO_RECOVERY_FLAGS (3ull << 17) /* is_in_recovery and is_rto_recovery, in the observed state */
+
+static int bbr_rto_undo_test_one(int nb_timer_losses, int is_persistent, int nb_spurious)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    uint64_t current_time = 1000000;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t cwin_before = 4 * PICOQUIC_CWIN_INITIAL;
+        uint64_t cc_state = 0;
+        uint64_t cc_param = 0;
+        int is_reduced = is_persistent && nb_spurious < BBR_RTO_NB_LOST;
+
+        picoquic_set_congestion_algorithm(cnx, picoquic_bbr_algorithm);
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence = 100;
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_min = 20000;
+        path_x->cwin = cwin_before;
+        for (int i = 0; i < BBR_RTO_NB_LOST; i++) {
+            cc_persistent_congestion_notify(cnx, path_x, (i < nb_timer_losses) ? picoquic_congestion_notification_timeout :
+                picoquic_congestion_notification_repeat, BBR_RTO_FIRST_LOST + (uint64_t)i, 1200, current_time);
+            if (i < nb_timer_losses && path_x->cwin != cwin_before) {
+                DBG_PRINTF("Timer loss %d: cwin %" PRIu64 ", expected %" PRIu64, i, path_x->cwin, cwin_before);
+                ret = -1;
+            }
+        }
+        if (is_persistent) {
+            cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_persistent_congestion,
+                BBR_RTO_FIRST_LOST + BBR_RTO_NB_LOST - 1, 0, current_time);
+            if (path_x->cwin != path_x->bytes_in_transit + path_x->send_mtu) {
+                DBG_PRINTF("Persistent congestion: cwin %" PRIu64, path_x->cwin);
+                ret = -1;
+            }
+        }
+        for (int i = 0; i < nb_spurious; i++) {
+            cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_spurious_repeat,
+                BBR_RTO_FIRST_LOST + (uint64_t)i, 0, current_time);
+        }
+        picoquic_bbr_algorithm->alg_observe(path_x, &cc_state, &cc_param);
+        if ((path_x->cwin < cwin_before) != is_reduced || ((cc_state & BBR_RTO_RECOVERY_FLAGS) != 0) != is_reduced) {
+            DBG_PRINTF("Timer losses %d, persistent %d, spurious %d: cwin %" PRIu64 ", state 0x%" PRIx64,
+                nb_timer_losses, is_persistent, nb_spurious, path_x->cwin, cc_state);
+            ret = -1;
+        }
+    }
+
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
+int bbr_rto_undo_test(void)
+{
+    int ret = 0;
+
+    for (int nb_timer_losses = 0; nb_timer_losses <= BBR_RTO_NB_LOST; nb_timer_losses += BBR_RTO_NB_LOST / 2) {
+        if (bbr_rto_undo_test_one(nb_timer_losses, 1, BBR_RTO_NB_LOST) != 0 ||
+            bbr_rto_undo_test_one(nb_timer_losses, 1, BBR_RTO_NB_LOST - 1) != 0) {
+            ret = -1;
+        }
+    }
+    if (bbr_rto_undo_test_one(BBR_RTO_NB_LOST, 0, 0) != 0 ||
+        bbr_rto_undo_test_one(BBR_RTO_NB_LOST, 0, BBR_RTO_NB_LOST) != 0) {
+        ret = -1;
+    }
+    return ret;
+}
+
+/* BBR initial pacing rate, and ProbeRTT: samples marked app limited, timer started when the bytes in transit are low */
+#define BBR_PROBE_RTT_STATE 6 /* picoquic_bbr_alg_probe_rtt */
+
+static uint64_t bbr_probe_rtt_ack(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t bytes_in_transit, uint64_t current_time)
+{
+    picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+    uint64_t cc_state = 0;
+    uint64_t cc_param = 0;
+
+    /* Each ACK ends a round */
+    pkt_ctx->highest_acknowledged = pkt_ctx->send_sequence;
+    pkt_ctx->send_sequence += 10;
+    path_x->rtt_sample = 20000;
+    path_x->delivered += 1200;
+    path_x->bytes_in_transit = bytes_in_transit;
+    cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_acknowledgement, 0, 1200, current_time);
+    picoquic_bbr_algorithm->alg_observe(path_x, &cc_state, &cc_param);
+    return cc_state & 0xff;
+}
+
+int bbr_probe_rtt_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    uint64_t current_time = 1000000;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        double initial_rate = 2.77 * PICOQUIC_CWIN_INITIAL * 1000.0; /* no RTT sample: assume 1 ms */
+        const uint64_t high_transit = 1000000;
+
+        picoquic_set_congestion_algorithm_ex(cnx, picoquic_bbr_algorithm, "X");
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->pkt_ctx[picoquic_packet_context_application].send_sequence = 100;
+        cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_reset, 0, 0, current_time);
+        if ((double)path_x->pacing.rate < 0.99 * initial_rate || (double)path_x->pacing.rate > 1.01 * initial_rate) {
+            DBG_PRINTF("Pacing rate without RTT: %" PRIu64 ", expected %f", path_x->pacing.rate, initial_rate);
+            ret = -1;
+        }
+        /* The first RTT sample is 20 ms */
+        path_x->smoothed_rtt = 20000;
+        path_x->rtt_variant = 10000;
+        path_x->rtt_min = 20000;
+        initial_rate /= 20;
+        if (bbr_probe_rtt_ack(cnx, path_x, 0, current_time) == BBR_PROBE_RTT_STATE ||
+            (double)path_x->pacing.rate < 0.99 * initial_rate || (double)path_x->pacing.rate > 1.01 * initial_rate) {
+            DBG_PRINTF("Pacing rate with RTT: %" PRIu64 ", expected %f", path_x->pacing.rate, initial_rate);
+            ret = -1;
+        }
+        /* The min RTT expires after 10 seconds */
+        path_x->delivered_limited_index = 0;
+        current_time += 11000000;
+        if (bbr_probe_rtt_ack(cnx, path_x, high_transit, current_time) != BBR_PROBE_RTT_STATE ||
+            path_x->delivered_limited_index == 0) {
+            DBG_PRINTF("Not in ProbeRTT, or not app limited, limited index %" PRIu64, path_x->delivered_limited_index);
+            ret = -1;
+        }
+        /* The timer does not start before the bytes in transit are low */
+        current_time += 250000;
+        if (bbr_probe_rtt_ack(cnx, path_x, high_transit, current_time) != BBR_PROBE_RTT_STATE) {
+            DBG_PRINTF("%s", "Left ProbeRTT before the queue was drained");
+            ret = -1;
+        }
+        if (bbr_probe_rtt_ack(cnx, path_x, 1200, current_time) != BBR_PROBE_RTT_STATE) {
+            DBG_PRINTF("%s", "Left ProbeRTT before 200 ms");
+            ret = -1;
+        }
+        current_time += 250000;
+        if (bbr_probe_rtt_ack(cnx, path_x, 1200, current_time) == BBR_PROBE_RTT_STATE) {
+            DBG_PRINTF("%s", "Still in ProbeRTT after 250 ms");
             ret = -1;
         }
     }

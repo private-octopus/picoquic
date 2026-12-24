@@ -692,9 +692,6 @@ typedef struct st_picoquic_quic_t {
     /* Called by picoquic_delete_cnx just before the connection is freed */
     picoquic_cnx_deleted_fn cnx_deleted_fn;
     void* cnx_deleted_ctx;
-#ifdef BBRExperiment
-    bbr_exp bbr_exp_flags;
-#endif
     void* v_thread_ctx;
 #ifdef PICOQUIC_WITH_THREAD_CHECK
     uint64_t thread_id;

@@ -3925,6 +3925,20 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(bbr_rto_undo)
+        {
+            int ret = bbr_rto_undo_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(bbr_probe_rtt)
+        {
+            int ret = bbr_probe_rtt_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(bbr1)
         {
             int ret = bbr1_test();

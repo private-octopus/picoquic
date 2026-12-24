@@ -668,6 +668,8 @@ static const picoquic_test_def_t test_table[] = {
     { "fastcc_timeout", fastcc_timeout_test },
     { "prague_restore_loss", prague_restore_loss_test },
     { "bbr1_rto_recovery", bbr1_rto_recovery_test },
+    { "bbr_rto_undo", bbr_rto_undo_test },
+    { "bbr_probe_rtt", bbr_probe_rtt_test },
     { "bbr1", bbr1_test },
     { "bbr1_long", bbr1_long_test },
     { "l4s_reno", l4s_reno_test },
