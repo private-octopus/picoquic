@@ -129,14 +129,14 @@ static int ackfrq_test_one(ackfrq_test_spec_t * spec)
     }
 
 
-    /* TODO: verify that the ack frequency option is negotiated */
-    if (ret == 0 && !test_ctx->cnx_client->is_ack_frequency_negotiated){
-        DBG_PRINTF("%s", "Ack Frequency not negotiated at client");
+    /* Verify that both peers sent ACK_FREQUENCY frames */
+    if (ret == 0 && test_ctx->cnx_client->ack_frequency_sequence_remote == UINT64_MAX) {
+        DBG_PRINTF("%s", "No Ack Frequency frame received at client");
         ret = -1;
     }
 
-    if (ret == 0 && !test_ctx->cnx_server->is_ack_frequency_negotiated) {
-        DBG_PRINTF("%s", "Ack Frequency not negotiated at server");
+    if (ret == 0 && test_ctx->cnx_server->ack_frequency_sequence_remote == UINT64_MAX) {
+        DBG_PRINTF("%s", "No Ack Frequency frame received at server");
         ret = -1;
     }
     /* Verify that the ack gap and ack delay are what we expected */
@@ -237,14 +237,13 @@ int ackfrq_min_delay_test(void)
     }
 
     if (ret == 0) {
-        cnx->is_ack_frequency_negotiated = 1;
         cnx->path[0]->rtt_min = 20000;
         cnx->path[0]->smoothed_rtt = 40000;
         /* ACK transmission time = 115 bytes / 2000 B/s = 57.5 ms */
         cnx->path[0]->receive_rate_max = 2000;
 
         picoquic_compute_ack_gap_and_delay(cnx, cnx->path[0]->rtt_min, remote_min_ack_delay,
-            cnx->path[0]->peak_bandwidth_estimate, &ack_gap, &ack_delay_max);
+            cnx->path[0]->peak_bandwidth_estimate, 1, &ack_gap, &ack_delay_max);
 
         if (ack_delay_max < remote_min_ack_delay) {
             DBG_PRINTF("Ack delay max %" PRIu64 " < remote min ack delay %" PRIu64,
@@ -257,6 +256,76 @@ int ackfrq_min_delay_test(void)
         picoquic_free(quic);
     }
 
+    return ret;
+}
+
+/* The min_ack_delay parameter is unilateral: a peer that sends it accepts ACK_FREQUENCY and
+ * IMMEDIATE_ACK frames, even if the other peer does not. */
+static int ackfrq_unilateral_one(int client_accepts, int server_accepts)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_connection_id_t initial_cid = { {0xac, 0xf8, 1, 0, 0, 0, 0, 0}, 8 };
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_tp_t server_parameters;
+    int ret = 0;
+
+    initial_cid.id[3] = (uint8_t)(2 * client_accepts + server_accepts);
+    ret = tls_api_one_scenario_init_ex(&test_ctx, &simulated_time, PICOQUIC_INTERNAL_TEST_VERSION_1, NULL, NULL, &initial_cid);
+
+    if (ret == 0) {
+        picoquic_init_transport_parameters(&server_parameters);
+        server_parameters.min_ack_delay = (server_accepts) ? PICOQUIC_ACK_DELAY_MIN : 0;
+        test_ctx->cnx_client->local_parameters.min_ack_delay = (client_accepts) ? PICOQUIC_ACK_DELAY_MIN : 0;
+        if ((ret = picoquic_set_default_tp(test_ctx->qserver, &server_parameters)) == 0) {
+            ret = picoquic_start_client_cnx(test_ctx->cnx_client);
+        }
+    }
+    if (ret == 0 && (ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time)) == 0 &&
+        (ret = test_api_init_send_recv_scenario(test_ctx, test_scenario_ackfrq, sizeof(test_scenario_ackfrq))) == 0 &&
+        (ret = tls_api_data_sending_loop(test_ctx, &loss_mask, &simulated_time, 0)) == 0 &&
+        !test_ctx->test_finished) {
+        ret = -1;
+    }
+
+    /* Frames are received if and only if the endpoint accepts them, and the requested values are not overwritten */
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        picoquic_cnx_t* cnx = (i == 0) ? test_ctx->cnx_client : test_ctx->cnx_server;
+        picoquic_cnx_t* peer = (i == 0) ? test_ctx->cnx_server : test_ctx->cnx_client;
+        int is_accepting = (i == 0) ? client_accepts : server_accepts;
+
+        if ((cnx->ack_frequency_sequence_remote != UINT64_MAX) != is_accepting ||
+            (peer->ack_frequency_sequence_local != UINT64_MAX) != is_accepting ||
+            (is_accepting && cnx->ack_frequency_sequence_remote == peer->ack_frequency_sequence_local &&
+                (cnx->ack_gap_remote != peer->ack_gap_local || cnx->ack_delay_remote != peer->ack_frequency_delay_local))) {
+            DBG_PRINTF("%s accepts: %d, received seq %" PRIu64 ", gap %" PRIu64 ", delay %" PRIu64 ", sent %" PRIu64 ", %" PRIu64 ", %" PRIu64,
+                (i == 0) ? "Client" : "Server", is_accepting, cnx->ack_frequency_sequence_remote, cnx->ack_gap_remote, cnx->ack_delay_remote,
+                peer->ack_frequency_sequence_local, peer->ack_gap_local, peer->ack_frequency_delay_local);
+            ret = -1;
+        }
+    }
+
+    /* Without a request from the peer, the client sets the frequency of its own ACKs */
+    if (ret == 0 && !client_accepts && test_ctx->cnx_client->ack_gap_remote <= 2) {
+        DBG_PRINTF("Client ack gap %" PRIu64 " was not computed locally", test_ctx->cnx_client->ack_gap_remote);
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+int ackfrq_unilateral_test(void)
+{
+    int ret = 0;
+
+    for (int i = 0; ret == 0 && i < 4; i++) {
+        if ((ret = ackfrq_unilateral_one(i >> 1, i & 1)) != 0) {
+            DBG_PRINTF("Unilateral ack frequency fails, client accepts: %d, server accepts: %d", i >> 1, i & 1);
+        }
+    }
     return ret;
 }
 
@@ -292,7 +361,6 @@ int ackfrq_gap_test(void)
         ret = -1;
     }
     else {
-        cnx->is_ack_frequency_negotiated = 1;
         cnx->path[0]->is_ssthresh_initialized = 1;
     }
 

@@ -174,7 +174,7 @@ int picoquic_perflog_record(picoquic_cnx_t* cnx, picoquic_performance_log_ctx_t*
         perflog_item->v[picoquic_perflog_nb_packets_sent] = cnx->nb_packets_sent;
         perflog_item->v[picoquic_perflog_nb_retransmission_total] = cnx->nb_retransmission_total;
         perflog_item->v[picoquic_perflog_nb_spurious] = cnx->nb_spurious;
-        perflog_item->v[picoquic_perflog_delayed_ack_option] = cnx->is_ack_frequency_negotiated;
+        perflog_item->v[picoquic_perflog_delayed_ack_option] = (cnx->local_parameters.min_ack_delay > 0 && cnx->remote_parameters.min_ack_delay > 0);
         perflog_item->v[picoquic_perflog_min_ack_delay_remote] = cnx->min_ack_delay_remote;
         perflog_item->v[picoquic_perflog_max_ack_delay_remote] = cnx->max_ack_delay_remote;
         perflog_item->v[picoquic_perflog_max_ack_gap_remote] = cnx->max_ack_gap_remote;

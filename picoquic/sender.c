@@ -2463,13 +2463,15 @@ void picoquic_ready_state_transition(picoquic_cnx_t* cnx, uint64_t current_time)
         picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR, 0);
     }
 
-    /* Ask for ACK frequency update, or initialize variables if not available */
-    if (cnx->is_ack_frequency_negotiated) {
+    /* Ask for ACK frequency update if the peer supports it */
+    if (cnx->remote_parameters.min_ack_delay > 0) {
         cnx->is_ack_frequency_updated = 1;
     }
-    else {
+
+    /* Set the frequency of our own ACKs, unless it is set by the peer */
+    if (picoquic_is_ack_policy_local(cnx)) {
         picoquic_compute_ack_gap_and_delay(cnx, cnx->path[0]->rtt_min, PICOQUIC_ACK_DELAY_MIN,
-            cnx->path[0]->receive_rate_max, &cnx->ack_gap_remote, &cnx->ack_delay_remote);
+            cnx->path[0]->receive_rate_max, 0, &cnx->ack_gap_remote, &cnx->ack_delay_remote);
 
         /* Keep track of statistics on ACK parameters */
         if (cnx->ack_gap_remote > cnx->max_ack_gap_remote) {
@@ -2682,7 +2684,7 @@ int picoquic_prepare_packet_almost_ready(picoquic_cnx_t* cnx, picoquic_path_t* p
                                 bytes_next = picoquic_format_new_local_id_as_needed(cnx, bytes_next, bytes_max,
                                     current_time, next_wake_time, &more_data, &is_pure_ack);
                             }
-                            if (cnx->is_ack_frequency_updated && cnx->is_ack_frequency_negotiated) {
+                            if (cnx->is_ack_frequency_updated && cnx->remote_parameters.min_ack_delay > 0) {
                                 bytes_next = picoquic_format_ack_frequency_frame(cnx, bytes_next, bytes_max, &more_data);
                             }
                             if (ret == 0) {
@@ -2836,7 +2838,7 @@ static int picoquic_prepare_packet_ready_finish(picoquic_cnx_t* cnx, picoquic_pa
             if (is_pure_ack && ack_sent && picoquic_is_ack_probe_needed(path_x, current_time)) {
                 /* Make this ACK eliciting, so the peer's ACK shows whether ACKs on this path get through */
                 bytes_next = bytes + length;
-                if (cnx->is_ack_frequency_negotiated) {
+                if (cnx->remote_parameters.min_ack_delay > 0) {
                     bytes_next = picoquic_format_immediate_ack_frame(bytes_next, bytes_max, &more_data);
                 }
                 else if (bytes_next < bytes_max) {
@@ -3167,7 +3169,7 @@ int picoquic_prepare_packet_ready(picoquic_cnx_t* cnx, picoquic_path_t* path_x, 
                             bytes_next = picoquic_format_new_local_id_as_needed(cnx, bytes_next, bytes_max,
                                 current_time, next_wake_time, &more_data, &is_pure_ack);
                         }
-                        if (ret == 0 && cnx->is_ack_frequency_updated && cnx->is_ack_frequency_negotiated) {
+                        if (ret == 0 && cnx->is_ack_frequency_updated && cnx->remote_parameters.min_ack_delay > 0) {
                             bytes_next = picoquic_format_ack_frequency_frame(cnx, bytes_next, bytes_max, &more_data);
                         }
                         if (ret == 0) {

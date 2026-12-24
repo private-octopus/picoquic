@@ -204,7 +204,7 @@ The performance logs are formatted as CSV file, with the following columns:
 * pkt_sent: Number of packets sent
 * retrans.: Number of packets retransmitted
 * spurious: Number of spurious retransmissions
-* delayed_ack_option: 1 if delayed ack negotiated, 0 otherwise
+* delayed_ack_option: 1 if delayed ack is supported by both peers, 0 otherwise
 * min_ack_delay_remote: Minimum ack delay set by peer (microsecond)
 * max_ack_delay_remote: Maximum ack delay set by peer (microsecond)
 * max_ack_gap_remote: Maximum ack gap set by peer
