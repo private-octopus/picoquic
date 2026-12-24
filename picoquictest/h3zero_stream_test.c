@@ -212,6 +212,72 @@ int h3zero_set_test_context(picoquic_quic_t** quic, picoquic_cnx_t** cnx, h3zero
     return ret;
 }
 
+/* Count the events received on a refused web transport stream */
+static int refused_body_test_fn(picoquic_cnx_t* UNUSED(cnx),
+    uint8_t* UNUSED(bytes), size_t UNUSED(length),
+    picohttp_call_back_event_t event,
+    struct st_h3zero_stream_ctx_t* UNUSED(stream_ctx),
+    void* path_app_ctx)
+{
+    int* nb_events = (int*)path_app_ctx;
+
+    if (event == picohttp_callback_connect_refused) {
+        nb_events[0]++;
+    }
+    else if (event == picohttp_callback_post_data) {
+        nb_events[1]++;
+    }
+    return 0;
+}
+
+/* The server refuses a web transport session, and the response has a body. The client drops the body. */
+int h3zero_refused_body_test(void)
+{
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    h3zero_callback_ctx_t* h3_ctx = NULL;
+    uint64_t simulated_time = 0;
+    int nb_events[2] = { 0, 0 };
+    int ret = h3zero_set_test_context(&quic, &cnx, &h3_ctx, &simulated_time);
+
+    if (ret == 0) {
+        h3zero_stream_ctx_t* stream_ctx = picowt_set_control_stream(cnx, h3_ctx);
+        uint8_t buffer[256];
+        uint8_t* bytes = h3zero_create_error_frame(&buffer[2], buffer + sizeof(buffer), "403", H3ZERO_USER_AGENT_STRING);
+
+        if (stream_ctx == NULL || bytes == NULL || bytes - &buffer[2] > 63 || bytes + 4 > buffer + sizeof(buffer)) {
+            ret = -1;
+        }
+        else {
+            /* Same settings as picowt_connect */
+            stream_ctx->is_open = 1;
+            stream_ctx->path_callback = refused_body_test_fn;
+            stream_ctx->path_callback_ctx = nb_events;
+            stream_ctx->ps.stream_state.is_upgrade_requested = 1;
+            buffer[0] = h3zero_frame_header;
+            buffer[1] = (uint8_t)(bytes - &buffer[2]);
+            *bytes++ = h3zero_frame_data;
+            *bytes++ = 2;
+            *bytes++ = 'n';
+            *bytes++ = 'o';
+            ret = h3zero_callback(cnx, stream_ctx->stream_id, buffer, (size_t)(bytes - buffer),
+                picoquic_callback_stream_data, h3_ctx, stream_ctx);
+            if (ret == 0 && (nb_events[0] != 1 || nb_events[1] != 0)) {
+                DBG_PRINTF("Expected one refusal and no data, got %d, %d", nb_events[0], nb_events[1]);
+                ret = -1;
+            }
+        }
+    }
+
+    picoquic_set_callback(cnx, NULL, NULL);
+    if (h3_ctx != NULL) {
+        h3zero_callback_delete_context(cnx, h3_ctx);
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 int h3zero_incoming_unidir_test(void)
 {
     picoquic_quic_t* quic = NULL;

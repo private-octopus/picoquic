@@ -79,7 +79,9 @@ typedef struct st_picomask_udp_ctx_t {
     struct sockaddr_storage target_addr;
     struct sockaddr_storage local_addr;
     picomask_ctx_t* picomask_ctx;
-    h3zero_stream_ctx_t* h3_stream;
+    h3zero_stream_ctx_t* h3_stream; /* NULL if the proxy refused the request */
+    uint64_t refused_time; /* Client only: when the proxy refused the request */
+    unsigned int is_refused : 1; /* Client only: drop packets to this target until the idle timeout */
 #if 0
     /* Management of capsule protocol on control stream */
     /* Management of datagram queue -- incoming packets

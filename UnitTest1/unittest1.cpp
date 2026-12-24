@@ -5623,6 +5623,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(h3zero_refused_body) {
+            int ret = h3zero_refused_body_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(h3zero_stream_released) {
             int ret = h3zero_stream_released_test();
 
@@ -6217,6 +6223,30 @@ namespace UnitTest1
 
         TEST_METHOD(picomask_retire_datagram) {
             int ret = picomask_retire_datagram_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(picomask_reset_datagram) {
+            int ret = picomask_reset_datagram_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(picomask_fin_datagram) {
+            int ret = picomask_fin_datagram_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(picomask_refused) {
+            int ret = picomask_refused_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(picomask_connect_error) {
+            int ret = picomask_connect_error_test();
 
             Assert::AreEqual(ret, 0);
         }
