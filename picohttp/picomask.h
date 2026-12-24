@@ -34,6 +34,13 @@
 extern "C" {
 #endif
 /*
+* WARNING: this is an early prototype, not ready for production use.
+* In particular, the proxy does not verify the target addresses: clients
+* can send UDP packets to the proxy itself or to its local network.
+* See doc/picomask.md.
+*/
+
+/*
 * Context is split between two levels:
 * - The global context of the picomask service, which
 *   holds for example the list of all connection contexts,
