@@ -541,6 +541,7 @@ static const picoquic_test_def_t test_table[] = {
     { "qmux_receive_record_errors", qmux_receive_record_errors_test },
     { "qmux_datagram", qmux_datagram_test },
     { "qmux_datagram_ack_error", qmux_datagram_ack_error_test },
+    { "qmux_auto_ack_qx", qmux_auto_ack_qx_test },
     { "qmux_key_rotation", qmux_key_rotation_test },
     { "qmux_receive_stream_order", qmux_receive_stream_order_test },
     { "qmux_receive_stream_order_edges", qmux_receive_stream_order_edges_test },

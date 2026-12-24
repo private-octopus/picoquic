@@ -392,6 +392,7 @@ int qmux_receive_record_errors_test(void);
 int qmux_receive_extension_tp_ignore_test(void);
 int qmux_datagram_test(void);
 int qmux_datagram_ack_error_test(void);
+int qmux_auto_ack_qx_test(void);
 int qmux_key_rotation_test(void);
 int qmux_receive_stream_order_test(void);
 int qmux_receive_stream_order_edges_test(void);
