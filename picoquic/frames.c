@@ -2957,12 +2957,12 @@ void picoquic_estimate_path_bandwidth(picoquic_cnx_t * cnx, picoquic_path_t* pat
                 path_x->bandwidth_estimate = bw_estimate;
                 if (!rs_is_path_limited || bw_estimate > path_x->bandwidth_estimate) {
                     if (path_x == cnx->path[0]){
-                        if (cnx->is_ack_frequency_negotiated) {
+                        if (cnx->remote_parameters.min_ack_delay > 0) {
                             /* Compute the desired value of the ack frequency*/
                             uint64_t ack_gap;
                             uint64_t ack_delay_max;
                             picoquic_compute_ack_gap_and_delay(cnx, cnx->path[0]->rtt_min, cnx->remote_parameters.min_ack_delay,
-                                bw_estimate, &ack_gap, &ack_delay_max);
+                                bw_estimate, 1, &ack_gap, &ack_delay_max);
                             if (ack_gap != cnx->ack_gap_local) {
                                 cnx->is_ack_frequency_updated = 1;
                             }
@@ -3028,22 +3028,30 @@ void picoquic_estimate_max_path_bandwidth(picoquic_path_t* path_x, uint64_t send
     }
 }
 
+/* The frequency of our own ACKs is set locally if the peer did not send an ACK FREQUENCY frame,
+ * and is not expected to send one. If both peers support the extension, wait for the peer's frame. */
+int picoquic_is_ack_policy_local(picoquic_cnx_t* cnx)
+{
+    return (cnx->ack_frequency_sequence_remote == UINT64_MAX &&
+        (cnx->local_parameters.min_ack_delay == 0 || cnx->remote_parameters.min_ack_delay == 0));
+}
+
 /* Compute the desired number of packets coalesce in a single ACK, and the ACK delay.
  * This will be used to compute the value sent to the peer in the ACK FREQUENCY frame,
- * using the bandwidth estimate computed from received ACKs.
- * When the ACK FREQUENCY is not negotiated, this will be computed locally,
- * using the estimated received rate.
+ * using the bandwidth estimate computed from received ACKs (is_peer_request = 1).
+ * If the frequency of our own ACKs is set locally, this will be computed
+ * using the estimated received rate (is_peer_request = 0).
  * The computed value is only used if it is not overriden:
  * - For the Initial and Handshake contexts the gap is always 1.
  * - If "ack_after_fin" is set the gap is always 1.
  * - If packets are received out of order and the peer is sensitive, the gap is 1.
  */
 
-static uint64_t picoquic_compute_packets_in_window(picoquic_cnx_t* cnx, uint64_t data_rate)
+static uint64_t picoquic_compute_packets_in_window(picoquic_cnx_t* cnx, uint64_t data_rate, int is_peer_request)
 {
     uint64_t nb_packets = 0;
 
-    if (cnx->is_ack_frequency_negotiated) {
+    if (is_peer_request) {
         nb_packets = ((cnx->path[0]->cwin) / cnx->path[0]->send_mtu);
         /* TODO: in the case of BBR, the number of packets in transit is not
          * a function of CWIN, but rather rtt estimate * bottleneck bandwidth.
@@ -3062,12 +3070,12 @@ static uint64_t picoquic_compute_packets_in_window(picoquic_cnx_t* cnx, uint64_t
     return nb_packets;
 }
 
-static uint64_t picoquic_compute_ack_gap(picoquic_cnx_t* cnx, uint64_t data_rate, uint64_t nb_packets)
+static uint64_t picoquic_compute_ack_gap(picoquic_cnx_t* cnx, uint64_t data_rate, uint64_t nb_packets, int is_peer_request)
 {
     uint64_t ack_gap;
     uint64_t ack_gap_min = 2;
 
-    if (cnx->is_ack_frequency_negotiated && !cnx->path[0]->is_ssthresh_initialized) {
+    if (is_peer_request && !cnx->path[0]->is_ssthresh_initialized) {
         nb_packets /= 2;
     }
     if (cnx->path[0]->rtt_min < 4 * PICOQUIC_ACK_DELAY_MIN) {
@@ -3112,11 +3120,11 @@ static uint64_t picoquic_compute_ack_gap(picoquic_cnx_t* cnx, uint64_t data_rate
     return ack_gap;
 }
 
-uint64_t picoquic_compute_ack_delay_max(picoquic_cnx_t* cnx, uint64_t rtt, uint64_t remote_min_ack_delay)
+uint64_t picoquic_compute_ack_delay_max(picoquic_cnx_t* cnx, uint64_t rtt, uint64_t remote_min_ack_delay, int is_peer_request)
 {
     uint64_t ack_delay_max = rtt / 4;
 
-    if (!cnx->is_ack_frequency_negotiated && !cnx->path[0]->is_ssthresh_initialized) {
+    if (!is_peer_request && !cnx->path[0]->is_ssthresh_initialized) {
         ack_delay_max /= 2;
     }
 
@@ -3132,12 +3140,12 @@ uint64_t picoquic_compute_ack_delay_max(picoquic_cnx_t* cnx, uint64_t rtt, uint6
 }
 
 void picoquic_compute_ack_gap_and_delay(picoquic_cnx_t* cnx, uint64_t rtt, uint64_t remote_min_ack_delay,
-    uint64_t data_rate, uint64_t* ack_gap, uint64_t* ack_delay_max)
+    uint64_t data_rate, int is_peer_request, uint64_t* ack_gap, uint64_t* ack_delay_max)
 {
-    uint64_t nb_packets = picoquic_compute_packets_in_window(cnx, data_rate);
+    uint64_t nb_packets = picoquic_compute_packets_in_window(cnx, data_rate, is_peer_request);
 
-    *ack_delay_max = picoquic_compute_ack_delay_max(cnx, rtt, remote_min_ack_delay);
-    *ack_gap = picoquic_compute_ack_gap(cnx, data_rate, nb_packets);
+    *ack_delay_max = picoquic_compute_ack_delay_max(cnx, rtt, remote_min_ack_delay, is_peer_request);
+    *ack_gap = picoquic_compute_ack_gap(cnx, data_rate, nb_packets, is_peer_request);
 
     if (2 * cnx->path[0]->smoothed_rtt > 3 * cnx->path[0]->rtt_min) {
         uint64_t return_data_rate = 0;
@@ -3148,7 +3156,7 @@ void picoquic_compute_ack_gap_and_delay(picoquic_cnx_t* cnx, uint64_t rtt, uint6
          * This code assume that ACK gap and ACK delay are already computed using
          * the default algorithms.
          */
-        if (cnx->is_ack_frequency_negotiated) {
+        if (is_peer_request) {
             return_data_rate = cnx->path[0]->receive_rate_max;
         }
         else {
@@ -5870,7 +5878,7 @@ const uint8_t* picoquic_decode_ack_frequency_frame(const uint8_t* bytes, const u
 
     /* This code assumes that the frame type is already skipped */
     if ((bytes = picoquic_parse_ack_frequency_frame(bytes, bytes_max, &seq, &packets, &microsec, &ignore_order, &reordering_threshold)) != NULL){
-        if (!cnx->is_ack_frequency_negotiated ||
+        if (cnx->local_parameters.min_ack_delay == 0 ||
             microsec < cnx->local_parameters.min_ack_delay ||
             packets == 0 ||
             ignore_order > 1) {
@@ -5912,7 +5920,7 @@ uint8_t* picoquic_format_ack_frequency_frame(picoquic_cnx_t* cnx, uint8_t* bytes
 
     /* Compute the desired value of the ack frequency*/
     picoquic_compute_ack_gap_and_delay(cnx, cnx->path[0]->rtt_min, cnx->remote_parameters.min_ack_delay,
-        cnx->path[0]->bandwidth_estimate, &ack_gap, &ack_delay_max);
+        cnx->path[0]->bandwidth_estimate, 1, &ack_gap, &ack_delay_max);
 
     /* Only lower the gap if it is at least halved, to avoid sending too many updates */
     if (ack_gap < cnx->ack_gap_local && 2 * ack_gap > cnx->ack_gap_local) {
@@ -5968,7 +5976,7 @@ const uint8_t* picoquic_decode_immediate_ack_frame(const uint8_t* bytes, picoqui
 {
     /* This code assumes that the frame type is already skipped */
     if (bytes != NULL){
-        if (!cnx->is_ack_frequency_negotiated) {
+        if (cnx->local_parameters.min_ack_delay == 0) {
             picoquic_connection_error(cnx, PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION,
                 picoquic_frame_type_immediate_ack);
             bytes = NULL;

@@ -980,7 +980,7 @@ static uint64_t BBRBDPMultiple(picoquic_bbr_state_t* bbr_state, double gain)
 static void BBRUpdateOffloadBudget(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x)
 {
     bbr_state->offload_budget = bbr_state->send_quantum;
-    if (path_x->cnx->is_ack_frequency_negotiated) {
+    if (path_x->cnx->remote_parameters.min_ack_delay > 0) {
         uint64_t ack_threshold = path_x->cnx->ack_gap_local * path_x->send_mtu;
         uint64_t ack_delay_data = PICOQUIC_BYTES_FROM_RATE(path_x->cnx->max_ack_delay_local, bbr_state->max_bw);
         bbr_state->offload_budget += (ack_threshold < ack_delay_data) ? ack_threshold : ack_delay_data;
