@@ -58,6 +58,14 @@ These two options can be set when configuring cmake.
 `cmake "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -DCMAKE_CXX_FLAGS=-fsanitize=address,undefined"` sets both the `ASAN/UBSAN` options for C and C++.
 Alternatively these options can be set using `ccmake` as well by setting the flieds `DCMAKE_C_FLAGS & DCMAKE_CXX_FLAGS` to `-fsanitize=address,undefined`.
 
+A third option is for test builds only:
+
+- allocation fault injection `ENABLE_ALLOC_FAULT`
+
+With `-DENABLE_ALLOC_FAULT=ON`, a test can make one memory allocation of the picoquic libraries fail and check that the error is handled.
+See [alloc_fault.h](../picoquictest/alloc_fault.h) for the functions, and `h3zero_stream_alloc_fault_test` for an example.
+The tests that need this option are not compiled without it. It is best combined with `-DENABLE_ASAN=ON`, which detects leaks and invalid accesses.
+
 ## Picoquic as a Dependency
 
 When using CMake [FetchContent](https://cmake.org/cmake/help/latest/module/FetchContent.html) can be used to fetch the `picoquic` repository from github.
