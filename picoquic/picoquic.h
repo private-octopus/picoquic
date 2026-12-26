@@ -1481,6 +1481,11 @@ void picoquic_notify_destination_unreachable(picoquic_cnx_t* cnx,
 void picoquic_notify_destination_unreachable_by_cnxid(picoquic_quic_t* quic, picoquic_connection_id_t * cnxid,
     uint64_t current_time, struct sockaddr* addr_peer, struct sockaddr* addr_local, int if_index, int socket_err);
 
+/* The direct receive API is experimental and scheduled for deprecation (issue #2489).
+ * It is only available if picoquic is compiled with PICOQUIC_WITH_DIRECT_RECEIVE,
+ * which is set by the cmake option WITH_DIRECT_RECEIVE=ON.
+ */
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 /* Handling of out of sequence stream data delivery.
  *
  * For applications like video communication, it is important to process stream data
@@ -1521,6 +1526,7 @@ typedef int (*picoquic_stream_direct_receive_fn)(picoquic_cnx_t* cnx,
 
 int picoquic_mark_direct_receive_stream(picoquic_cnx_t* cnx,
     uint64_t stream_id, picoquic_stream_direct_receive_fn direct_receive_fn, void* direct_receive_ctx);
+#endif
 
 /* Associate stream with app context */
 int picoquic_set_app_stream_ctx(picoquic_cnx_t* cnx,

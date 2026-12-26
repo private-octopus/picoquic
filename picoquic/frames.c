@@ -1510,6 +1510,7 @@ static int picoquic_stream_network_input(picoquic_cnx_t* cnx, uint64_t stream_id
      */
 
     if (ret == 0) {
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
         if (stream->direct_receive_fn != NULL) {
             ret = stream->direct_receive_fn(cnx, stream_id, fin, bytes, offset, length, stream->direct_receive_ctx);
             if (ret == PICOQUIC_STREAM_RECEIVE_COMPLETE && stream->fin_received) {
@@ -1527,7 +1528,9 @@ static int picoquic_stream_network_input(picoquic_cnx_t* cnx, uint64_t stream_id
                     cnx->data_received = cnx->offset_received;
                 }
             }
-        } else if (stream->consumed_offset >= offset){
+        } else
+#endif
+        if (stream->consumed_offset >= offset){
             if (new_fin_offset >= stream->consumed_offset) {
                 /* Arrival of in sequence bytes */
                 uint64_t delivered_index = stream->consumed_offset - offset;

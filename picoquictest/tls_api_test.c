@@ -456,6 +456,7 @@ int test_api_queue_initial_queries(picoquic_test_tls_api_ctx_t* test_ctx, uint64
     return ret;
 }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 static int test_api_direct_receive_callback(picoquic_cnx_t* UNUSED(cnx),
     uint64_t stream_id, int fin, const uint8_t* bytes, uint64_t offset, size_t length, void* direct_receive_ctx)
 {
@@ -619,6 +620,7 @@ static int test_api_direct_receive_callback(picoquic_cnx_t* UNUSED(cnx),
 
     return ret;
 }
+#endif
 
 int test_api_callback(picoquic_cnx_t* cnx,
     uint64_t stream_id, uint8_t* bytes, size_t length,
@@ -13191,6 +13193,7 @@ int quality_update_test(void)
 }
 
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 /* Test the direct receive API
  */
 
@@ -13252,6 +13255,7 @@ int direct_receive_test(void)
 
     return ret;
 }
+#endif
 
 /* Initial race condition.
 * What happens if the client immediately repeats the Initial packet?
