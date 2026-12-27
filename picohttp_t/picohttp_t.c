@@ -123,6 +123,9 @@ static const picoquic_test_def_t test_table[] = {
     { "h3zero_stream_released_once", h3zero_stream_released_once_test },
     { "h3zero_unidir_error", h3zero_unidir_error_test },
     { "h3zero_closed_critical_stream", h3zero_closed_critical_stream_test },
+#ifdef PICOQUIC_WITH_ALLOC_FAULT
+    { "h3zero_stream_alloc_fault", h3zero_stream_alloc_fault_test },
+#endif
     { "h3zero_setting_error", h3zero_setting_error_test },
     { "h3zero_remote_control_stream_singleton", h3zero_remote_control_stream_singleton_test },
     { "h3zero_capsule", h3zero_capsule_test },

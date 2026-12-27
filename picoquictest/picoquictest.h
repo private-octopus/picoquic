@@ -571,6 +571,9 @@ int h3zero_stream_released_test(void);
 int h3zero_stream_released_once_test(void);
 int h3zero_unidir_error_test(void);
 int h3zero_closed_critical_stream_test(void);
+#ifdef PICOQUIC_WITH_ALLOC_FAULT
+int h3zero_stream_alloc_fault_test(void);
+#endif
 int h3zero_setting_error_test(void);
 int h3zero_remote_control_stream_singleton_test(void);
 int h3zero_capsule_test(void);
