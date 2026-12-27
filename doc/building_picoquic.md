@@ -65,6 +65,7 @@ A third option is for test builds only:
 With `-DENABLE_ALLOC_FAULT=ON`, a test can make one memory allocation of the picoquic libraries fail and check that the error is handled.
 See [alloc_fault.h](../picoquictest/alloc_fault.h) for the functions, and `h3zero_stream_alloc_fault_test` for an example.
 The tests that need this option are not compiled without it. It is best combined with `-DENABLE_ASAN=ON`, which detects leaks and invalid accesses.
+The option is not supported on Windows. CMake ignores it there and prints a warning.
 
 ## Picoquic as a Dependency
 

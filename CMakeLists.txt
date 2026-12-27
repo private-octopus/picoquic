@@ -473,6 +473,11 @@ if (WITH_THREAD_CHECK)
     list(APPEND PICOQUIC_COMPILE_DEFINITIONS PICOQUIC_WITH_THREAD_CHECK)
 endif ()
 
+if (ENABLE_ALLOC_FAULT AND WIN32)
+    message(WARNING "ENABLE_ALLOC_FAULT is not supported on Windows and is ignored")
+    set(ENABLE_ALLOC_FAULT OFF)
+endif ()
+
 if (ENABLE_ALLOC_FAULT)
     message(STATUS "Enabling allocation fault injection")
     list(APPEND PICOQUIC_COMPILE_DEFINITIONS PICOQUIC_WITH_ALLOC_FAULT)
