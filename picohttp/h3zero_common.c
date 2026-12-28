@@ -89,6 +89,7 @@ static void picohttp_clear_stream_ctx(h3zero_stream_ctx_t* stream_ctx)
 	}
 
 	if (stream_ctx->is_h3) {
+        /* Return the frame bytes to the connection budget first: h3zero_delete_data_stream_state does not */
 		h3zero_free_current_frame(&stream_ctx->ps.stream_state);
 		h3zero_delete_data_stream_state(&stream_ctx->ps.stream_state);
 	}
