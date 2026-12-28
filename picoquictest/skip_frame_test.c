@@ -2229,9 +2229,11 @@ int stream_invalid_id_test(void)
             if (ret == 0 && picoquic_discard_stream(cnx, stream_id, 0) != PICOQUIC_ERROR_INVALID_STREAM_ID) {
                 ret = -1;
             }
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
             if (ret == 0 && picoquic_mark_direct_receive_stream(cnx, stream_id, NULL, NULL) != PICOQUIC_ERROR_INVALID_STREAM_ID) {
                 ret = -1;
             }
+#endif
             picoquic_delete_cnx(cnx);
         }
         picoquic_free(qclient);
@@ -3098,6 +3100,7 @@ int stream_fin_below_received_test(void)
     return ret;
 }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 static int stream_fin_after_reset_direct_cb(picoquic_cnx_t* UNUSED(cnx), uint64_t UNUSED(stream_id), int fin,
     const uint8_t* UNUSED(bytes), uint64_t UNUSED(offset), size_t UNUSED(length), void* UNUSED(direct_receive_ctx))
 {
@@ -3155,6 +3158,7 @@ int stream_fin_after_reset_direct_test(void)
     }
     return ret;
 }
+#endif
 
 /* Passing a NULL callback at quic creation, client cnx creation, or in the setters must never store NULL. */
 int null_callback_setters_test(void)

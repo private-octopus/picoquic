@@ -201,7 +201,9 @@ static const picoquic_test_def_t test_table[] = {
     { "stream_fin_after_reset", stream_fin_after_reset_test },
     { "stream_reset_below_received", stream_reset_below_received_test },
     { "stream_fin_below_received", stream_fin_below_received_test },
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     { "stream_fin_after_reset_direct", stream_fin_after_reset_direct_test },
+#endif
     { "null_callback_setters", null_callback_setters_test },
     { "logger", logger_test },
     { "binlog", binlog_test },
@@ -623,13 +625,19 @@ static const picoquic_test_def_t test_table[] = {
     { "reset_stream_at_early", reset_stream_at_early_test },
     { "reset_stream_at_fin", reset_stream_at_fin_test },
     { "reset_stream_at_fin_order", reset_stream_at_fin_order_test },
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     { "reset_fin_direct_receive", reset_fin_direct_receive_test },
+#endif
     { "stream_data_nodes", stream_data_nodes_test },
     { "stream_data_nodes_attack", stream_data_nodes_attack_test },
     { "stream_data_nodes_window", stream_data_nodes_window_test },
     { "stream_data_nodes_limit", stream_data_nodes_limit_test },
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     { "direct_receive_duplicate", direct_receive_duplicate_test },
+#endif
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     { "direct_receive_flow_control", direct_receive_flow_control_test },
+#endif
     { "stream_state_local_reuse", stream_state_local_reuse_test },
     { "add_to_stream_fin_only_wakes_cnx", add_to_stream_fin_only_wakes_cnx_test },
     { "initial_pto", initial_pto_test },
@@ -749,7 +757,9 @@ static const picoquic_test_def_t test_table[] = {
     { "queue_network_input", queue_network_input_test },
     { "pacing_update", pacing_update_test },
     { "quality_update", quality_update_test },
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     { "direct_receive", direct_receive_test },
+#endif
     { "address_discovery", address_discovery_test },
     { "af_undef", af_undef_test },
     { "app_limit_cc", app_limit_cc_test },

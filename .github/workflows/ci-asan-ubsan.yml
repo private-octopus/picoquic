@@ -32,7 +32,7 @@ jobs:
 
       - name: Building picoquic
         run: |
-          cmake -DENABLE_ASAN=ON -DENABLE_UBSAN=on -DENABLE_ALLOC_FAULT=ON .
+          cmake -DENABLE_ASAN=ON -DENABLE_UBSAN=on -DENABLE_ALLOC_FAULT=ON -DWITH_DIRECT_RECEIVE=ON .
           make
 
       - name: Perform Unit Tests and Check for Leaks
