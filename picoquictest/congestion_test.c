@@ -2412,6 +2412,110 @@ static uint64_t c4_push_rtt_test_ack(picoquic_cnx_t* cnx, uint64_t acked, uint64
     return nominal_max_rtt;
 }
 
+/* Send 8 packets and acknowledge them 10 ms later, with that rate and RTT, return the pacing rate */
+static uint64_t c4_capacity_drop_test_ack(picoquic_cnx_t* cnx, uint64_t rate, uint64_t rtt, uint64_t in_transit, uint64_t* simulated_time)
+{
+    c4_review_test_send(cnx, 8, 1);
+    cnx->path[0]->bandwidth_estimate = rate;
+    cnx->path[0]->smoothed_rtt = rtt;
+    cnx->path[0]->bytes_in_transit = in_transit;
+    *simulated_time += 9000;
+    (void)c4_push_rtt_test_ack(cnx, cnx->pkt_ctx[picoquic_packet_context_application].highest_acknowledged, rtt, simulated_time);
+    return cnx->path[0]->pacing.rate;
+}
+
+typedef enum {
+    c4_capacity_drop_jitter = 0,
+    c4_capacity_drop_slower,
+    c4_capacity_drop_longer,
+    c4_capacity_drop_max
+} c4_capacity_drop_enum;
+
+/* The path was at 10 Mb/s, 50 ms. Depending on the case, one ACK out of 3 is late, or the link becomes
+ * 10 times slower and a queue builds up, or the path becomes 6 times longer. */
+static int c4_capacity_drop_test_one(c4_capacity_drop_enum test_case)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+    const uint64_t rate = 1250000;
+    const uint64_t in_transit = 200000;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        uint64_t pacing_rate = 0;
+        uint64_t max_rtt_before = 0;
+        uint64_t max_rtt = 0;
+        uint64_t state = 0;
+        int nb_acks = 0;
+
+        for (int i = 0; i < 20 || (i < 40 && c4_review_test_state(cnx) != 2); i++) {
+            pacing_rate = c4_capacity_drop_test_ack(cnx, rate, 50000, 0, &simulated_time);
+        }
+        cnx->congestion_alg->alg_observe(cnx->path[0], &state, &max_rtt_before);
+        if (state != 2 || pacing_rate < rate / 2) {
+            DBG_PRINTF("c4 state %" PRIu64 ", pacing rate %" PRIu64 " before the event", state, pacing_rate);
+            ret = -1;
+        }
+        if (ret == 0 && test_case == c4_capacity_drop_jitter) {
+            for (int i = 0; ret == 0 && i < 60; i++) {
+                int is_late = (i % 3 == 0);
+                pacing_rate = c4_capacity_drop_test_ack(cnx, (is_late) ? rate / 10 : rate, (is_late) ? 300000 : 50000, in_transit, &simulated_time);
+                if (pacing_rate < rate / 2) {
+                    DBG_PRINTF("Pacing rate %" PRIu64 " after isolated late ACK", pacing_rate);
+                    ret = -1;
+                }
+            }
+        }
+        else if (ret == 0) {
+            uint64_t low_rate = (test_case == c4_capacity_drop_slower) ? rate / 10 : rate / 6;
+
+            /* React after one max RTT, i.e., between 5 and 8 ACKs */
+            while (nb_acks < 20 && pacing_rate > rate / 2) {
+                nb_acks++;
+                pacing_rate = c4_capacity_drop_test_ack(cnx, low_rate,
+                    (test_case == c4_capacity_drop_slower) ? 150000 + 9000 * (uint64_t)nb_acks : 300000, in_transit, &simulated_time);
+            }
+            cnx->congestion_alg->alg_observe(cnx->path[0], &state, &max_rtt);
+            if (nb_acks < 5 || nb_acks > 8 || pacing_rate > low_rate || state != 1 || max_rtt > max_rtt_before) {
+                DBG_PRINTF("After %d ACKs, c4 state %" PRIu64 ", pacing rate %" PRIu64 ", max RTT %" PRIu64, nb_acks, state, pacing_rate, max_rtt);
+                ret = -1;
+            }
+            for (int i = 0; ret == 0 && i < 4; i++) {
+                /* The queue is drained */
+                pacing_rate = c4_capacity_drop_test_ack(cnx, low_rate, (test_case == c4_capacity_drop_slower) ? 55000 : 300000, 0, &simulated_time);
+            }
+            cnx->congestion_alg->alg_observe(cnx->path[0], &state, &max_rtt);
+            if (ret == 0 && ((test_case == c4_capacity_drop_slower) ?
+                (pacing_rate > 2 * low_rate || max_rtt > max_rtt_before) : (pacing_rate < rate / 2 || max_rtt < 300000))) {
+                DBG_PRINTF("After draining, case %d, pacing rate %" PRIu64 ", max RTT %" PRIu64, (int)test_case, pacing_rate, max_rtt);
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Without losses or CE marks, C4 must follow a capacity drop, but ignore jitter and undo the reaction if the path became longer */
+int c4_capacity_drop_test(void)
+{
+    int ret = 0;
+
+    for (int i = 0; ret == 0 && i < c4_capacity_drop_max; i++) {
+        ret = c4_capacity_drop_test_one((c4_capacity_drop_enum)i);
+        if (ret != 0) {
+            DBG_PRINTF("C4 capacity drop test fails, case %d", i);
+        }
+    }
+
+    return ret;
+}
+
 /* A long RTT raises the max RTT if the packet was sent at or below the nominal rate. If the packet was sent
  * in a push, it is a congestion signal, also in recovery. What matters is when the packet was sent, not acked. */
 int c4_push_rtt_test(void)

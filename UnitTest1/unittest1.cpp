@@ -649,12 +649,14 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
         TEST_METHOD(stream_fin_after_reset_direct)
         {
             int ret = stream_fin_after_reset_direct_test();
 
             Assert::AreEqual(ret, 0);
         }
+#endif
 
         TEST_METHOD(null_callback_setters)
         {
@@ -938,6 +940,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(ackfrq_unilateral)
+        {
+            int ret = ackfrq_unilateral_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(test_sim_link)
         {
             int ret = sim_link_test();
@@ -1169,6 +1178,20 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(datagram_lost_error)
+        {
+            int ret = datagram_lost_error_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(datagram_acked_error)
+        {
+            int ret = datagram_acked_error_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(datagram_size)
         {
             int ret = datagram_size_test();
@@ -1207,6 +1230,20 @@ namespace UnitTest1
         TEST_METHOD(datagram_unnegotiated_zero)
         {
             int ret = datagram_unnegotiated_zero_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(datagram_send_limit)
+        {
+            int ret = datagram_send_limit_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(datagram_ready_fit)
+        {
+            int ret = datagram_ready_fit_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -2875,6 +2912,18 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(qmux_datagram_ack_error)
+        {
+            int ret = qmux_datagram_ack_error_test();
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(qmux_auto_ack_qx)
+        {
+            int ret = qmux_auto_ack_qx_test();
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(qmux_key_rotation)
         {
             int ret = qmux_key_rotation_test();
@@ -3403,11 +3452,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
         TEST_METHOD(reset_fin_direct_receive) {
             int ret = reset_fin_direct_receive_test();
 
             Assert::AreEqual(ret, 0);
         }
+#endif
 
         TEST_METHOD(stream_data_nodes) {
             int ret = stream_data_nodes_test();
@@ -3433,17 +3484,21 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
         TEST_METHOD(direct_receive_duplicate) {
             int ret = direct_receive_duplicate_test();
 
             Assert::AreEqual(ret, 0);
         }
+#endif
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
         TEST_METHOD(direct_receive_flow_control) {
             int ret = direct_receive_flow_control_test();
 
             Assert::AreEqual(ret, 0);
         }
+#endif
 
         TEST_METHOD(initial_pto)
         {
@@ -4192,11 +4247,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
         TEST_METHOD(direct_receive) {
             int ret = direct_receive_test();
 
             Assert::AreEqual(ret, 0);
         }
+#endif
 
         TEST_METHOD(address_discovery) {
             int ret = address_discovery_test();
@@ -4334,6 +4391,11 @@ namespace UnitTest1
         }
         TEST_METHOD(c4_push_rtt) {
             int ret = c4_push_rtt_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_capacity_drop) {
+            int ret = c4_capacity_drop_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -5341,6 +5403,24 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(multipath_abandon_callback) {
+            int ret = multipath_abandon_callback_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_abandon_both_ends) {
+            int ret = multipath_abandon_both_ends_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(multipath_probe_on_deleted) {
+            int ret = multipath_probe_on_deleted_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(multipath_dg_af) {
             int ret = multipath_dg_af_test();
 
@@ -5700,6 +5780,12 @@ namespace UnitTest1
 
         TEST_METHOD(h3zero_frame_budget) {
             int ret = h3zero_frame_budget_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(h3zero_delete_frame_budget) {
+            int ret = h3zero_delete_frame_budget_test();
 
             Assert::AreEqual(ret, 0);
         }

@@ -76,6 +76,7 @@ int ackfrq_basic_test(void);
 int ackfrq_short_test(void);
 int ackfrq_min_delay_test(void);
 int ackfrq_gap_test(void);
+int ackfrq_unilateral_test(void);
 #if 0
 /* The TLS API connect test is only useful when debugging issues step by step */
 int tls_api_connect_test(void);
@@ -270,7 +271,9 @@ int signal_stream_reset_test(void);
 int stream_fin_after_reset_test(void);
 int stream_reset_below_received_test(void);
 int stream_fin_below_received_test(void);
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 int stream_fin_after_reset_direct_test(void);
+#endif
 int null_callback_setters_test(void);
 int stress_test(void);
 int cnx_stress_unit_test(void);
@@ -390,6 +393,8 @@ int qmux_receive_allowed_frames_test(void);
 int qmux_receive_record_errors_test(void);
 int qmux_receive_extension_tp_ignore_test(void);
 int qmux_datagram_test(void);
+int qmux_datagram_ack_error_test(void);
+int qmux_auto_ack_qx_test(void);
 int qmux_key_rotation_test(void);
 int qmux_receive_stream_order_test(void);
 int qmux_receive_stream_order_edges_test(void);
@@ -473,13 +478,19 @@ int reset_stream_at_loss_test(void);
 int reset_stream_at_early_test(void);
 int reset_stream_at_fin_test(void);
 int reset_stream_at_fin_order_test(void);
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 int reset_fin_direct_receive_test(void);
+#endif
 int stream_data_nodes_test(void);
 int stream_data_nodes_attack_test(void);
 int stream_data_nodes_window_test(void);
 int stream_data_nodes_limit_test(void);
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 int direct_receive_duplicate_test(void);
+#endif
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 int direct_receive_flow_control_test(void);
+#endif
 int stream_state_local_reuse_test(void);
 int add_to_stream_fin_only_wakes_cnx_test(void);
 int initial_pto_test(void);
@@ -568,6 +579,9 @@ int h3zero_stream_released_test(void);
 int h3zero_stream_released_once_test(void);
 int h3zero_unidir_error_test(void);
 int h3zero_closed_critical_stream_test(void);
+#ifdef PICOQUIC_WITH_ALLOC_FAULT
+int h3zero_stream_alloc_fault_test(void);
+#endif
 int h3zero_setting_error_test(void);
 int h3zero_remote_control_stream_singleton_test(void);
 int h3zero_capsule_test(void);
@@ -585,6 +599,7 @@ int h3zero_parse_qpack_test(void);
 int h3zero_prepare_qpack_test(void);
 int h3zero_user_agent_test(void);
 int h3zero_frame_budget_test(void);
+int h3zero_delete_frame_budget_test(void);
 int h3zero_stream_end_test(void);
 int h3zero_uri_test(void);
 int h3zero_url_template_test(void);
@@ -706,12 +721,16 @@ int datagram_rt_test(void);
 int datagram_rt_skip_test(void);
 int datagram_rtnew_skip_test(void);
 int datagram_loss_test(void);
+int datagram_lost_error_test(void);
+int datagram_acked_error_test(void);
 int datagram_size_test(void);
 int datagram_small_test(void);
 int datagram_small_new_test(void);
 int datagram_small_packet_test(void);
 int datagram_too_long_test(void);
 int datagram_unnegotiated_zero_test(void);
+int datagram_send_limit_test(void);
+int datagram_ready_fit_test(void);
 int datagram_wifi_test(void);
 int datagram_app_limited_bbr_test(void);
 int ddos_amplification_test(void);
@@ -723,7 +742,9 @@ int immediate_ack_test(void);
 int connection_drop_test(void);
 int pacing_update_test(void);
 int quality_update_test(void);
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 int direct_receive_test(void);
+#endif
 int address_discovery_test(void);
 int af_undef_test(void);
 int app_limit_cc_test(void);
@@ -746,6 +767,7 @@ int c4_seed_initial_test(void);
 int c4_seed_delay_threshold_test(void);
 int c4_seed_backoff_test(void);
 int c4_push_rtt_test(void);
+int c4_capacity_drop_test(void);
 int c4_push_growth_test(void);
 int c4_push_initial_ce_test(void);
 int c4_ecn_ect0_test(void);
@@ -931,6 +953,9 @@ int multipath_ack_break_test(void);
 int multipath_ack_break_c2s_test(void);
 int multipath_datagram_test(void);
 int multipath_dg_af_test(void);
+int multipath_abandon_callback_test(void);
+int multipath_abandon_both_ends_test(void);
+int multipath_probe_on_deleted_test(void);
 int multipath_backup_test(void);
 int multipath_stream_af_backup_test(void);
 int multipath_stream_af_repeat_test(void);

@@ -87,8 +87,8 @@
 {"time":21.656,"name":"quic:recovery_metrics_updated","data":{"pacing_rate": 7268505,"bytes_in_flight": 1662,"smoothed_rtt": 21.117,"min_rtt": 21.040,"latest_rtt": 21.656,"app_limited": 1}},
 {"time":21.656,"name":"quic:spin_bit_updated","data":{ "state": true}},
 {"time":21.656,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 2, "dcid": "0203040506070809" }, "raw": {"length": 39}, "frames": [{ 
-    "frame_type": "ack_frequency", "sequence_number": 0, "packet_tolerance": 2, "max_ack_delay": 5.260, "reordering_threshold": 0}, { 
     "frame_type": "handshake_done"}, { 
+    "frame_type": "ack_frequency", "sequence_number": 0, "packet_tolerance": 2, "max_ack_delay": 5.260, "reordering_threshold": 0}, { 
     "frame_type": "padding"}]}},
 {"time":21.656,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 1717}},
 {"time":21.656,"name":"quic:udp_datagrams_sent","tuple":"94bc8459","data":{ "raw": [{"length": 55}]}},

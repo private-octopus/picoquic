@@ -785,8 +785,10 @@ typedef struct st_picoquic_stream_head_t {
     uint64_t reliable_size; /* Length guaranteed when sending "reset at" */
     picoquic_stream_queue_node_t* send_queue; /* if the stream is not "active", list of data segments ready to send */
     void * app_stream_ctx;
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     picoquic_stream_direct_receive_fn direct_receive_fn; /* direct receive function, if not NULL */
     void* direct_receive_ctx; /* direct receive context */
+#endif
     picoquic_sack_list_t sack_list; /* Track which parts of the stream were acknowledged by the peer */
     /* Stream priority -- lowest is most urgent.
     * The stream priority should only be modified through the `picoquic_set_stream_priority` API.
@@ -1102,6 +1104,7 @@ typedef struct st_picoquic_path_t {
     /* Manage path probing logic */
     uint64_t last_non_path_probing_pn;
     uint64_t demotion_time;
+    uint64_t abandon_reason; /* Reason of the abandon request, valid if is_abandon_requested */
     /* Last time a packet was sent on this path. */
     uint64_t last_sent_time;
     uint64_t last_ack_eliciting_time; /* Last time an ack-eliciting packet was sent on this path */
@@ -1114,6 +1117,7 @@ typedef struct st_picoquic_path_t {
     unsigned int path_is_published : 1;
     unsigned int path_is_backup : 1;
     unsigned int path_is_demoted : 1;
+    unsigned int is_abandon_requested : 1; /* The application abandoned the path, demote it at the next prepare */
     unsigned int path_abandon_received : 1;
     unsigned int path_abandon_sent : 1;
     unsigned int path_abandon_acked : 1;
@@ -1315,6 +1319,7 @@ typedef struct st_picoquic_cnx_t {
     unsigned int stream_blocked_unidir_sent : 1; /* If stream_blocked has been sent to peer and no stream limit update since */
     unsigned int max_stream_data_needed : 1; /* If at least one stream needs more data */
     unsigned int path_demotion_needed : 1; /* If at least one path was recently demoted */
+    unsigned int is_path_abandon_requested : 1; /* If at least one path was abandoned by the application and not demoted yet */
     unsigned int tuple_demotion_needed : 1; /* if at least one tuple should be deleted */
     unsigned int alt_path_challenge_needed : 1; /* If at least one alt path challenge is needed or in progress */
     unsigned int is_handshake_finished : 1; /* If there are no more packets to ack or retransmit in initial  or handshake contexts */
@@ -1331,7 +1336,6 @@ typedef struct st_picoquic_cnx_t {
     unsigned int is_loss_bit_enabled_outgoing : 1; /* Insert the loss bits in outgoing packets */
     unsigned int is_wake_ready : 1; /* Connection is in the due-now wake FIFO */
     unsigned int is_wake_tree : 1; /* Connection is in the future wake-time tree */
-    unsigned int is_ack_frequency_negotiated : 1; /* Ack Frequency extension negotiated */
     unsigned int is_ack_frequency_updated : 1; /* Should send an ack frequency frame asap. */
     unsigned int recycle_sooner_needed : 1; /* There may be a need to recycle "sooner" packets */
     unsigned int is_time_stamp_enabled : 1; /* Read time stamp on on incoming */
@@ -1603,7 +1607,7 @@ typedef struct st_picoquic_cnx_t {
     uint64_t ack_frequency_sequence_local;
     uint64_t ack_gap_local;
     uint64_t ack_frequency_delay_local;
-    uint64_t ack_frequency_sequence_remote;
+    uint64_t ack_frequency_sequence_remote; /* UINT64_MAX until the peer sends an ACK_FREQUENCY frame */
     uint64_t ack_gap_remote;
     uint64_t ack_delay_remote;
     uint64_t ack_reordering_threshold_remote;
@@ -1724,7 +1728,9 @@ int picoquic_is_ack_path_stalled(picoquic_cnx_t* cnx, picoquic_path_t* path_x, u
 int picoquic_renew_connection_id(picoquic_cnx_t* cnx, int path_id);
 void picoquic_delete_path(picoquic_cnx_t* cnx, int path_index);
 void picoquic_demote_path(picoquic_cnx_t* cnx, int path_index, uint64_t current_time, uint64_t reason);
-int picoquic_nb_paths_not_demoted(picoquic_cnx_t* cnx);
+int picoquic_is_last_usable_path(picoquic_cnx_t* cnx, int path_index);
+int picoquic_abandon_path_ex(picoquic_cnx_t* cnx, uint64_t unique_path_id, uint64_t reason, uint64_t current_time, int is_immediate);
+void picoquic_demote_requested_paths(picoquic_cnx_t* cnx, uint64_t current_time);
 #if 0
 /* Not called anywhere: its logic (requeue a demoted path's pending packets for retransmission
  * elsewhere) is already inlined directly in the path-demotion code, not shared through this
@@ -2033,7 +2039,8 @@ int picoquic_process_ack_of_ack_frame(
  * If ACK Frequency extension is used, this function will compute the values
  * that will be sent to the peer. Otherwise, they computes the values used locally.
  */
-void picoquic_compute_ack_gap_and_delay(picoquic_cnx_t* cnx, uint64_t rtt, uint64_t remote_min_ack_delay, uint64_t data_rate, uint64_t* ack_gap, uint64_t* ack_delay_max);
+int picoquic_is_ack_policy_local(picoquic_cnx_t* cnx);
+void picoquic_compute_ack_gap_and_delay(picoquic_cnx_t* cnx, uint64_t rtt, uint64_t remote_min_ack_delay, uint64_t data_rate, int is_peer_request, uint64_t* ack_gap, uint64_t* ack_delay_max);
 
 /* seed the rtt and bandwidth discovery */
 void picoquic_seed_bandwidth(picoquic_cnx_t* cnx, uint64_t rtt_min, uint64_t cwin,
@@ -2275,6 +2282,7 @@ void picoquic_delete_misc_or_dg(picoquic_misc_frame_header_t** first, picoquic_m
 void picoquic_clear_ack_ctx(picoquic_ack_context_t* ack_ctx);
 void picoquic_reset_ack_context(picoquic_ack_context_t* ack_ctx);
 int picoquic_queue_handshake_done_frame(picoquic_cnx_t* cnx);
+void picoquic_drop_queued_datagrams_too_long(picoquic_cnx_t* cnx);
 uint8_t* picoquic_format_first_datagram_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int is_first_in_packet, int* more_data, int* is_pure_ack);
 uint8_t* picoquic_format_ready_datagram_frame(picoquic_cnx_t* cnx, picoquic_path_t * path_x, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack, int* ret);
 uint8_t* picoquic_decode_datagram_frame_header(uint8_t* bytes, const uint8_t* bytes_max,

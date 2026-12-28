@@ -659,7 +659,7 @@ static void picoquic_abandon_expired_waiting_paths(picoquic_cnx_t* cnx, uint64_t
         if (!path_x->path_is_demoted && path_x->first_tuple->p_remote_cnxid == NULL &&
             path_x->first_tuple->demotion_time != 0) {
             if (current_time >= path_x->first_tuple->demotion_time) {
-                (void)picoquic_abandon_path(cnx, path_x->unique_path_id, PICOQUIC_TRANSPORT_NO_CID_AVAILABLE, current_time);
+                (void)picoquic_abandon_path_ex(cnx, path_x->unique_path_id, PICOQUIC_TRANSPORT_NO_CID_AVAILABLE, current_time, 1);
             }
             else if (path_x->first_tuple->demotion_time < *next_wake_time) {
                 *next_wake_time = path_x->first_tuple->demotion_time;
@@ -711,8 +711,8 @@ void picoquic_select_next_path_tuple(picoquic_cnx_t* cnx, uint64_t current_time,
         }
 
         if (cnx->is_multipath_enabled && cnx->path[path_index]->first_tuple->challenge_failed && !cnx->path[path_index]->path_abandon_sent) {
-            if (picoquic_abandon_path(cnx, cnx->path[path_index]->unique_path_id,
-                PICOQUIC_TRANSPORT_UNSTABLE_INTERFACE, current_time) == PICOQUIC_ERROR_PATH_LAST_REMAINING) {
+            if (picoquic_abandon_path_ex(cnx, cnx->path[path_index]->unique_path_id,
+                PICOQUIC_TRANSPORT_UNSTABLE_INTERFACE, current_time, 1) == PICOQUIC_ERROR_PATH_LAST_REMAINING) {
                 /* This was the only path left, and it just failed validation.
                  * There is no other path to fall back on, and very likely no
                  * way to reach the peer either: close locally, the way the

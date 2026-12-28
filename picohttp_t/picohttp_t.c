@@ -123,6 +123,9 @@ static const picoquic_test_def_t test_table[] = {
     { "h3zero_stream_released_once", h3zero_stream_released_once_test },
     { "h3zero_unidir_error", h3zero_unidir_error_test },
     { "h3zero_closed_critical_stream", h3zero_closed_critical_stream_test },
+#ifdef PICOQUIC_WITH_ALLOC_FAULT
+    { "h3zero_stream_alloc_fault", h3zero_stream_alloc_fault_test },
+#endif
     { "h3zero_setting_error", h3zero_setting_error_test },
     { "h3zero_remote_control_stream_singleton", h3zero_remote_control_stream_singleton_test },
     { "h3zero_capsule", h3zero_capsule_test },
@@ -140,6 +143,7 @@ static const picoquic_test_def_t test_table[] = {
     { "h3zero_prepare_qpack", h3zero_prepare_qpack_test },
     { "h3zero_user_agent", h3zero_user_agent_test },
     { "h3zero_frame_budget", h3zero_frame_budget_test },
+    { "h3zero_delete_frame_budget", h3zero_delete_frame_budget_test },
     { "h3zero_stream_end", h3zero_stream_end_test },
     { "h3zero_wt_protocol_response", h3zero_wt_protocol_response_test },
     { "h3zero_uri", h3zero_uri_test },

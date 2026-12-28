@@ -2447,6 +2447,7 @@ static int stream_data_nodes_noop_callback(picoquic_cnx_t* UNUSED(cnx),
     return 0;
 }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 static int stream_data_nodes_direct_receive(picoquic_cnx_t* UNUSED(cnx),
     uint64_t UNUSED(stream_id), int UNUSED(fin), const uint8_t* UNUSED(bytes), uint64_t offset, size_t UNUSED(length),
     void* direct_receive_ctx)
@@ -2462,6 +2463,7 @@ static int stream_data_nodes_counted_direct_receive(picoquic_cnx_t* UNUSED(cnx),
     *(size_t*)direct_receive_ctx += length;
     return 0;
 }
+#endif
 
 /* Decode a STREAM frame carrying length bytes, return the result of picoquic_decode_frames */
 static int stream_data_nodes_decode_chunk(picoquic_cnx_t* cnx, uint64_t stream_id, uint64_t offset, size_t length,
@@ -2546,7 +2548,9 @@ int stream_data_nodes_test(void)
     uint64_t simulated_time = 0;
     uint64_t loss_mask = 0;
     uint64_t nb_nodes = 0;
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     uint64_t fail_at = 4;
+#endif
     picoquic_test_tls_api_ctx_t* test_ctx = NULL;
     picoquic_cnx_t* cnx = NULL;
     int ret = tls_api_init_ctx(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
@@ -2582,6 +2586,7 @@ int stream_data_nodes_test(void)
             ret = stream_data_nodes_check(cnx, --nb_nodes, "in order");
         }
     }
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     /* The first direct callback succeeds, the second fails, and a retry drains the remainder. */
     if (ret == 0) {
         if (picoquic_mark_direct_receive_stream(cnx, 4, stream_data_nodes_direct_receive, &fail_at) != PICOQUIC_ERROR_MEMORY) {
@@ -2596,6 +2601,21 @@ int stream_data_nodes_test(void)
         nb_nodes -= 2;
         ret = stream_data_nodes_check(cnx, nb_nodes, "direct receive retry");
     }
+#else
+    /* Without direct receive, deleting stream 4 removes its three nodes. */
+    if (ret == 0) {
+        picoquic_stream_head_t* stream = picoquic_find_stream(cnx, 4);
+        if (stream == NULL) {
+            DBG_PRINTF("%s", "Cannot find stream 4");
+            ret = -1;
+        }
+        else {
+            picoquic_delete_stream(cnx, stream);
+            nb_nodes -= 3;
+            ret = stream_data_nodes_check(cnx, nb_nodes, "stream 4 deleted");
+        }
+    }
+#endif
 
     /* [1,7) inserts a new minimum and two more chunks between the buffered bytes. */
     if (ret == 0 && (ret = stream_data_nodes_decode_chunk(cnx, 8, 1, 6, simulated_time)) == 0) {
@@ -2625,6 +2645,7 @@ int stream_data_nodes_test(void)
     return ret;
 }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 /* Verify that flow-control accounting counts delivered bytes, not offset gaps,
  * both when queued data switches to direct receive and on later direct input. */
 int direct_receive_flow_control_test(void)
@@ -2682,6 +2703,7 @@ int direct_receive_flow_control_test(void)
     }
     return ret;
 }
+#endif
 
 /* Fragmentation attack spread over many streams: one byte frames at odd offsets,
  * 200 per stream so the per stream check never triggers. The connection must be
@@ -2852,6 +2874,7 @@ int stream_data_nodes_window_test(void)
     return ret;
 }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 /* Duplicate frames on a direct receive stream must not push data_received past the flow control
  * offsets, which would wrap the connection wide fragment check and disable it. */
 int direct_receive_duplicate_test(void)
@@ -2923,6 +2946,7 @@ int direct_receive_duplicate_test(void)
     }
     return ret;
 }
+#endif
 
 /* Issue 2333: in order data grows the stream window far past the max_data limit, then one byte
  * fragments at odd offsets. The connection wide check must still close the connection once the
@@ -3456,6 +3480,7 @@ int reset_stream_at_fin_order_test(void)
     return ret;
 }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 /* Direct receive after RESET_STREAM: the FIN arrives before the rest of the data, and the application
  * returns PICOQUIC_STREAM_RECEIVE_COMPLETE on the last frame, which has no FIN. The connection stays up. */
 typedef struct st_reset_fin_direct_ctx_t {
@@ -3526,6 +3551,7 @@ int reset_fin_direct_receive_test(void)
     }
     return ret;
 }
+#endif
 
 /* Stream credit for streams that the peer resets: the stream counts towards MAX_STREAMS once the data
  * that the reset guarantees has been received, even if other data was lost. */

@@ -847,11 +847,6 @@ int picoquic_receive_transport_extensions(picoquic_cnx_t* cnx, int extension_mod
                                 cnx->remote_parameters.min_ack_delay > PICOQUIC_ACK_DELAY_MIN_MAX_VALUE)) {
                             ret = picoquic_connection_error_ex(cnx, PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION, 0, "Min ack delay TP");
                         }
-                        else {
-                            if (cnx->local_parameters.min_ack_delay > 0) {
-                                cnx->is_ack_frequency_negotiated = 1;
-                            }
-                        }
                     }
                     break;
                 case picoquic_tp_enable_time_stamp:
@@ -1123,17 +1118,17 @@ int picoquic_receive_transport_extensions(picoquic_cnx_t* cnx, int extension_mod
             cnx->local_parameters.do_grease_quic_bit = cnx->remote_parameters.do_grease_quic_bit && !cnx->quic->one_way_grease_quic_bit;
             cnx->do_grease_quic_bit = cnx->remote_parameters.do_grease_quic_bit;
         }
-
-        /* ACK Frequency is only enabled on server if negotiated by client */
-        if (!cnx->client_mode && !cnx->is_ack_frequency_negotiated) {
-            cnx->local_parameters.min_ack_delay = 0;
-        }
     }
 
     /* Reset Stream At enabled if both local and remote are set */
     cnx->is_reset_stream_at_enabled =
         cnx->remote_parameters.is_reset_stream_at_enabled &&
         cnx->local_parameters.is_reset_stream_at_enabled;
+
+    /* Datagrams queued before the peer limit was known may exceed it */
+    if (ret == 0 && cnx->first_datagram != NULL) {
+        picoquic_drop_queued_datagrams_too_long(cnx);
+    }
 
     *consumed = byte_index;
 

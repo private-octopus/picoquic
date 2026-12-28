@@ -972,6 +972,7 @@ void picoquic_delete_stream(picoquic_cnx_t* cnx, picoquic_stream_head_t* stream)
     picosplay_delete(&cnx->stream_tree, stream);
 }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 int picoquic_mark_direct_receive_stream(picoquic_cnx_t* cnx, uint64_t stream_id, picoquic_stream_direct_receive_fn direct_receive_fn, void* direct_receive_ctx)
 {
     int ret = 0;
@@ -1031,6 +1032,7 @@ int picoquic_mark_direct_receive_stream(picoquic_cnx_t* cnx, uint64_t stream_id,
 
     return ret;
 }
+#endif
 
 picoquic_stream_head_t* picoquic_find_ready_stream_path(picoquic_cnx_t* cnx, picoquic_path_t* path_x, int is_coalesced)
 {

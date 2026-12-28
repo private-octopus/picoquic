@@ -10,7 +10,7 @@ else()
 endif()
 
 project(picoquic
-        VERSION 1.1.54.0
+        VERSION 1.1.55.0
         DESCRIPTION "picoquic library"
         LANGUAGES C CXX)
 
@@ -24,6 +24,7 @@ endif()
 option(DISABLE_DEBUG_PRINTF "Disable Picoquic debug output" OFF)
 option(ENABLE_ASAN "Enable AddressSanitizer (ASAN) for debugging" OFF)
 option(ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer (UBSan) for debugging" OFF)
+option(ENABLE_ALLOC_FAULT "Let tests make memory allocations fail (test builds only)" OFF)
 option(BUILD_DEMO "Build picoquicdemo" ON)
 option(BUILD_HTTP "Build picohttp" ON)
 option(BUILD_PQBENCH "Build pqbench" ON)
@@ -466,11 +467,40 @@ IF (WITH_IO_URING)
     endif()
 ENDIF ()
 
+OPTION(WITH_DIRECT_RECEIVE "enable the experimental direct receive API, scheduled for deprecation" OFF)
+if (WITH_DIRECT_RECEIVE)
+    message(STATUS "Enabling the direct receive API")
+    list(APPEND PICOQUIC_COMPILE_DEFINITIONS PICOQUIC_WITH_DIRECT_RECEIVE)
+endif ()
+
 OPTION(WITH_THREAD_CHECK "enable thread check" OFF)
 if (WITH_THREAD_CHECK)
     message(STATUS "Enabling thread check")
     list(APPEND PICOQUIC_COMPILE_DEFINITIONS PICOQUIC_WITH_THREAD_CHECK)
 endif ()
+
+if (ENABLE_ALLOC_FAULT AND WIN32)
+    message(WARNING "ENABLE_ALLOC_FAULT is not supported on Windows and is ignored")
+    set(ENABLE_ALLOC_FAULT OFF)
+endif ()
+
+if (ENABLE_ALLOC_FAULT)
+    message(STATUS "Enabling allocation fault injection")
+    list(APPEND PICOQUIC_COMPILE_DEFINITIONS PICOQUIC_WITH_ALLOC_FAULT)
+    list(APPEND PICOQUIC_LIBRARY_FILES picoquictest/alloc_fault.c)
+endif ()
+
+# set_picoquic_alloc_fault(TARGET) redirects the memory allocations of a library
+# to picoquictest/alloc_fault.c if ENABLE_ALLOC_FAULT is ON. The tests and the TLS
+# libraries are not redirected.
+macro(set_picoquic_alloc_fault)
+    if (ENABLE_ALLOC_FAULT)
+        target_compile_definitions(${ARGV0} PRIVATE
+            malloc=picoquic_alloc_fault_malloc
+            calloc=picoquic_alloc_fault_calloc
+            realloc=picoquic_alloc_fault_realloc)
+    endif()
+endmacro()
 
 # set_picoquic_compile_settings(TARGET) makes is easy to consistently
 # assign compiler build options to each of the following targets
@@ -539,6 +569,7 @@ target_link_libraries(picoquic-core
         ${PICOQUIC_CRYPTO_EXTRA_LIBRARIES}
         Threads::Threads)
 set_picoquic_compile_settings(picoquic-core)
+set_picoquic_alloc_fault(picoquic-core)
 
 if (BUILD_DEMO OR BUILD_LOGREADER OR (BUILD_TESTING AND picoquic_BUILD_TESTS))
     if (NOT BUILD_LOGLIB)
@@ -558,6 +589,7 @@ if (BUILD_LOGLIB)
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/loglib>
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     set_picoquic_compile_settings(picoquic-log)
+    set_picoquic_alloc_fault(picoquic-log)
 endif()
 
 if (BUILD_DEMO)
@@ -587,6 +619,7 @@ if (BUILD_HTTP)
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/picohttp>
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     set_picoquic_compile_settings(picohttp-core)
+    set_picoquic_alloc_fault(picohttp-core)
 
     add_library(wt_baton STATIC EXCLUDE_FROM_ALL picohttp/wt_baton.c)
     target_link_libraries(wt_baton PUBLIC picoquic-log picoquic-core picohttp-core)

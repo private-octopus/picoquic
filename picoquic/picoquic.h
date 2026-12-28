@@ -40,7 +40,7 @@
 extern "C" {
 #endif
 
-#define PICOQUIC_VERSION "1.1.54.0"
+#define PICOQUIC_VERSION "1.1.55.0"
 #define PICOQUIC_ERROR_CLASS 0x400
 #define PICOQUIC_ERROR_DUPLICATE (PICOQUIC_ERROR_CLASS + 1)
 #define PICOQUIC_ERROR_AEAD_CHECK (PICOQUIC_ERROR_CLASS + 3)
@@ -1074,7 +1074,10 @@ void picoquic_set_rejected_version(picoquic_cnx_t* cnx, uint32_t rejected_versio
  * one path is still available for use -- otherwise, just close the connection, or
  * probe a new path before abandoning this one. If the command is accepted, the
  * peer will be informed of the need to close the path, and the path will be
- * demoted after a short delay. Calling picoquic_abandon_path() on the last path
+ * demoted after a short delay. The abandon takes effect when the next packet is
+ * prepared, so picoquic_abandon_path() can be called from a callback; if the callback
+ * is called while preparing a packet, that packet may still be sent on the path.
+ * Calling picoquic_abandon_path() on the last path
  * that is not already marked for demotion returns PICOQUIC_ERROR_PATH_LAST_REMAINING
  * instead of demoting it, since that would eventually leave the connection with no
  * path to send on. A path that still waits for a connection ID from the peer cannot
@@ -1478,7 +1481,16 @@ void picoquic_notify_destination_unreachable(picoquic_cnx_t* cnx,
 void picoquic_notify_destination_unreachable_by_cnxid(picoquic_quic_t* quic, picoquic_connection_id_t * cnxid,
     uint64_t current_time, struct sockaddr* addr_peer, struct sockaddr* addr_local, int if_index, int socket_err);
 
-/* Handling of out of sequence stream data delivery.
+/* The direct receive API is experimental and scheduled for deprecation (issue #2489).
+ * It is only available if picoquic is compiled with PICOQUIC_WITH_DIRECT_RECEIVE,
+ * which is set by the cmake option WITH_DIRECT_RECEIVE=ON.
+ */
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
+/* This code is being deprecated. If you really want to continue using it, 
+* please add a comment on Picoquic Issue 2489, deprecate the experimental
+* "direct receive" API? https://github.com/private-octopus/picoquic/issues/2489 */
+
+/* Handling of out of sequence stream data delivery. 
  *
  * For applications like video communication, it is important to process stream data
  * as soon as it arrives, even if it arrives out of order. For example, it might be
@@ -1518,6 +1530,7 @@ typedef int (*picoquic_stream_direct_receive_fn)(picoquic_cnx_t* cnx,
 
 int picoquic_mark_direct_receive_stream(picoquic_cnx_t* cnx,
     uint64_t stream_id, picoquic_stream_direct_receive_fn direct_receive_fn, void* direct_receive_ctx);
+#endif
 
 /* Associate stream with app context */
 int picoquic_set_app_stream_ctx(picoquic_cnx_t* cnx,
