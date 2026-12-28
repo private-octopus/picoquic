@@ -10,7 +10,7 @@ else()
 endif()
 
 project(picoquic
-        VERSION 1.1.54.0
+        VERSION 1.1.55.0
         DESCRIPTION "picoquic library"
         LANGUAGES C CXX)
 

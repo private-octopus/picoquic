@@ -40,7 +40,7 @@
 extern "C" {
 #endif
 
-#define PICOQUIC_VERSION "1.1.54.0"
+#define PICOQUIC_VERSION "1.1.55.0"
 #define PICOQUIC_ERROR_CLASS 0x400
 #define PICOQUIC_ERROR_DUPLICATE (PICOQUIC_ERROR_CLASS + 1)
 #define PICOQUIC_ERROR_AEAD_CHECK (PICOQUIC_ERROR_CLASS + 3)
@@ -1486,7 +1486,11 @@ void picoquic_notify_destination_unreachable_by_cnxid(picoquic_quic_t* quic, pic
  * which is set by the cmake option WITH_DIRECT_RECEIVE=ON.
  */
 #ifdef PICOQUIC_WITH_DIRECT_RECEIVE
-/* Handling of out of sequence stream data delivery.
+/* This code is being deprecated. If you really want to continue using it, 
+* please add a comment on Picoquic Issue 2489, deprecate the experimental
+* "direct receive" API? https://github.com/private-octopus/picoquic/issues/2489 */
+
+/* Handling of out of sequence stream data delivery. 
  *
  * For applications like video communication, it is important to process stream data
  * as soon as it arrives, even if it arrives out of order. For example, it might be
