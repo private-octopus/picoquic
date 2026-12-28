@@ -808,6 +808,59 @@ int qmux_datagram_test(void)
 }
 
 /* An error returned by the datagram acked callback closes the connection */
+/* Check that the frames after the qmux specific frames of a record are acknowledged */
+static int qmux_auto_ack_qx_one(int send_tp, int send_ping_r)
+{
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    qmux_sim_ctx_t qtc = { 0 };
+    uint8_t buffer[2048];
+    size_t send_length = 0;
+    int ret = picoquic_test_set_minimal_cnx(&quic, &cnx);
+
+    if (ret == 0) {
+        picoqmux_init(cnx, 1);
+        if (!send_tp) {
+            picoqmux_update_state_on_tp_sent(cnx);
+        }
+        picoqmux_update_state_on_tp_received(cnx);
+        cnx->qx_query_last = (send_ping_r) ? 1 : cnx->qx_query_ack;
+        cnx->remote_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
+        cnx->max_streams_bidir_remote = 1;
+        picoquic_set_callback(cnx, qmux_test_callback, &qtc);
+        if ((ret = picoquic_add_to_stream(cnx, 0, qmux_test_data, sizeof(qmux_test_data), 0)) == 0 &&
+            (ret = picoquic_reset_stream(cnx, 0, 1)) == 0) {
+            ret = picoquic_queue_datagram_frame(cnx, sizeof(qmux_test_data), qmux_test_data);
+        }
+    }
+
+    if (ret == 0 && (ret = picoqmux_prepare_cnx_packets(cnx, 12346, buffer, sizeof(buffer), &send_length)) == 0) {
+        picoquic_stream_head_t* stream = picoquic_find_stream(cnx, 0);
+
+        if (qtc.nb_datagram_acked != 1 || stream == NULL || !stream->reset_sent || !stream->reset_acked) {
+            DBG_PRINTF("TP %d, ping %d, sent %zu, datagram acked %d times, reset sent %d, acked %d", send_tp, send_ping_r,
+                send_length, qtc.nb_datagram_acked, (stream == NULL) ? -1 : (int)stream->reset_sent,
+                (stream == NULL) ? -1 : (int)stream->reset_acked);
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
+int qmux_auto_ack_qx_test(void)
+{
+    int ret = 0;
+
+    for (int i = 0; ret == 0 && i < 4; i++) {
+        ret = qmux_auto_ack_qx_one(i & 1, i >> 1);
+    }
+    return ret;
+}
+
 int qmux_datagram_ack_error_test(void)
 {
     picoquic_quic_t* quic = NULL;

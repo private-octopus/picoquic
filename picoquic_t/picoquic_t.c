@@ -201,7 +201,9 @@ static const picoquic_test_def_t test_table[] = {
     { "stream_fin_after_reset", stream_fin_after_reset_test },
     { "stream_reset_below_received", stream_reset_below_received_test },
     { "stream_fin_below_received", stream_fin_below_received_test },
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     { "stream_fin_after_reset_direct", stream_fin_after_reset_direct_test },
+#endif
     { "null_callback_setters", null_callback_setters_test },
     { "logger", logger_test },
     { "binlog", binlog_test },
@@ -242,6 +244,7 @@ static const picoquic_test_def_t test_table[] = {
     { "ackfrq_short", ackfrq_short_test },
     { "ackfrq_min_delay", ackfrq_min_delay_test },
     { "ackfrq_gap", ackfrq_gap_test },
+    { "ackfrq_unilateral", ackfrq_unilateral_test },
     { "sim_link", sim_link_test },
     { "clear_text_aead", cleartext_aead_test },
     { "pn_ctr", pn_ctr_test },
@@ -540,6 +543,7 @@ static const picoquic_test_def_t test_table[] = {
     { "qmux_receive_record_errors", qmux_receive_record_errors_test },
     { "qmux_datagram", qmux_datagram_test },
     { "qmux_datagram_ack_error", qmux_datagram_ack_error_test },
+    { "qmux_auto_ack_qx", qmux_auto_ack_qx_test },
     { "qmux_key_rotation", qmux_key_rotation_test },
     { "qmux_receive_stream_order", qmux_receive_stream_order_test },
     { "qmux_receive_stream_order_edges", qmux_receive_stream_order_edges_test },
@@ -621,13 +625,19 @@ static const picoquic_test_def_t test_table[] = {
     { "reset_stream_at_early", reset_stream_at_early_test },
     { "reset_stream_at_fin", reset_stream_at_fin_test },
     { "reset_stream_at_fin_order", reset_stream_at_fin_order_test },
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     { "reset_fin_direct_receive", reset_fin_direct_receive_test },
+#endif
     { "stream_data_nodes", stream_data_nodes_test },
     { "stream_data_nodes_attack", stream_data_nodes_attack_test },
     { "stream_data_nodes_window", stream_data_nodes_window_test },
     { "stream_data_nodes_limit", stream_data_nodes_limit_test },
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     { "direct_receive_duplicate", direct_receive_duplicate_test },
+#endif
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     { "direct_receive_flow_control", direct_receive_flow_control_test },
+#endif
     { "stream_state_local_reuse", stream_state_local_reuse_test },
     { "add_to_stream_fin_only_wakes_cnx", add_to_stream_fin_only_wakes_cnx_test },
     { "initial_pto", initial_pto_test },
@@ -747,7 +757,9 @@ static const picoquic_test_def_t test_table[] = {
     { "queue_network_input", queue_network_input_test },
     { "pacing_update", pacing_update_test },
     { "quality_update", quality_update_test },
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
     { "direct_receive", direct_receive_test },
+#endif
     { "address_discovery", address_discovery_test },
     { "af_undef", af_undef_test },
     { "app_limit_cc", app_limit_cc_test },
@@ -770,6 +782,7 @@ static const picoquic_test_def_t test_table[] = {
     { "c4_seed_delay_threshold", c4_seed_delay_threshold_test },
     { "c4_seed_backoff", c4_seed_backoff_test },
     { "c4_push_rtt", c4_push_rtt_test },
+    { "c4_capacity_drop", c4_capacity_drop_test },
     { "c4_push_growth", c4_push_growth_test },
     { "c4_push_ce_cruise", c4_push_ce_cruise_test },
     { "c4_push_initial_ce", c4_push_initial_ce_test },

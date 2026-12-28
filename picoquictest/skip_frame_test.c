@@ -997,7 +997,7 @@ void parse_test_packet_cnx_fix(picoquic_cnx_t* cnx, uint64_t simulated_time, int
     cnx->local_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
 
     /* Set min ack delay so there is no issue with ack frequency frame */
-    cnx->is_ack_frequency_negotiated = 1;
+    cnx->local_parameters.min_ack_delay = 1000;
     cnx->remote_parameters.min_ack_delay = 1000;
 
     /* Set enable_bdp so there is no issue with bdp frame */
@@ -1034,7 +1034,7 @@ static void parse_test_clear_option(picoquic_cnx_t* cnx, parse_option_enum optio
         cnx->local_parameters.max_datagram_frame_size = 0;
         break;
     case parse_option_ack_frequency:
-        cnx->is_ack_frequency_negotiated = 0;
+        cnx->local_parameters.min_ack_delay = 0;
         break;
     case parse_option_bdp:
         cnx->local_parameters.enable_bdp_frame = 0;
@@ -2229,9 +2229,11 @@ int stream_invalid_id_test(void)
             if (ret == 0 && picoquic_discard_stream(cnx, stream_id, 0) != PICOQUIC_ERROR_INVALID_STREAM_ID) {
                 ret = -1;
             }
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
             if (ret == 0 && picoquic_mark_direct_receive_stream(cnx, stream_id, NULL, NULL) != PICOQUIC_ERROR_INVALID_STREAM_ID) {
                 ret = -1;
             }
+#endif
             picoquic_delete_cnx(cnx);
         }
         picoquic_free(qclient);
@@ -3098,6 +3100,7 @@ int stream_fin_below_received_test(void)
     return ret;
 }
 
+#ifdef PICOQUIC_WITH_DIRECT_RECEIVE
 static int stream_fin_after_reset_direct_cb(picoquic_cnx_t* UNUSED(cnx), uint64_t UNUSED(stream_id), int fin,
     const uint8_t* UNUSED(bytes), uint64_t UNUSED(offset), size_t UNUSED(length), void* UNUSED(direct_receive_ctx))
 {
@@ -3155,6 +3158,7 @@ int stream_fin_after_reset_direct_test(void)
     }
     return ret;
 }
+#endif
 
 /* Passing a NULL callback at quic creation, client cnx creation, or in the setters must never store NULL. */
 int null_callback_setters_test(void)

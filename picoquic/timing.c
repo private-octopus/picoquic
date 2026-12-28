@@ -284,10 +284,10 @@ void picoquic_update_path_rtt(picoquic_cnx_t* cnx, picoquic_path_t* old_path, in
 
             /* if RTT updated, reset delayed ACK parameters */
             if (old_path == cnx->path[0] && cnx->cnx_state >= picoquic_state_ready) {
-                cnx->is_ack_frequency_updated = cnx->is_ack_frequency_negotiated;
-                if (!cnx->is_ack_frequency_negotiated || cnx->cnx_state != picoquic_state_ready) {
+                cnx->is_ack_frequency_updated = (cnx->remote_parameters.min_ack_delay > 0);
+                if (picoquic_is_ack_policy_local(cnx)) {
                     picoquic_compute_ack_gap_and_delay(cnx, cnx->path[0]->rtt_min, PICOQUIC_ACK_DELAY_MIN,
-                        cnx->path[0]->receive_rate_max, &cnx->ack_gap_remote, &cnx->ack_delay_remote);
+                        cnx->path[0]->receive_rate_max, 0, &cnx->ack_gap_remote, &cnx->ack_delay_remote);
                 }
             }
 

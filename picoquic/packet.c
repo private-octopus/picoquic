@@ -2029,9 +2029,9 @@ int picoquic_incoming_1rtt(
                         path_x->receive_rate_epoch = current_time;
                         if (path_x->receive_rate_estimate > cnx->path[path_id]->receive_rate_max) {
                             path_x->receive_rate_max = cnx->path[path_id]->receive_rate_estimate;
-                            if (path_id == 0 && !cnx->is_ack_frequency_negotiated) {
+                            if (path_id == 0 && picoquic_is_ack_policy_local(cnx)) {
                                 picoquic_compute_ack_gap_and_delay(cnx, cnx->path[0]->rtt_min, PICOQUIC_ACK_DELAY_MIN,
-                                    cnx->path[0]->receive_rate_max, &cnx->ack_gap_remote, &cnx->ack_delay_remote);
+                                    cnx->path[0]->receive_rate_max, 0, &cnx->ack_gap_remote, &cnx->ack_delay_remote);
                             }
                         }
                     }

@@ -44,6 +44,9 @@
 #endif
 #include "picoquic_qlog.h"
 #include "pico_webtransport.h"
+#ifdef PICOQUIC_WITH_ALLOC_FAULT
+#include "alloc_fault.h"
+#endif
 
 /* testing:
  * uint8_t * h3zero_varint_from_stream(uint8_t* bytes, uint8_t* bytes_max, uint64_t * result, uint8_t * buffer, size_t* buffer_length)
@@ -1330,3 +1333,59 @@ int h3zero_closed_critical_stream_test(void)
     }
     return ret;
 }
+
+#ifdef PICOQUIC_WITH_ALLOC_FAULT
+/* If the stream context cannot be allocated, h3zero_find_or_create_stream resets
+ * the stream and leaves the stream tree unchanged. The same call succeeds once
+ * memory is available again. */
+int h3zero_stream_alloc_fault_test(void)
+{
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    h3zero_callback_ctx_t* h3_ctx = NULL;
+    uint64_t simulated_time = 0;
+    int ret = h3zero_set_test_context(&quic, &cnx, &h3_ctx, &simulated_time);
+    const uint64_t stream_id = 4;
+    picoquic_stream_head_t* stream = NULL;
+
+    if (ret == 0 && (stream = picoquic_create_stream(cnx, stream_id)) == NULL) {
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        h3zero_stream_ctx_t* stream_ctx;
+        int is_injected;
+
+        picoquic_alloc_fault_arm(1);
+        stream_ctx = h3zero_find_or_create_stream(cnx, stream_id, h3_ctx, 1, 1);
+        is_injected = picoquic_alloc_fault_disarm();
+
+        if (!is_injected) {
+            DBG_PRINTF("%s", "The allocation failure was not injected");
+            ret = -1;
+        }
+        else if (stream_ctx != NULL || h3zero_find_stream(h3_ctx, stream_id) != NULL) {
+            DBG_PRINTF("%s", "Stream context present after allocation failure");
+            ret = -1;
+        }
+        else if (!stream->reset_requested || stream->local_error != H3ZERO_INTERNAL_ERROR) {
+            DBG_PRINTF("Stream reset requested: %d, error: 0x%" PRIx64,
+                stream->reset_requested, stream->local_error);
+            ret = -1;
+        }
+    }
+
+    if (ret == 0 && h3zero_find_or_create_stream(cnx, stream_id, h3_ctx, 1, 1) == NULL) {
+        DBG_PRINTF("%s", "Cannot create the stream context after the allocation failure");
+        ret = -1;
+    }
+
+    if (h3_ctx != NULL) {
+        picoquic_set_callback(cnx, NULL, NULL);
+        h3zero_callback_delete_context(cnx, h3_ctx);
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+#endif
