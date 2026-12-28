@@ -58,7 +58,7 @@ picoquicdemo -k private_key.pem -c cert.pem -E ech_key.pem ech_config.txt -p 443
 We see here two private keys:
 
 1. The key use to sign the TLS handshake (`private_key.pem` in the example),
-2. The key used to negoatiate the ECH encryption (`ech_key.pem` in the example).
+2. The key used to negotiate the ECH encryption (`ech_key.pem` in the example).
 
 It is possible to use the same key (and the same file) for both functions, but only if it is using
 an Elliptic Curve like `secp256r1`, `secp384r1` or `x25519`.

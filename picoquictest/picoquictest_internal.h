@@ -261,6 +261,9 @@ typedef struct st_picoquic_test_tls_api_ctx_t {
     picoquic_datagram_send_fn datagram_send_fn;
     picoquic_datagram_recv_fn datagram_recv_fn;
     picoquic_datagram_ack_fn datagram_ack_fn;
+    /* Path quality test function */
+    void (*path_quality_fn)(picoquic_cnx_t* cnx, uint64_t unique_path_id, void* app_path_ctx, void* path_quality_ctx);
+    void* path_quality_ctx;
 } picoquic_test_tls_api_ctx_t;
 
 /* Options required to decode a test frame, set by parse_test_packet_cnx_fix and cleared one at a time */

@@ -18,7 +18,7 @@ The typical flow would be:
 2. The socket loop wakes up and calls the API `picoquic_prepare_next_packet_ex`
    to ask the stack to prepare the next packet in the QUIC context. It provides
    a data buffer in which the packet will be copied before being sent.
-3. The QUIC context selects the next avalaible connection, and will
+3. The QUIC context selects the next available connection, and will
    call the function `picoquic_prepare_packet_ex` to prepare the next packet for that connection.
 4. That function allocates a packet container of type `picoquic_packet_t`, which will
    contain the formatted packet.

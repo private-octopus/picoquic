@@ -1074,7 +1074,10 @@ void picoquic_set_rejected_version(picoquic_cnx_t* cnx, uint32_t rejected_versio
  * one path is still available for use -- otherwise, just close the connection, or
  * probe a new path before abandoning this one. If the command is accepted, the
  * peer will be informed of the need to close the path, and the path will be
- * demoted after a short delay. Calling picoquic_abandon_path() on the last path
+ * demoted after a short delay. The abandon takes effect when the next packet is
+ * prepared, so picoquic_abandon_path() can be called from a callback; if the callback
+ * is called while preparing a packet, that packet may still be sent on the path.
+ * Calling picoquic_abandon_path() on the last path
  * that is not already marked for demotion returns PICOQUIC_ERROR_PATH_LAST_REMAINING
  * instead of demoting it, since that would eventually leave the connection with no
  * path to send on. A path that still waits for a connection ID from the peer cannot
@@ -1153,8 +1156,8 @@ void picoquic_set_rejected_version(picoquic_cnx_t* cnx, uint32_t rejected_versio
  *        An existing path has been deleted. The application should delete
  *        all references to that path.
  *  - picoquic_callback_path_quality_changed:
- *        Path parameters like RTT, data rate or packet loss rate have
- *        changed.
+ *        Path parameters like RTT or data rate have changed, or the
+ *        path is timing out, or works again after timing out.
  * 
  * The "path" callback events use the same calling signature as the other 
  * callback events, but the definition of some fields changes:
@@ -1226,6 +1229,17 @@ int picoquic_get_path_addr(picoquic_cnx_t* cnx, uint64_t unique_path_id, int loc
 * for the connection, or "picoquic_subscribe_to_quality_update_per_path" API
 * for a specific path, setting the "change" thresholds
 * for the datarate and the rtt. 
+*
+* If either threshold is set, the callback is also issued each time `nb_timeouts`
+* changes: when the path times out, at each successive timeout, and when the
+* path works again. The application can then for example move streams away
+* from that path. A single timeout is often a false alarm, so applications
+* may want to wait for 2 or 3. Setting both thresholds to UINT64_MAX requests
+* updates for the timeouts only.
+*
+* The callback is never issued while a packet is being prepared or parsed. Several
+* changes occurring in the same packet are reported by a single callback.
+*
 * The function call "picoquic_default_quality_update"
 * can be used to set the default values of these parameters in
 * the quic context.
@@ -1250,6 +1264,7 @@ typedef struct st_picoquic_path_quality_t {
     uint64_t bytes_in_transit; /* number of bytes currently in transit */
     uint64_t bytes_sent; /* Total amount of bytes sent on the path */
     uint64_t bytes_received; /* Total amount of bytes received from the path */
+    uint64_t nb_timeouts; /* number of successive timeouts since the last ACK, 0 if the path is working */
 
 } picoquic_path_quality_t;
 
@@ -1292,6 +1307,7 @@ int picoquic_set_socket_fn(picoquic_quic_t* quic, picoquic_create_socket_fn sock
  * "picoquic_get_next_wake_delay" and then let the quic context poll the 
  * right connection by calling picoquic_prepare_next_packet_ex.
  */
+/* Key rotation applies to QUIC connections only: it returns PICOQUIC_ERROR_KEY_ROTATION_NOT_READY for QMux connections. */
 int picoquic_start_key_rotation(picoquic_cnx_t * cnx);
 picoquic_quic_t* picoquic_get_quic_ctx(picoquic_cnx_t* cnx);
 picoquic_cnx_t* picoquic_get_first_cnx(picoquic_quic_t* quic);
@@ -1987,7 +2003,8 @@ void picoquic_request_forced_probe_up(picoquic_cnx_t* cnx, unsigned int request_
  * - increase threshold, in bytes per second
  * An event will be generated each time the bandwidth increases or decreases by a value
  * larger than the specified threshold. The "stream_id" parameter of the callback will 
- * indicate the new pacing rate, in bytes per second.
+ * indicate the new pacing rate, in bytes per second. The event is generated after the
+ * packet being sent or received is processed, with the pacing rate at that time.
  *
  * By default, the threshold values are set to UINT64_MAX, and no event is generated.
  * 

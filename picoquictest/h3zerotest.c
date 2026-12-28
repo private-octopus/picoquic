@@ -4717,6 +4717,9 @@ static int h3zero_process_request_test_callback(picoquic_cnx_t* cnx,
     (void)length;
     (void)fin_or_event;
     (void)stream_ctx;
+    if (cb_ctx == NULL) {
+        return -1;
+    }
     cb_ctx->called = 1;
     return cb_ctx->result;
 }
@@ -4856,7 +4859,7 @@ int h3zero_process_request_frame_test(void)
     }
 
     /* Classic CONNECT (no :protocol) on a path item that does not declare a connect
-     * protocol: accepted as in RFC 9114, and not counted as a web transport session. */
+     * protocol: refused before the app is consulted, since that path only accepts POST. */
     if (ret == 0) {
         h3zero_stream_ctx_t stream_ctx;
         picohttp_server_path_item_t item = path_table[1];
@@ -4878,7 +4881,7 @@ int h3zero_process_request_frame_test(void)
             local_app_ctx.path_table_nb = 1;
 
             if (h3zero_process_request_frame(cnx, &stream_ctx, &local_app_ctx) != 0 ||
-                !connect_classic_cb_ctx.called || stream_ctx.path_callback == NULL ||
+                connect_classic_cb_ctx.called || stream_ctx.path_callback != NULL ||
                 local_app_ctx.nb_wt_connections != 0 || stream_ctx.is_wt_counted) {
                 ret = -1;
             }
@@ -4973,6 +4976,82 @@ int h3zero_process_request_frame_test(void)
     }
 
     picoquic_set_callback(cnx, NULL, NULL);
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Not exported by h3zero_common.h */
+int h3zero_process_h3_server_data(picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t* bytes, size_t length,
+    picoquic_call_back_event_t fin_or_event, h3zero_callback_ctx_t* ctx, h3zero_stream_ctx_t* stream_ctx);
+
+/* A POST to a path that declares a connect protocol never reaches the path callback,
+ * and data posted to a POST path reaches the callback with the path context */
+int h3zero_post_connect_path_test(void)
+{
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+    int ret = picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time);
+    static const char connect_path[] = "/connect";
+    static const char post_path[] = "/post";
+    static const char* wt_protocol = H3ZERO_WEBTRANSPORT_H3_PROTOCOL;
+    uint8_t data_frame[] = { h3zero_frame_data, 3, 'a', 'b', 'c' };
+    h3zero_process_request_test_cb_ctx_t cb_ctx = { 0, 0 };
+    h3zero_process_request_test_cb_ctx_t post_cb_ctx = { 0, 0 };
+    picohttp_server_path_item_t path_table[] = {
+        { connect_path, sizeof(connect_path) - 1, h3zero_process_request_test_callback, &cb_ctx,
+            wt_protocol, strlen(wt_protocol), NULL, NULL, 0 },
+        { post_path, sizeof(post_path) - 1, h3zero_process_request_test_callback, &post_cb_ctx,
+            NULL, 0, NULL, NULL, 0 }
+    };
+    h3zero_callback_ctx_t app_ctx = { 0 };
+
+    app_ctx.path_table = path_table;
+    app_ctx.path_table_nb = sizeof(path_table) / sizeof(picohttp_server_path_item_t);
+
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        h3zero_stream_ctx_t stream_ctx;
+
+        memset(&stream_ctx, 0, sizeof(stream_ctx));
+        stream_ctx.stream_id = 4 + 4 * (uint64_t)i;
+        stream_ctx.ps.stream_state.header.method = h3zero_method_post;
+        stream_ctx.ps.stream_state.header.path = (const uint8_t*)connect_path;
+        stream_ctx.ps.stream_state.header.path_length = sizeof(connect_path) - 1;
+        if (i == 0) {
+            /* The request is processed */
+            ret = h3zero_process_request_frame(cnx, &stream_ctx, &app_ctx);
+        }
+        else {
+            /* Data arrives after the request header */
+            stream_ctx.ps.stream_state.header_found = 1;
+            ret = h3zero_process_h3_server_data(cnx, stream_ctx.stream_id, data_frame, sizeof(data_frame),
+                picoquic_callback_stream_data, &app_ctx, &stream_ctx);
+        }
+        if (ret != 0 || cb_ctx.called || stream_ctx.path_callback != NULL) {
+            DBG_PRINTF("Case %d, ret %d, called %d", i, ret, cb_ctx.called);
+            ret = -1;
+        }
+    }
+    /* Data posted to a POST path: the callback gets the path context */
+    if (ret == 0) {
+        h3zero_stream_ctx_t stream_ctx;
+
+        memset(&stream_ctx, 0, sizeof(stream_ctx));
+        stream_ctx.stream_id = 12;
+        stream_ctx.ps.stream_state.header.method = h3zero_method_post;
+        stream_ctx.ps.stream_state.header.path = (const uint8_t*)post_path;
+        stream_ctx.ps.stream_state.header.path_length = sizeof(post_path) - 1;
+        stream_ctx.ps.stream_state.header_found = 1;
+        ret = h3zero_process_h3_server_data(cnx, stream_ctx.stream_id, data_frame, sizeof(data_frame),
+            picoquic_callback_stream_data, &app_ctx, &stream_ctx);
+        if (ret != 0 || !post_cb_ctx.called || stream_ctx.path_callback_ctx != &post_cb_ctx ||
+            stream_ctx.post_received != 3) {
+            DBG_PRINTF("POST data, ret %d, called %d", ret, post_cb_ctx.called);
+            ret = -1;
+        }
+    }
+
     picoquic_test_delete_minimal_cnx(&quic, &cnx);
 
     return ret;
@@ -5823,6 +5902,49 @@ int h3zero_frame_budget_test(void)
     picoquic_demo_client_delete_context(&callback_ctx);
     if (test_ctx != NULL) {
         tls_api_delete_ctx(test_ctx);
+    }
+    return ret;
+}
+
+/* Deleting an h3zero stream returns its frame bytes to the connection budget */
+int h3zero_delete_frame_budget_test(void)
+{
+    int ret = 0;
+    uint64_t error_found = 0;
+    h3zero_stream_ctx_t* stream_ctx[2] = { NULL, NULL };
+    uint64_t frame_length[2] = { 1000, 2000 };
+    h3zero_callback_ctx_t* h3_ctx = h3zero_callback_create_context(NULL);
+
+    if (h3_ctx == NULL) {
+        DBG_PRINTF("%s", "Cannot create the h3zero context");
+        ret = -1;
+    }
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        if ((stream_ctx[i] = h3zero_find_or_create_stream(NULL, 4 * (uint64_t)i, h3_ctx, 1, 1)) == NULL) {
+            DBG_PRINTF("Cannot create stream %d", i);
+            ret = -1;
+        }
+        else {
+            stream_ctx[i]->ps.stream_state.current_frame_length = frame_length[i];
+            if (h3zero_alloc_current_frame(&stream_ctx[i]->ps.stream_state, &error_found) != 0) {
+                DBG_PRINTF("Cannot allocate frame for stream %d", i);
+                ret = -1;
+            }
+        }
+    }
+    if (ret == 0 && h3_ctx->frame_bytes_held != frame_length[0] + frame_length[1]) {
+        DBG_PRINTF("Frame bytes held after allocation: %" PRIu64, h3_ctx->frame_bytes_held);
+        ret = -1;
+    }
+    if (ret == 0) {
+        h3zero_delete_stream(NULL, h3_ctx, stream_ctx[0]);
+        if (h3_ctx->frame_bytes_held != frame_length[1]) {
+            DBG_PRINTF("Frame bytes held after deleting a stream: %" PRIu64, h3_ctx->frame_bytes_held);
+            ret = -1;
+        }
+    }
+    if (h3_ctx != NULL) {
+        h3zero_callback_delete_context(NULL, h3_ctx);
     }
     return ret;
 }

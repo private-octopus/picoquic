@@ -997,7 +997,7 @@ void parse_test_packet_cnx_fix(picoquic_cnx_t* cnx, uint64_t simulated_time, int
     cnx->local_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
 
     /* Set min ack delay so there is no issue with ack frequency frame */
-    cnx->is_ack_frequency_negotiated = 1;
+    cnx->local_parameters.min_ack_delay = 1000;
     cnx->remote_parameters.min_ack_delay = 1000;
 
     /* Set enable_bdp so there is no issue with bdp frame */
@@ -1034,7 +1034,7 @@ static void parse_test_clear_option(picoquic_cnx_t* cnx, parse_option_enum optio
         cnx->local_parameters.max_datagram_frame_size = 0;
         break;
     case parse_option_ack_frequency:
-        cnx->is_ack_frequency_negotiated = 0;
+        cnx->local_parameters.min_ack_delay = 0;
         break;
     case parse_option_bdp:
         cnx->local_parameters.enable_bdp_frame = 0;

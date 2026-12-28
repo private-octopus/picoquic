@@ -7,7 +7,7 @@ obtain advice on the long term data rate supported by a network path. When SCONE
   `0xc813`, so the SCONE capable network elements can detect that the QUIC flow on
   the selected IP addresses and ports will support SCONE.
 * client and server prepend a SCONE packet in front of regular packets, with a
-  frequency sufficent to ensure several such packets in any give 67 seconds interval.
+  frequency sufficient to ensure several such packets in any give 67 seconds interval.
 * if the intermediate routers are SCONE acapable, they update the "SCONE advice" in
   the SCONE packet to indicate the long term supported data rate of the connection.
 

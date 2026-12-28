@@ -78,7 +78,7 @@ extern "C" {
         picohttp_post_data_cb_fn path_callback;
         void* path_app_ctx;
         /* Expected ":protocol" of extended CONNECT requests, e.g., H3ZERO_WEBTRANSPORT_H3_PROTOCOL.
-         * If NULL, only classic CONNECT requests (without ":protocol") are accepted. */
+         * If NULL, the path only accepts POST: CONNECT requests are refused. */
         char const* connect_protocol;
         size_t connect_protocol_length;
         picohttp_origin_validator_fn origin_validator;

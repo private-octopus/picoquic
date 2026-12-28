@@ -93,6 +93,8 @@ typedef struct st_qmux_sim_ctx_t {
     int datagram_received;
     size_t datagram_length;
     int datagram_data_matches;
+    int datagram_ack_error;
+    int nb_datagram_acked;
 } qmux_sim_ctx_t;
 
 typedef struct st_qmux_sim_spec_t {
@@ -271,6 +273,9 @@ int qmux_test_callback(picoquic_cnx_t* cnx,
             break;
         case picoquic_callback_datagram_acked:
             /* Ack for packet carrying datagram-object received from peer */
+            sim_ctx->nb_datagram_acked++;
+            ret = (sim_ctx->datagram_ack_error) ? -1 : 0;
+            break;
         case picoquic_callback_datagram_lost:
             /* Packet carrying datagram-object probably lost */
         case picoquic_callback_datagram_spurious:
@@ -799,6 +804,97 @@ int qmux_datagram_test(void)
     }
 
     picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
+/* An error returned by the datagram acked callback closes the connection */
+/* Check that the frames after the qmux specific frames of a record are acknowledged */
+static int qmux_auto_ack_qx_one(int send_tp, int send_ping_r)
+{
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    qmux_sim_ctx_t qtc = { 0 };
+    uint8_t buffer[2048];
+    size_t send_length = 0;
+    int ret = picoquic_test_set_minimal_cnx(&quic, &cnx);
+
+    if (ret == 0) {
+        picoqmux_init(cnx, 1);
+        if (!send_tp) {
+            picoqmux_update_state_on_tp_sent(cnx);
+        }
+        picoqmux_update_state_on_tp_received(cnx);
+        cnx->qx_query_last = (send_ping_r) ? 1 : cnx->qx_query_ack;
+        cnx->remote_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
+        cnx->max_streams_bidir_remote = 1;
+        picoquic_set_callback(cnx, qmux_test_callback, &qtc);
+        if ((ret = picoquic_add_to_stream(cnx, 0, qmux_test_data, sizeof(qmux_test_data), 0)) == 0 &&
+            (ret = picoquic_reset_stream(cnx, 0, 1)) == 0) {
+            ret = picoquic_queue_datagram_frame(cnx, sizeof(qmux_test_data), qmux_test_data);
+        }
+    }
+
+    if (ret == 0 && (ret = picoqmux_prepare_cnx_packets(cnx, 12346, buffer, sizeof(buffer), &send_length)) == 0) {
+        picoquic_stream_head_t* stream = picoquic_find_stream(cnx, 0);
+
+        if (qtc.nb_datagram_acked != 1 || stream == NULL || !stream->reset_sent || !stream->reset_acked) {
+            DBG_PRINTF("TP %d, ping %d, sent %zu, datagram acked %d times, reset sent %d, acked %d", send_tp, send_ping_r,
+                send_length, qtc.nb_datagram_acked, (stream == NULL) ? -1 : (int)stream->reset_sent,
+                (stream == NULL) ? -1 : (int)stream->reset_acked);
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
+int qmux_auto_ack_qx_test(void)
+{
+    int ret = 0;
+
+    for (int i = 0; ret == 0 && i < 4; i++) {
+        ret = qmux_auto_ack_qx_one(i & 1, i >> 1);
+    }
+    return ret;
+}
+
+int qmux_datagram_ack_error_test(void)
+{
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    qmux_sim_ctx_t qtc = { 0 };
+    uint8_t buffer[2048];
+    size_t send_length = 0;
+    int ret = picoquic_test_set_minimal_cnx(&quic, &cnx);
+
+    if (ret == 0) {
+        picoqmux_init(cnx, 1);
+        picoqmux_update_state_on_tp_sent(cnx);
+        picoqmux_update_state_on_tp_received(cnx);
+        cnx->remote_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
+        picoquic_set_callback(cnx, qmux_test_callback, &qtc);
+        qtc.datagram_ack_error = 1;
+        /* Both datagrams fit in one record, and both must be reported */
+        for (int i = 0; ret == 0 && i < 2; i++) {
+            ret = picoquic_queue_datagram_frame(cnx, sizeof(qmux_test_data), qmux_test_data);
+        }
+    }
+
+    if (ret == 0) {
+        ret = picoqmux_prepare_cnx_packets(cnx, 12346, buffer, sizeof(buffer), &send_length);
+        if (qtc.nb_datagram_acked != 2 || cnx->local_error != PICOQUIC_TRANSPORT_INTERNAL_ERROR) {
+            DBG_PRINTF("Datagram acked %d times, state %d, error 0x%" PRIx64, qtc.nb_datagram_acked,
+                cnx->cnx_state, cnx->local_error);
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
     return ret;
 }
 
@@ -1585,6 +1681,67 @@ int qmux_tls_handshake_idle_timeout_loop_test(void)
     return ret;
 }
 
+/* QMUX connections keep their place in the wake tree, so the earliest one to wake is found */
+static int qmux_wake_tree_check(picoquic_quic_t* quic, picoquic_cnx_t* expected, uint64_t current_time)
+{
+    int ret = 0;
+
+    if (picoquic_get_earliest_cnx_to_wake(quic, 0) != expected ||
+        picoquic_get_next_wake_time(quic, current_time) != expected->next_wake_time) {
+        DBG_PRINTF("Next wake time %" PRIu64 ", expected %" PRIu64,
+            picoquic_get_next_wake_time(quic, current_time), expected->next_wake_time);
+        ret = -1;
+    }
+    return ret;
+}
+
+int qmux_wake_tree_test(void)
+{
+    qmux_sim_ctx_t sim_ctx;
+    qmux_sim_spec_t spec = { 0 };
+    picoquic_cnx_t* cnx[2] = { NULL, NULL };
+    uint8_t buffer[4096];
+    int ret;
+
+    spec.is_cleartext = 1;
+    spec.idle_timeout = 15000;
+    ret = qmux_test_init(&sim_ctx, &spec);
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        if ((cnx[i] = picoqmux_create_qmux_cnx(sim_ctx.quic[0], sim_ctx.simulated_time, 1, 1,
+            PICOQUIC_TEST_SNI, "qmux_test", NULL)) == NULL) {
+            ret = -1;
+        }
+    }
+    /* Each connection sends its transport parameters, then waits for its idle timer */
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        size_t send_length = 0;
+        int nb_calls = 0;
+
+        do {
+            ret = picoqmux_prepare_packets(cnx[i], sim_ctx.simulated_time, buffer, sizeof(buffer), &send_length);
+        } while (ret == 0 && send_length > 0 && ++nb_calls < 4);
+        if (ret == 0 && cnx[i]->next_wake_time <= sim_ctx.simulated_time) {
+            DBG_PRINTF("Connection %d still due after sending", i);
+            ret = -1;
+        }
+        if (ret == 0) {
+            /* The other connection is due first: still due, or with an earlier idle timer */
+            ret = qmux_wake_tree_check(sim_ctx.quic[0], cnx[1 - i], sim_ctx.simulated_time);
+        }
+        sim_ctx.simulated_time += 1000;
+    }
+    /* Receiving data makes the connection due immediately */
+    if (ret == 0) {
+        ret = picoqmux_incoming_packets(cnx[1], sim_ctx.simulated_time, buffer, 0, 0);
+        if (ret == 0) {
+            ret = qmux_wake_tree_check(sim_ctx.quic[0], cnx[1], sim_ctx.simulated_time);
+        }
+    }
+
+    qmux_test_release(&sim_ctx);
+    return ret;
+}
+
 int qmux_loop_tls_test(void)
 {
     qmux_sim_spec_t spec = { 0 };
@@ -1593,6 +1750,56 @@ int qmux_loop_tls_test(void)
     spec.expected_time = 90000;
 
     return qmux_loop_one(&spec);
+}
+
+/* Key rotation does not apply to QMux connections: the call must fail without changing the connection. */
+static int qmux_key_rotation_one(int is_cleartext)
+{
+    qmux_sim_ctx_t sim_ctx;
+    qmux_sim_spec_t spec = { 0 };
+    int ret;
+
+    spec.is_cleartext = is_cleartext;
+    spec.idle_timeout = 15000;
+    spec.test_idle = 1;
+    ret = qmux_test_init(&sim_ctx, &spec);
+
+    if (ret == 0 &&
+        (sim_ctx.cnx[0] = picoqmux_create_qmux_cnx(sim_ctx.quic[0],
+            sim_ctx.simulated_time, 1, is_cleartext, PICOQUIC_TEST_SNI, "qmux_test", NULL)) == NULL) {
+        ret = -1;
+    }
+
+    while (ret == 0 && sim_ctx.simulated_time < 1000000 &&
+        (sim_ctx.cnx[0]->cnx_state != picoquic_state_ready || sim_ctx.cnx[1] == NULL ||
+            sim_ctx.cnx[1]->cnx_state != picoquic_state_ready)) {
+        ret = qmux_loop_iterate(&sim_ctx);
+    }
+
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        if (sim_ctx.cnx[i] == NULL || sim_ctx.cnx[i]->cnx_state != picoquic_state_ready) {
+            DBG_PRINTF("Connection %d is not ready", i);
+            ret = -1;
+        }
+        else if (picoquic_start_key_rotation(sim_ctx.cnx[i]) != PICOQUIC_ERROR_KEY_ROTATION_NOT_READY ||
+            sim_ctx.cnx[i]->cnx_state != picoquic_state_ready) {
+            DBG_PRINTF("Key rotation of connection %d does not fail, state %d", i, sim_ctx.cnx[i]->cnx_state);
+            ret = -1;
+        }
+    }
+
+    qmux_test_release(&sim_ctx);
+    return ret;
+}
+
+int qmux_key_rotation_test(void)
+{
+    int ret = qmux_key_rotation_one(1);
+
+    if (ret == 0) {
+        ret = qmux_key_rotation_one(0);
+    }
+    return ret;
 }
 
 int qmux_loop_tls_close_test(void)

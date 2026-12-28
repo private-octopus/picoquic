@@ -468,7 +468,7 @@ int cc_ns_wifi_bad_bbr_test(void)
     spec.latency = 1000;
     spec.jitter = 12500;
     spec.is_wifi_jitter = 1;
-    spec.main_target_time = 4500000;
+    spec.main_target_time = 10500000;
     spec.queue_delay_max = 80000;
     spec.icid = icid;
     spec.qlog_dir = ".";

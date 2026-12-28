@@ -301,7 +301,7 @@ static void picoquic_fail_path_first_tuple(picoquic_cnx_t* cnx, picoquic_path_t*
     picoquic_set_tuple_challenge_failed(path_x, failed_tuple, current_time);
     if (path_x->first_tuple != failed_tuple) {
         /* Restart the count, otherwise the next retransmit would also fail the new first tuple. */
-        path_x->nb_retransmit = 0;
+        picoquic_set_path_nb_retransmit(path_x, 0);
     }
     cnx->path_demotion_needed = 1;
 }
@@ -398,7 +398,7 @@ static size_t picoquic_retransmit_needed_packet(picoquic_cnx_t* cnx, picoquic_pa
             (((old_p->sequence_number > pkt_ctx->highest_acknowledged || pkt_ctx->highest_acknowledged == UINT64_MAX) &&
             old_p->send_time > old_path->last_loss_event_detected) ||
             old_path->last_loss_event_detected == 0)){
-            old_path->nb_retransmit++;
+            picoquic_set_path_nb_retransmit(old_path, old_path->nb_retransmit + 1);
             old_path->last_loss_event_detected = current_time;
         }
         old_p = picoquic_process_lost_packet(cnx, pkt_ctx, old_p, 1, pc, path_x, current_time,
@@ -455,7 +455,7 @@ static size_t picoquic_retransmit_needed_packet(picoquic_cnx_t* cnx, picoquic_pa
                     old_path->is_pto_required = 1;
                 }
                 if (old_path != NULL && is_after_cc_reset) {
-                    old_path->nb_retransmit++;
+                    picoquic_set_path_nb_retransmit(old_path, old_path->nb_retransmit + 1);
                     old_path->last_loss_event_detected = current_time;
                     if (cnx->is_multipath_enabled && cnx->nb_paths > 1) {
                         picoquic_retransmit_path_packet_queue(cnx, pkt_ctx, current_time);
@@ -718,6 +718,7 @@ int picoquic_copy_before_retransmit(picoquic_packet_t * old_p,
         *do_not_detect_spurious = 1;
     }
     else if (old_p->was_preemptively_repeated) {
+        /* Frames are not examined, so a datagram frame in this packet gets no lost or spurious callback */
         *packet_is_pure_ack = 1;
         *do_not_detect_spurious = 1;
     }
@@ -747,8 +748,12 @@ int picoquic_copy_before_retransmit(picoquic_packet_t * old_p,
                 content_bytes = picoquic_decode_datagram_frame_header(content_bytes, content_bytes + frame_length,
                     &frame_id, &content_length);
                 if (content_bytes != NULL) {
-                    ret = (cnx->callback_fn)(cnx, old_p->send_time, content_bytes, (size_t)content_length,
-                        picoquic_callback_datagram_lost, cnx->callback_ctx, NULL);
+                    if ((cnx->callback_fn)(cnx, old_p->send_time, content_bytes, (size_t)content_length,
+                        picoquic_callback_datagram_lost, cnx->callback_ctx, NULL) != 0) {
+                        /* Close the connection, but process the frames that remain in the packet */
+                        (void)picoquic_connection_error_ex(cnx, PICOQUIC_TRANSPORT_INTERNAL_ERROR,
+                            picoquic_frame_type_datagram, "Datagram lost callback failed.");
+                    }
                 }
                 picoquic_log_app_message(cnx, "Datagram lost, PN=%" PRIu64 ", Sent: %" PRIu64,
                     old_p->sequence_number, old_p->send_time);

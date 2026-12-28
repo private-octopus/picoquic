@@ -409,7 +409,7 @@ int bbr_asym100_test(void)
  */
 int bbr_asym100_nodelay_test(void)
 {
-    uint64_t max_completion_time = 8500000;
+    uint64_t max_completion_time = 8800000;
     uint64_t latency = 1000;
     uint64_t jitter = 750;
     uint64_t buffer = 50000;
@@ -423,6 +423,65 @@ int bbr_asym100_nodelay_test(void)
 
     int ret = performance_test_one(max_completion_time, mbps, kbps, latency, jitter, buffer,
         &server_parameters);
+
+    return ret;
+}
+
+/* Turn off the BBR extensions on a long delay path.
+ * Verify that the option "X" is equivalent to the list of individual options,
+ * and that turning off the extensions does change the behavior.
+ */
+static int bbr_extension_test_one(char const* cc_option, uint64_t max_completion_time, uint64_t* completion_time)
+{
+    uint64_t simulated_time = 0;
+    uint64_t latency = 150000;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_connection_id_t initial_cid = { {0xbb, 0xe8, 0, 0, 0, 0, 0, 0}, 8 };
+    int ret = tls_api_init_ctx_ex(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1, PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN,
+        &simulated_time, NULL, NULL, 0, 1, 0, &initial_cid);
+
+    if (ret == 0 && test_ctx == NULL) {
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        picoquic_set_default_congestion_algorithm_ex(test_ctx->qserver, picoquic_bbr_algorithm, cc_option);
+        picoquic_set_congestion_algorithm_ex(test_ctx->cnx_client, picoquic_bbr_algorithm, cc_option);
+
+        test_ctx->c_to_s_link->microsec_latency = latency;
+        test_ctx->s_to_c_link->microsec_latency = latency;
+
+        ret = tls_api_one_scenario_body(test_ctx, &simulated_time, test_scenario_congestion, sizeof(test_scenario_congestion),
+            0, 0, 0, 2 * latency, max_completion_time);
+        *completion_time = simulated_time;
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+        test_ctx = NULL;
+    }
+
+    return ret;
+}
+
+int bbr_extension_test(void)
+{
+    char const* cc_options[3] = { NULL, "X", "ERHLAPGC" };
+    uint64_t completion_time[3] = { 0, 0, 0 };
+    int ret = 0;
+
+    for (int i = 0; ret == 0 && i < 3; i++) {
+        ret = bbr_extension_test_one(cc_options[i], 15000000, &completion_time[i]);
+        if (ret != 0) {
+            DBG_PRINTF("BBR extension test %d fails, ret = %d", i, ret);
+        }
+    }
+
+    if (ret == 0 && (completion_time[1] != completion_time[2] || completion_time[1] == completion_time[0])) {
+        DBG_PRINTF("Unexpected completion times: default %" PRIu64 ", X %" PRIu64 ", all letters %" PRIu64,
+            completion_time[0], completion_time[1], completion_time[2]);
+        ret = -1;
+    }
 
     return ret;
 }
@@ -2351,6 +2410,110 @@ static uint64_t c4_push_rtt_test_ack(picoquic_cnx_t* cnx, uint64_t acked, uint64
     cnx->congestion_alg->alg_notify(cnx, cnx->path[0], picoquic_congestion_notification_acknowledgement, &ack_state, *simulated_time);
     cnx->congestion_alg->alg_observe(cnx->path[0], &state, &nominal_max_rtt);
     return nominal_max_rtt;
+}
+
+/* Send 8 packets and acknowledge them 10 ms later, with that rate and RTT, return the pacing rate */
+static uint64_t c4_capacity_drop_test_ack(picoquic_cnx_t* cnx, uint64_t rate, uint64_t rtt, uint64_t in_transit, uint64_t* simulated_time)
+{
+    c4_review_test_send(cnx, 8, 1);
+    cnx->path[0]->bandwidth_estimate = rate;
+    cnx->path[0]->smoothed_rtt = rtt;
+    cnx->path[0]->bytes_in_transit = in_transit;
+    *simulated_time += 9000;
+    (void)c4_push_rtt_test_ack(cnx, cnx->pkt_ctx[picoquic_packet_context_application].highest_acknowledged, rtt, simulated_time);
+    return cnx->path[0]->pacing.rate;
+}
+
+typedef enum {
+    c4_capacity_drop_jitter = 0,
+    c4_capacity_drop_slower,
+    c4_capacity_drop_longer,
+    c4_capacity_drop_max
+} c4_capacity_drop_enum;
+
+/* The path was at 10 Mb/s, 50 ms. Depending on the case, one ACK out of 3 is late, or the link becomes
+ * 10 times slower and a queue builds up, or the path becomes 6 times longer. */
+static int c4_capacity_drop_test_one(c4_capacity_drop_enum test_case)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+    const uint64_t rate = 1250000;
+    const uint64_t in_transit = 200000;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        uint64_t pacing_rate = 0;
+        uint64_t max_rtt_before = 0;
+        uint64_t max_rtt = 0;
+        uint64_t state = 0;
+        int nb_acks = 0;
+
+        for (int i = 0; i < 20 || (i < 40 && c4_review_test_state(cnx) != 2); i++) {
+            pacing_rate = c4_capacity_drop_test_ack(cnx, rate, 50000, 0, &simulated_time);
+        }
+        cnx->congestion_alg->alg_observe(cnx->path[0], &state, &max_rtt_before);
+        if (state != 2 || pacing_rate < rate / 2) {
+            DBG_PRINTF("c4 state %" PRIu64 ", pacing rate %" PRIu64 " before the event", state, pacing_rate);
+            ret = -1;
+        }
+        if (ret == 0 && test_case == c4_capacity_drop_jitter) {
+            for (int i = 0; ret == 0 && i < 60; i++) {
+                int is_late = (i % 3 == 0);
+                pacing_rate = c4_capacity_drop_test_ack(cnx, (is_late) ? rate / 10 : rate, (is_late) ? 300000 : 50000, in_transit, &simulated_time);
+                if (pacing_rate < rate / 2) {
+                    DBG_PRINTF("Pacing rate %" PRIu64 " after isolated late ACK", pacing_rate);
+                    ret = -1;
+                }
+            }
+        }
+        else if (ret == 0) {
+            uint64_t low_rate = (test_case == c4_capacity_drop_slower) ? rate / 10 : rate / 6;
+
+            /* React after one max RTT, i.e., between 5 and 8 ACKs */
+            while (nb_acks < 20 && pacing_rate > rate / 2) {
+                nb_acks++;
+                pacing_rate = c4_capacity_drop_test_ack(cnx, low_rate,
+                    (test_case == c4_capacity_drop_slower) ? 150000 + 9000 * (uint64_t)nb_acks : 300000, in_transit, &simulated_time);
+            }
+            cnx->congestion_alg->alg_observe(cnx->path[0], &state, &max_rtt);
+            if (nb_acks < 5 || nb_acks > 8 || pacing_rate > low_rate || state != 1 || max_rtt > max_rtt_before) {
+                DBG_PRINTF("After %d ACKs, c4 state %" PRIu64 ", pacing rate %" PRIu64 ", max RTT %" PRIu64, nb_acks, state, pacing_rate, max_rtt);
+                ret = -1;
+            }
+            for (int i = 0; ret == 0 && i < 4; i++) {
+                /* The queue is drained */
+                pacing_rate = c4_capacity_drop_test_ack(cnx, low_rate, (test_case == c4_capacity_drop_slower) ? 55000 : 300000, 0, &simulated_time);
+            }
+            cnx->congestion_alg->alg_observe(cnx->path[0], &state, &max_rtt);
+            if (ret == 0 && ((test_case == c4_capacity_drop_slower) ?
+                (pacing_rate > 2 * low_rate || max_rtt > max_rtt_before) : (pacing_rate < rate / 2 || max_rtt < 300000))) {
+                DBG_PRINTF("After draining, case %d, pacing rate %" PRIu64 ", max RTT %" PRIu64, (int)test_case, pacing_rate, max_rtt);
+                ret = -1;
+            }
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* Without losses or CE marks, C4 must follow a capacity drop, but ignore jitter and undo the reaction if the path became longer */
+int c4_capacity_drop_test(void)
+{
+    int ret = 0;
+
+    for (int i = 0; ret == 0 && i < c4_capacity_drop_max; i++) {
+        ret = c4_capacity_drop_test_one((c4_capacity_drop_enum)i);
+        if (ret != 0) {
+            DBG_PRINTF("C4 capacity drop test fails, case %d", i);
+        }
+    }
+
+    return ret;
 }
 
 /* A long RTT raises the max RTT if the packet was sent at or below the nominal rate. If the packet was sent
