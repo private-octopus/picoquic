@@ -2642,6 +2642,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(retired_cnxid_repeat_new_cid)
+        {
+            int ret = retired_cnxid_repeat_new_cid_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(test_retire_cnxid)
         {
             int ret = retire_cnxid_test();

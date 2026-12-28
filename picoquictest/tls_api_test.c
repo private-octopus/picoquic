@@ -9591,6 +9591,90 @@ int retired_cnxid_expired_count_test(void)
  * and verify that the server will refill the stash of 
  * connection ID.
  */
+/* Simulate the ACK of a RETIRE CONNECTION ID frame sent on path 0 */
+static int retired_cnxid_ack_retire(picoquic_cnx_t* cnx, uint64_t sequence)
+{
+    uint8_t frame[32];
+    size_t consumed = 0;
+    uint8_t* bytes = picoquic_frames_varint_encode(frame, frame + sizeof(frame), picoquic_frame_type_retire_connection_id);
+
+    bytes = picoquic_frames_varint_encode(bytes, frame + sizeof(frame), sequence);
+    return picoquic_process_ack_of_retire_connection_id_frame(cnx, frame, bytes - frame, &consumed, 0);
+}
+
+static int retired_cnxid_is_stashed(picoquic_cnx_t* cnx, picoquic_remote_cnxid_t* remote_cnxid)
+{
+    picoquic_remote_cnxid_t* stashed = cnx->first_remote_cnxid_stash->cnxid_stash_first;
+
+    while (stashed != NULL && stashed != remote_cnxid) {
+        stashed = stashed->next;
+    }
+    return stashed != NULL;
+}
+
+/* A repeated NEW CONNECTION ID frame must not bring back a retired CID,
+ * and the ACK of a RETIRE frame must not remove a CID that was not retired.
+ */
+int retired_cnxid_repeat_new_cid_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_remote_cnxid_t old_cnxid = { 0 };
+    int ret = tls_api_init_ctx(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0);
+
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = tls_api_synch_to_empty_loop(test_ctx, &simulated_time, 2048, PICOQUIC_NB_PATH_TARGET, 0);
+    }
+
+    if (ret == 0) {
+        /* Move away from the first CID. The ACK of the RETIRE frame removes it. */
+        cnx = test_ctx->cnx_server;
+        old_cnxid = *cnx->path[0]->first_tuple->p_remote_cnxid;
+        if ((ret = picoquic_renew_connection_id(cnx, 0)) == 0) {
+            ret = retired_cnxid_ack_retire(cnx, old_cnxid.sequence);
+        }
+    }
+
+    if (ret == 0) {
+        /* The peer repeats the NEW CONNECTION ID frame. This is not an error, but the CID remains retired. */
+        picoquic_remote_cnxid_t* stashed = NULL;
+        uint64_t transport_error = picoquic_stash_remote_cnxid(cnx, 0, 0, old_cnxid.sequence, old_cnxid.cnx_id.id_len,
+            old_cnxid.cnx_id.id, old_cnxid.reset_secret, &stashed);
+
+        if (transport_error != 0 || stashed != NULL) {
+            DBG_PRINTF("Repeated CID %" PRIu64 ", error 0x%" PRIx64 ", stashed: %d",
+                old_cnxid.sequence, transport_error, stashed != NULL);
+            ret = -1;
+        }
+    }
+
+    if (ret == 0) {
+        /* The ACK of a RETIRE frame must not remove the CID used by path 0 */
+        picoquic_remote_cnxid_t* in_use = cnx->path[0]->first_tuple->p_remote_cnxid;
+
+        ret = retired_cnxid_ack_retire(cnx, in_use->sequence);
+        if (ret == 0 && !retired_cnxid_is_stashed(cnx, in_use)) {
+            DBG_PRINTF("%s", "The CID used by path 0 was removed");
+            cnx->path[0]->first_tuple->p_remote_cnxid = NULL;
+            ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+        test_ctx = NULL;
+    }
+
+    return ret;
+}
+
 int retire_cnxid_test(void)
 {
     uint64_t simulated_time = 0;
