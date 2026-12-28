@@ -7,6 +7,9 @@ endif()
 if(@WITH_OPENSSL@)
     find_dependency(OpenSSL)
 endif()
+if(@PICOQUIC_HABERDASHERY_ENABLED@)
+    find_dependency(haberdashery CONFIG)
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/picoquic-targets.cmake")
 

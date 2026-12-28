@@ -1,0 +1,67 @@
+---
+name: "CITestsHaberdashery"
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+
+jobs:
+  linux-haberdashery:
+    name: CI-Tests-Haberdashery-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Every x86_64 runner has at least the broadwell implementation.
+          - arch: x86_64
+            runner: ubuntu-latest
+            require_impl: true
+          # Only Neoverse V2 class CPUs have one; elsewhere this checks the fallback.
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            require_impl: false
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          submodules: 'recursive'
+
+      - name: Show CPU
+        run: |
+          grep -m1 -E '^(model name|CPU part)' /proc/cpuinfo || true
+          grep -m1 -E '^(flags|Features)' /proc/cpuinfo
+
+      - name: Build picoquic with haberdashery
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libssl-dev
+          cmake -S . -B build \
+            -DWITH_HABERDASHERY=ON \
+            -DPICOQUIC_FETCH_PTLS=ON \
+            -DPICOQUIC_FETCH_HABERDASHERY=ON
+          cmake --build build --parallel $(nproc) --target picoquic_ct aegisperf
+
+      - name: Show the selected implementation
+        # aegisperf finds the test certificates relative to the source root.
+        run: |
+          ./build/aegisperf --samples 1 --micro-iters 1 --transfer-iters 1 --transfer-bytes 1K > build/aegisperf.txt
+          head -1 build/aegisperf.txt
+          if [[ "${{ matrix.require_impl }}" == "true" ]] && grep -q 'aes128gcm=off' build/aegisperf.txt; then
+            echo "No haberdashery implementation selected on this runner"
+            exit 1
+          fi
+
+      - name: Run haberdashery and connection tests
+        run: |
+          cd build
+          ./picoquic_ct -S .. haberdashery_aead haberdashery_vector haberdashery_provider haberdashery_cnx \
+            tls_api retry zero_rtt key_rotation multipath_basic many_short_loss minicrypto minicrypto_is_last

@@ -64,7 +64,7 @@ int minicrypto_test(void)
     picoquic_connection_id_t initial_cid = { {0x81, 0x81, 0xc8, 0x19, 0x40, 0, 6, 7}, 8 };
     int ret = 0;
 
-    picoquic_tls_api_reset(TLS_API_INIT_FLAGS_NO_OPENSSL);
+    picoquic_tls_api_reset(TLS_API_INIT_FLAGS_NO_OPENSSL | TLS_API_INIT_FLAGS_NO_HABERDASHERY);
 #ifndef PICOQUIC_WITH_MBEDTLS
     picoquic_mbedtls_load(0);
 #endif
@@ -117,9 +117,10 @@ int minicrypto_is_last_test(void)
     int expected_set_key = 1;
     int using_aes128gcm_sha256;
     int actual_set_key;
-    void* actual_aes128gcm_sha256 = picoquic_get_aes128gcm_sha256_v();
+    void* actual_aes128gcm_sha256;
 
-    picoquic_tls_api_reset(0);
+    picoquic_tls_api_reset(TLS_API_INIT_FLAGS_NO_HABERDASHERY);
+    actual_aes128gcm_sha256 = picoquic_get_aes128gcm_sha256_v();
 
 #if defined(PICOQUIC_WITH_MBEDTLS) || !defined(PTLS_WITHOUT_OPENSSL)
     expected_aes128gcm_sha256 = 0;
@@ -142,6 +143,7 @@ int minicrypto_is_last_test(void)
             (actual_set_key) ? "minicrypto" : "other");
         ret = -1;
     }
+    picoquic_tls_api_reset(0);
 
     return ret;
 }

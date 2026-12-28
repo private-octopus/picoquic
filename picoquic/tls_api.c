@@ -194,6 +194,10 @@ size_t nb_picoquic_key_exchanges_default_order = sizeof(picoquic_key_exchanges_d
 void picoquic_mbedtls_load(int unload);
 void picoquic_mbedtls_log_version(picoquic_cnx_t* cnx);
 #endif
+#ifdef PICOQUIC_WITH_HABERDASHERY
+void picoquic_haberdashery_load(int unload);
+void picoquic_haberdashery_log_version(picoquic_cnx_t* cnx);
+#endif
 /* void picoquic_bcrypt_load(int unload); */
 #ifndef PTLS_WITHOUT_OPENSSL
 void picoquic_ptls_openssl_load(int unload);
@@ -236,6 +240,13 @@ void picoquic_tls_api_init_providers(int unload)
         picoquic_mbedtls_load(unload);
     }
 #endif
+#ifdef PICOQUIC_WITH_HABERDASHERY
+    /* Last: replaces the AES-GCM suites registered above when the CPU supports it. */
+    if ((tls_api_init_flags & TLS_API_INIT_FLAGS_NO_HABERDASHERY) == 0) {
+        DBG_PRINTF("%s haberdashery", (unload)?"Unloading":"Loading");
+        picoquic_haberdashery_load(unload);
+    }
+#endif
 
 }
 
@@ -275,6 +286,11 @@ void picoquic_tls_api_log_versions(picoquic_cnx_t * cnx)
 #ifdef PICOQUIC_WITH_MBEDTLS
     if ((tls_api_init_flags & TLS_API_INIT_FLAGS_NO_MBEDTLS) == 0) {
         picoquic_mbedtls_log_version(cnx);
+    }
+#endif
+#ifdef PICOQUIC_WITH_HABERDASHERY
+    if ((tls_api_init_flags & TLS_API_INIT_FLAGS_NO_HABERDASHERY) == 0) {
+        picoquic_haberdashery_log_version(cnx);
     }
 #endif
 }

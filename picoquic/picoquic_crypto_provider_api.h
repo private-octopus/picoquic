@@ -31,6 +31,7 @@ extern "C" {
 #define TLS_API_INIT_FLAGS_NO_MINICRYPTO 2
 #define TLS_API_INIT_FLAGS_NO_FUSION 4 /* Fusion is no longer supported: this flag has no effect */
 #define TLS_API_INIT_FLAGS_NO_MBEDTLS 8
+#define TLS_API_INIT_FLAGS_NO_HABERDASHERY 16
 
     void picoquic_register_ciphersuite(ptls_cipher_suite_t* suite);
     void picoquic_register_key_exchange_algorithm(ptls_key_exchange_algorithm_t* key_exchange);

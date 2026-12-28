@@ -166,6 +166,11 @@ yourself, build picotls and picoquic against the same libaegis headers from
 0.10.5 or later. Earlier releases require stricter state alignment than
 picotls guarantees for its AEGIS contexts.
 
+On x86_64 and aarch64 Linux, picoquic can use haberdashery's AES-GCM where
+the CPU has a matching implementation: build with `-DWITH_HABERDASHERY=ON`,
+and add `-DPICOQUIC_FETCH_HABERDASHERY=ON` to fetch it. See
+[doc/haberdashery.md](doc/haberdashery.md) for the platforms and when it helps.
+
 Either way, you can verify that everything worked:
 
  * Run the test program `picoquic_ct` to verify the port.
