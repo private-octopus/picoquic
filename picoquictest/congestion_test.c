@@ -4221,7 +4221,7 @@ int bbr1_rto_recovery_test(void)
 #define BBR_RTO_NB_LOST 4
 #define BBR_RTO_RECOVERY_FLAGS (3ull << 17) /* is_in_recovery and is_rto_recovery, in the observed state */
 
-static int bbr_rto_undo_test_one(int nb_timer_losses, int is_persistent, int nb_spurious)
+static int bbr_rto_undo_test_one(int nb_timer_losses, int is_persistent, int nb_spurious, int is_cwin_reduced)
 {
     int ret = 0;
     uint64_t simulated_time = 0;
@@ -4253,6 +4253,10 @@ static int bbr_rto_undo_test_one(int nb_timer_losses, int is_persistent, int nb_
                 ret = -1;
             }
         }
+        if (is_cwin_reduced) {
+            /* The cwin may be reduced after the first losses, before entering recovery */
+            path_x->cwin /= 2;
+        }
         if (is_persistent) {
             cc_persistent_congestion_notify(cnx, path_x, picoquic_congestion_notification_persistent_congestion,
                 BBR_RTO_FIRST_LOST + BBR_RTO_NB_LOST - 1, 0, current_time);
@@ -4282,13 +4286,14 @@ int bbr_rto_undo_test(void)
     int ret = 0;
 
     for (int nb_timer_losses = 0; nb_timer_losses <= BBR_RTO_NB_LOST; nb_timer_losses += BBR_RTO_NB_LOST / 2) {
-        if (bbr_rto_undo_test_one(nb_timer_losses, 1, BBR_RTO_NB_LOST) != 0 ||
-            bbr_rto_undo_test_one(nb_timer_losses, 1, BBR_RTO_NB_LOST - 1) != 0) {
+        if (bbr_rto_undo_test_one(nb_timer_losses, 1, BBR_RTO_NB_LOST, 0) != 0 ||
+            bbr_rto_undo_test_one(nb_timer_losses, 1, BBR_RTO_NB_LOST, 1) != 0 ||
+            bbr_rto_undo_test_one(nb_timer_losses, 1, BBR_RTO_NB_LOST - 1, 0) != 0) {
             ret = -1;
         }
     }
-    if (bbr_rto_undo_test_one(BBR_RTO_NB_LOST, 0, 0) != 0 ||
-        bbr_rto_undo_test_one(BBR_RTO_NB_LOST, 0, BBR_RTO_NB_LOST) != 0) {
+    if (bbr_rto_undo_test_one(BBR_RTO_NB_LOST, 0, 0, 0) != 0 ||
+        bbr_rto_undo_test_one(BBR_RTO_NB_LOST, 0, BBR_RTO_NB_LOST, 0) != 0) {
         ret = -1;
     }
     return ret;

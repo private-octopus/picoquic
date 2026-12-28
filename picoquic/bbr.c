@@ -293,6 +293,7 @@ typedef struct st_picoquic_bbr_state_t {
 
     /* State saved at the first loss, restored if all the losses since then were spurious */
     int undo_state; /* state exited because of the losses, or -1 */
+    uint64_t undo_cwnd; /* cwnd before the losses. The draft uses prior_cwnd, but it is also updated when entering recovery */
     uint64_t undo_bw_shortterm;
     uint64_t undo_inflight_shortterm;
     uint64_t undo_inflight_longterm;
@@ -938,6 +939,7 @@ static void BBRExitLostFeedback(picoquic_bbr_state_t* bbr_state, picoquic_path_t
 static void BBRSaveStateUponLoss(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, uint64_t lost_packet_number)
 {
     bbr_state->prior_cwnd = BBRSaveCwnd(bbr_state, path_x);
+    bbr_state->undo_cwnd = bbr_state->prior_cwnd;
     bbr_state->undo_state = -1;
     bbr_state->undo_bw_shortterm = bbr_state->bw_shortterm;
     bbr_state->undo_inflight_shortterm = bbr_state->inflight_shortterm;
@@ -998,6 +1000,9 @@ static void BBROnExitRecovery(picoquic_bbr_state_t* bbr_state, picoquic_path_t* 
 static void BBRHandleSpuriousLossDetection(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x)
 {
     path_x->cwin = BBRRestoreCwnd(bbr_state, path_x);
+    if (path_x->cwin < bbr_state->undo_cwnd) {
+        path_x->cwin = bbr_state->undo_cwnd;
+    }
     if (bbr_state->is_rto_recovery) {
         /* There was no persistent congestion */
         bbr_state->recovery_packet_number = UINT64_MAX;
@@ -1142,7 +1147,7 @@ static void BBRInitPacingRate(picoquic_bbr_state_t* bbr_state, picoquic_path_t* 
     /* nominal_bandwidth = InitialCwnd / (SRTT ? SRTT : 1ms), computed again after the first RTT sample */
     uint64_t initial_rtt = BBRExpTest(bbr_state, do_slow_initial_pacing) ? PICOQUIC_INITIAL_RTT : BBRInitialPacingRtt;
     bbr_state->is_pacing_rate_from_rtt = (path_x->smoothed_rtt != PICOQUIC_INITIAL_RTT || path_x->rtt_variant != 0);
-    if (bbr_state->is_pacing_rate_from_rtt) {
+    if (bbr_state->is_pacing_rate_from_rtt && path_x->smoothed_rtt > 0) {
         initial_rtt = path_x->smoothed_rtt;
     }
     double nominal_bandwidth = ((double)(1000000ull * PICOQUIC_CWIN_INITIAL)) / (double)initial_rtt;
