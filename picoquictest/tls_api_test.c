@@ -8192,6 +8192,97 @@ int migration_probe_padding_test(void)
     return ret;
 }
 
+/* Prepare a batch of packets with plenty of data to send. The batch must hold as many full size packets as
+ * allowed by the buffer and by the maximum size of a UDP message over IPv4 (issue 2508), and nothing else. */
+#define GSO_BATCH_TEST_UDP_MAX 65507
+
+static int gso_batch_size_test_one(picoquic_cnx_t* cnx, uint64_t current_time, uint8_t* buffer, size_t buffer_size,
+    size_t mtu, int is_probe)
+{
+    picoquic_path_t* path_x = cnx->path[0];
+    struct sockaddr_storage addr_to = { 0 };
+    struct sockaddr_storage addr_from = { 0 };
+    int if_index = 0;
+    size_t length = 0;
+    size_t msg_size = 0;
+    size_t batch_max = (buffer_size < GSO_BATCH_TEST_UDP_MAX) ? buffer_size : GSO_BATCH_TEST_UDP_MAX;
+    int ret = 0;
+
+    /* Nothing but the size of the buffer limits the batch */
+    path_x->send_mtu = mtu;
+    path_x->send_mtu_max_tried = 0;
+    path_x->mtu_probe_sent = !is_probe;
+    path_x->cwin = UINT64_MAX / 4;
+    path_x->bytes_in_transit = 0;
+    path_x->pacing.bucket_nanosec = INT64_MAX / 4;
+    path_x->pacing.bucket_max = INT64_MAX / 4;
+    cnx->pmtud_policy = (is_probe) ? picoquic_pmtud_required : picoquic_pmtud_blocked;
+
+    ret = picoquic_prepare_packet_ex(cnx, current_time, buffer, buffer_size, &length,
+        &addr_to, &addr_from, &if_index, &msg_size);
+    if (ret != 0 || msg_size == 0 || (is_probe && msg_size <= mtu) || (!is_probe && msg_size != mtu) ||
+        length > batch_max || length < msg_size) {
+        DBG_PRINTF("MTU %zu, buffer %zu, probe %d: ret %d, batch of %zu bytes, packet size %zu",
+            mtu, buffer_size, is_probe, ret, length, msg_size);
+        ret = -1;
+    }
+    else if (length != msg_size * ((is_probe) ? 1 : batch_max / msg_size)) {
+        DBG_PRINTF("MTU %zu, buffer %zu, probe %d: batch of %zu bytes is not made of full size packets",
+            mtu, buffer_size, is_probe, length);
+        ret = -1;
+    }
+    return ret;
+}
+
+int gso_batch_size_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    const size_t mtu_test[] = { 1252, 1260, 1285, 1337, 1365, 1394, 1440, 1456, 1489, 1524 };
+    const size_t buffer_test[] = { 4000, GSO_BATCH_TEST_UDP_MAX, 0xFFFF, 0x20000 };
+    const size_t data_size = 0x400000;
+    uint8_t* data = (uint8_t*)calloc(1, data_size);
+    uint8_t* buffer = (uint8_t*)malloc(0x20000);
+    int ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 0, 0, NULL, 8, 0, 0, 0);
+
+    if (ret == 0 && (test_ctx == NULL || data == NULL || buffer == NULL)) {
+        ret = PICOQUIC_ERROR_MEMORY;
+    }
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0) {
+        ret = tls_api_synch_to_empty_loop(test_ctx, &simulated_time, 2048, 1, 1);
+    }
+    if (ret == 0) {
+        ret = picoquic_add_to_stream(test_ctx->cnx_client, 0, data, data_size, 0);
+    }
+    if (ret == 0) {
+        test_ctx->cnx_client->maxdata_remote = 2 * data_size;
+        picoquic_find_stream(test_ctx->cnx_client, 0)->maxdata_remote = 2 * data_size;
+        /* The buffer has room for the MTU probe, and for a small part of a second packet */
+        ret = gso_batch_size_test_one(test_ctx->cnx_client, simulated_time, buffer, 1700, 1252, 1);
+    }
+    for (size_t i = 0; ret == 0 && i < sizeof(mtu_test) / sizeof(size_t); i++) {
+        for (size_t j = 0; ret == 0 && j < sizeof(buffer_test) / sizeof(size_t); j++) {
+            ret = gso_batch_size_test_one(test_ctx->cnx_client, simulated_time, buffer, buffer_test[j], mtu_test[i], 0);
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    if (data != NULL) {
+        free(data);
+    }
+    if (buffer != NULL) {
+        free(buffer);
+    }
+    return ret;
+}
+
 /* A tuple gets its local CID from the first packet that reaches it, so promoting it never
  * leaves path[0] without one, even inside the packet that carries the PATH_RESPONSE. */
 int migration_tuple_local_cid_test(void)

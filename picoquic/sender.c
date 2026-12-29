@@ -3674,6 +3674,10 @@ int picoquic_prepare_packet_ex(picoquic_cnx_t* cnx,
         DBG_PRINTF("Invalid buffer size: %zu", send_buffer_max);
         ret = -1;
     }
+    else if (send_msg_size != NULL && send_buffer_max > PICOQUIC_GSO_BATCH_MAX) {
+        /* The whole batch must fit in a UDP message, even if the buffer is larger */
+        send_buffer_max = PICOQUIC_GSO_BATCH_MAX;
+    }
 
     if (ret == 0) {
         picoquic_path_t* path_x = NULL;
@@ -3864,14 +3868,13 @@ int picoquic_prepare_packet_ex(picoquic_cnx_t* cnx,
             if (send_msg_size == NULL) {
                 break;
             }
-            else if (coalesced_packet_size > *send_msg_size) {
+            if (coalesced_packet_size > *send_msg_size) {
                 /* This can only happen for the first packet in a batch. */
                 *send_msg_size = coalesced_packet_size;
             }
-            else if (coalesced_packet_size != *send_msg_size) {
-                break;
-            }
-            else if (*send_length + *send_msg_size > send_buffer_max) {
+            if (coalesced_packet_size != *send_msg_size ||
+                *send_length + *send_msg_size > send_buffer_max) {
+                /* The last packet was short, or there is no room for another full size packet */
                 break;
             }
         }
