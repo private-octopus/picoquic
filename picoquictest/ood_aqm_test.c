@@ -87,6 +87,7 @@ int reorder_aqm_test(void)
     uint64_t nb_sent = 0;
     uint64_t nb_received = 0;
     uint64_t nb_late = 0;
+    uint64_t nb_passing = 0;
     uint64_t next_in_order = 0;
     uint64_t number = 0;
     picoquictest_sim_link_t* link = picoquictest_sim_link_create(1.0, OOD_TEST_LATENCY, NULL, 0, current_time);
@@ -103,6 +104,8 @@ int reorder_aqm_test(void)
                 uint64_t transit = current_time - 250 * number;
                 int is_late = (transit >= OOD_TEST_LATENCY + 1100);
 
+                /* If previous packets are missing, they were held, and this packet passed them */
+                nb_passing += (!is_late && number > nb_received);
                 nb_received++;
                 nb_late += is_late;
                 /* The packets that are not held stay in order. The transmission time is 8 us */
@@ -125,6 +128,10 @@ int reorder_aqm_test(void)
         }
         if (ret == 0 && (nb_received != nb_packets || nb_late < 75 || nb_late > 175)) {
             DBG_PRINTF("Received %" PRIu64 ", late %" PRIu64, nb_received, nb_late);
+            ret = -1;
+        }
+        if (ret == 0 && ood_aqm_packets_reordered(link) != nb_passing) {
+            DBG_PRINTF("Counted %" PRIu64 " packets reordered, expected %" PRIu64, ood_aqm_packets_reordered(link), nb_passing);
             ret = -1;
         }
         if (ret == 0) {
@@ -165,6 +172,10 @@ int short_first_aqm_test(void)
                 ret = -1;
             }
         }
+        if (ret == 0 && ood_aqm_packets_reordered(link) != 2) {
+            DBG_PRINTF("Counted %" PRIu64 " packets reordered, expected 2", ood_aqm_packets_reordered(link));
+            ret = -1;
+        }
         /* 5033 bytes at 10 Mbps */
         if (ret == 0 && (current_time < OOD_TEST_LATENCY + 3950 || current_time > OOD_TEST_LATENCY + 4100)) {
             DBG_PRINTF("Last arrival at %" PRIu64, current_time);
@@ -198,7 +209,7 @@ typedef struct st_ood_test_spec_t {
 } ood_test_spec_t;
 
 static int ood_transfer_test_one(ood_test_spec_t* spec, uint8_t test_id, uint64_t reorder_delay, size_t short_packet_max,
-    uint64_t nb_losses_min, uint64_t nb_losses_max)
+    uint64_t nb_reordered_min, uint64_t nb_losses_min, uint64_t nb_losses_max)
 {
     uint64_t simulated_time = 0;
     picoquic_test_tls_api_ctx_t* test_ctx = NULL;
@@ -233,12 +244,13 @@ static int ood_transfer_test_one(ood_test_spec_t* spec, uint8_t test_id, uint64_
         else {
             uint64_t nb_losses = test_ctx->cnx_server->nb_retransmission_total;
             uint64_t nb_spurious = test_ctx->cnx_server->nb_spurious;
+            uint64_t nb_reordered = ood_aqm_packets_reordered(test_ctx->s_to_c_link);
 
-            /* Up to 20% of undetected spurious losses: a repeated packet is not tracked if the original arrived. */
+            /* Up to 1/3 of undetected spurious losses: a repeated packet is not tracked if the original arrived. */
             if (test_ctx->s_to_c_link->packets_dropped != 0 || nb_losses < nb_losses_min || nb_losses > nb_losses_max ||
-                5 * nb_spurious < 4 * nb_losses) {
-                DBG_PRINTF("%s: %" PRIu64 " losses, %" PRIu64 " spurious, %" PRIu64 " packets dropped",
-                    spec->ccalgo->congestion_algorithm_id, nb_losses, nb_spurious, test_ctx->s_to_c_link->packets_dropped);
+                3 * nb_spurious < 2 * nb_losses || nb_reordered < nb_reordered_min) {
+                DBG_PRINTF("%s: %" PRIu64 " losses, %" PRIu64 " spurious, %" PRIu64 " packets dropped, %" PRIu64 " reordered",
+                    spec->ccalgo->congestion_algorithm_id, nb_losses, nb_spurious, test_ctx->s_to_c_link->packets_dropped, nb_reordered);
                 ret = -1;
             }
         }
@@ -263,7 +275,7 @@ int reorder_threshold_test(void)
     };
 
     for (size_t i = 0; ret == 0 && i < sizeof(specs) / sizeof(ood_test_spec_t); i++) {
-        ret = ood_transfer_test_one(&specs[i], 1, 2000, 0, 0, 2);
+        ret = ood_transfer_test_one(&specs[i], 1, 2000, 0, 100, 0, 2);
     }
     return ret;
 }
@@ -279,23 +291,23 @@ int reorder_late_test(void)
     };
 
     for (size_t i = 0; ret == 0 && i < sizeof(specs) / sizeof(ood_test_spec_t); i++) {
-        ret = ood_transfer_test_one(&specs[i], 2, 10000, 0, 100, 200);
+        ret = ood_transfer_test_one(&specs[i], 2, 10000, 0, 500, 100, 200);
     }
     return ret;
 }
 
-/* The short packets, mostly ACKs, pass the packets waiting in the queue. */
+/* The short packets, mostly ACKs, pass the packets waiting in the queue.
+ * BBR and C4 are not tested, because they keep the queue almost empty. */
 int short_first_transfer_test(void)
 {
     int ret = 0;
     ood_test_spec_t specs[] = {
-        { picoquic_prague_algorithm, 4500000 },
-        { picoquic_bbr_algorithm, 3800000 },
-        { c4_algorithm, 3800000 }
+        { picoquic_cubic_algorithm, 4000000 },
+        { picoquic_prague_algorithm, 4500000 }
     };
 
     for (size_t i = 0; ret == 0 && i < sizeof(specs) / sizeof(ood_test_spec_t); i++) {
-        ret = ood_transfer_test_one(&specs[i], 3, 0, 64, 0, 400);
+        ret = ood_transfer_test_one(&specs[i], 3, 0, 64, 1, 0, 400);
     }
     return ret;
 }

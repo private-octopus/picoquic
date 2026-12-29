@@ -32,6 +32,8 @@ extern "C" {
     int reorder_aqm_configure(picoquictest_sim_link_t* link, uint64_t packets_between_reorders, uint64_t reorder_delay);
     /* Serve the packets of at most "short_packet_max" bytes before the others. */
     int short_first_aqm_configure(picoquictest_sim_link_t* link, size_t short_packet_max);
+    /* Number of packets that passed at least one packet submitted before them. The link must use one of these two AQMs. */
+    uint64_t ood_aqm_packets_reordered(picoquictest_sim_link_t* link);
 
 #ifdef __cplusplus
 }

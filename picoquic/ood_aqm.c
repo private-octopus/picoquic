@@ -36,15 +36,21 @@
 #include "picoquictest_dualq.h"
 #include "picoquictest_ood.h"
 
-typedef struct st_reorder_state_t {
+/* Start of the state of both AQMs */
+typedef struct st_ood_state_t {
     struct st_picoquictest_aqm_t super;
+    uint64_t packets_reordered; /* Packets that passed at least one packet submitted before them */
+} ood_state_t;
+
+typedef struct st_reorder_state_t {
+    ood_state_t ood;
     uint64_t packets_between_reorders;
     uint64_t reorder_delay;
     dualq_queue_t held; /* Packets not yet pushed. The arrival time is set to the time at which to push */
 } reorder_state_t;
 
 typedef struct st_short_first_state_t {
-    struct st_picoquictest_aqm_t super;
+    ood_state_t ood;
     size_t short_packet_max;
     dualq_queue_t short_queue;
     dualq_queue_t long_queue;
@@ -78,6 +84,11 @@ static void ood_install(picoquictest_sim_link_t* link, picoquictest_aqm_t* aqm)
         link->aqm_state->release(link->aqm_state, link);
     }
     link->aqm_state = aqm;
+}
+
+uint64_t ood_aqm_packets_reordered(picoquictest_sim_link_t* link)
+{
+    return (link->aqm_state == NULL) ? 0 : ((ood_state_t*)link->aqm_state)->packets_reordered;
 }
 
 /* Reorder AQM */
@@ -128,6 +139,9 @@ static void reorder_submit(picoquictest_aqm_t* self, picoquictest_sim_link_t* li
         dualq_enqueue_queue(&reorder->held, packet);
     }
     else {
+        if (reorder->held.queue_first != NULL) {
+            reorder->ood.packets_reordered++;
+        }
         reorder_push(link, packet, current_time);
     }
 }
@@ -149,15 +163,15 @@ int reorder_aqm_configure(picoquictest_sim_link_t* link, uint64_t packets_betwee
     }
     else {
         memset(reorder, 0, sizeof(reorder_state_t));
-        reorder->super.submit = reorder_submit;
-        reorder->super.reset = reorder_admit_pending;
-        reorder->super.release = reorder_release;
-        reorder->super.has_pending = reorder_has_pending;
-        reorder->super.admit_pending = reorder_admit_pending;
-        reorder->super.next_admission = reorder_next_admission;
+        reorder->ood.super.submit = reorder_submit;
+        reorder->ood.super.reset = reorder_admit_pending;
+        reorder->ood.super.release = reorder_release;
+        reorder->ood.super.has_pending = reorder_has_pending;
+        reorder->ood.super.admit_pending = reorder_admit_pending;
+        reorder->ood.super.next_admission = reorder_next_admission;
         reorder->packets_between_reorders = packets_between_reorders;
         reorder->reorder_delay = reorder_delay;
-        ood_install(link, &reorder->super);
+        ood_install(link, &reorder->ood.super);
     }
     return ret;
 }
@@ -206,8 +220,12 @@ static void short_first_submit(picoquictest_aqm_t* self, picoquictest_sim_link_t
         picoquictest_sim_link_enqueue(link, packet, current_time, 1);
     }
     else {
-        dualq_enqueue_queue((packet->length <= short_first->short_packet_max) ?
-            &short_first->short_queue : &short_first->long_queue, packet);
+        int is_short = (packet->length <= short_first->short_packet_max);
+
+        if (is_short && short_first->long_queue.queue_first != NULL) {
+            short_first->ood.packets_reordered++;
+        }
+        dualq_enqueue_queue((is_short) ? &short_first->short_queue : &short_first->long_queue, packet);
         short_first_admit_pending(self, link, current_time);
     }
 }
@@ -230,14 +248,14 @@ int short_first_aqm_configure(picoquictest_sim_link_t* link, size_t short_packet
     }
     else {
         memset(short_first, 0, sizeof(short_first_state_t));
-        short_first->super.submit = short_first_submit;
-        short_first->super.reset = short_first_admit_pending;
-        short_first->super.release = short_first_release;
-        short_first->super.has_pending = short_first_has_pending;
-        short_first->super.admit_pending = short_first_admit_pending;
-        short_first->super.next_admission = short_first_next_admission;
+        short_first->ood.super.submit = short_first_submit;
+        short_first->ood.super.reset = short_first_admit_pending;
+        short_first->ood.super.release = short_first_release;
+        short_first->ood.super.has_pending = short_first_has_pending;
+        short_first->ood.super.admit_pending = short_first_admit_pending;
+        short_first->ood.super.next_admission = short_first_next_admission;
         short_first->short_packet_max = short_packet_max;
-        ood_install(link, &short_first->super);
+        ood_install(link, &short_first->ood.super);
     }
     return ret;
 }
