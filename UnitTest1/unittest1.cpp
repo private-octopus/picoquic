@@ -773,6 +773,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(dataqueue_priority)
+        {
+            int ret = dataqueue_priority_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(dataqueue_order)
         {
             int ret = dataqueue_order_test();
