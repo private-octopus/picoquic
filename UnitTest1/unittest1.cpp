@@ -5554,6 +5554,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(multipath_abandon_pending) {
+            int ret = multipath_abandon_pending_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(multipath_observed_address_repeat) {
             int ret = multipath_observed_address_repeat_test();
 
