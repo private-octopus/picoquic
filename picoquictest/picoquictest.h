@@ -351,6 +351,7 @@ int retired_cnxid_bound_test(void);
 int retired_cnxid_new_cid_no_repeat_test(void);
 int retired_cnxid_expired_count_test(void);
 int retired_cnxid_repeat_new_cid_test(void);
+int retired_cnxid_late_new_cid_test(void);
 int retire_cnxid_test(void);
 int server_busy_test(void);
 int initial_close_test(void);

@@ -9585,12 +9585,6 @@ int retired_cnxid_expired_count_test(void)
     return ret;
 }
 
-/*
- * Perform a test of the "retire connection id" function.
- * The test will artificially retire connection ID on the client,
- * and verify that the server will refill the stash of 
- * connection ID.
- */
 /* Simulate the ACK of a RETIRE CONNECTION ID frame sent on path 0 */
 static int retired_cnxid_ack_retire(picoquic_cnx_t* cnx, uint64_t sequence)
 {
@@ -9675,6 +9669,123 @@ int retired_cnxid_repeat_new_cid_test(void)
     return ret;
 }
 
+/* Find a peer CID in the stash of path 0. Return NULL if it is not there. */
+static picoquic_remote_cnxid_t* late_new_cid_find(picoquic_cnx_t* cnx, uint64_t sequence)
+{
+    picoquic_remote_cnxid_t* stashed = cnx->first_remote_cnxid_stash->cnxid_stash_first;
+
+    while (stashed != NULL && stashed->sequence != sequence) {
+        stashed = stashed->next;
+    }
+    return stashed;
+}
+
+/* Simulate the arrival of a NEW CONNECTION ID frame on path 0 */
+static int late_new_cid_receive(picoquic_cnx_t* cnx, uint64_t sequence, uint64_t retire_before)
+{
+    uint8_t frame[64];
+    uint8_t* bytes_max = frame + sizeof(frame);
+    uint8_t* bytes = picoquic_frames_varint_encode(frame, bytes_max, picoquic_frame_type_new_connection_id);
+    int ret = 0;
+
+    bytes = picoquic_frames_varint_encode(bytes, bytes_max, sequence);
+    bytes = picoquic_frames_varint_encode(bytes, bytes_max, retire_before);
+    *bytes++ = 4;
+    memset(bytes, 99, 4 + PICOQUIC_RESET_SECRET_SIZE);
+    bytes[3] = (uint8_t)sequence;
+    bytes[4] = (uint8_t)sequence;
+    bytes += 4 + PICOQUIC_RESET_SECRET_SIZE;
+
+    if (picoquic_decode_new_connection_id_frame(cnx, frame, bytes, 0, 0) != bytes) {
+        DBG_PRINTF("CID %" PRIu64 " refused, error 0x%" PRIx64, sequence, cnx->local_error);
+        ret = -1;
+    }
+    return ret;
+}
+
+/* Receive a late CID. Verify that it is marked as retired, and that one RETIRE frame is sent. */
+static int late_new_cid_check(picoquic_cnx_t* cnx, uint64_t sequence)
+{
+    int nb_frames = 0;
+    picoquic_remote_cnxid_t* stashed = NULL;
+    int ret = 0;
+
+    for (picoquic_misc_frame_header_t* misc = cnx->first_misc_frame; misc != NULL; misc = misc->next_misc_frame) {
+        nb_frames--;
+    }
+    /* The second frame is a repeat, received before the RETIRE frame is acknowledged */
+    if ((ret = late_new_cid_receive(cnx, sequence, 0)) == 0) {
+        ret = late_new_cid_receive(cnx, sequence, 0);
+    }
+    for (picoquic_misc_frame_header_t* misc = cnx->first_misc_frame; misc != NULL; misc = misc->next_misc_frame) {
+        nb_frames++;
+    }
+    if (ret == 0 && (nb_frames != 1 || (stashed = late_new_cid_find(cnx, sequence)) == NULL ||
+        !stashed->needs_removal || !stashed->retire_sent || stashed->nb_path_references != 0)) {
+        DBG_PRINTF("Late CID %" PRIu64 " not retired, %d frames", sequence, nb_frames);
+        ret = -1;
+    }
+    /* The CID is removed when the RETIRE frame is acknowledged */
+    if (ret == 0 && ((ret = retired_cnxid_ack_retire(cnx, sequence)) != 0 || late_new_cid_find(cnx, sequence) != NULL)) {
+        DBG_PRINTF("Late CID %" PRIu64 " not removed", sequence);
+        ret = -1;
+    }
+    return ret;
+}
+
+/* A NEW CONNECTION ID frame that arrives after its CID should have been retired must cause
+ * a RETIRE frame, even if the stash is full, and the CID must not be used.
+ */
+int retired_cnxid_late_new_cid_test(void)
+{
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t last_sequence = 0;
+    int ret = picoquic_test_set_minimal_cnx(&quic, &cnx);
+
+    if (ret == 0) {
+        picoquic_connection_id_t remote_cid = { { 98, 98, 98, 98 }, 4 };
+
+        cnx->path[0]->first_tuple->p_remote_cnxid->cnx_id = remote_cid;
+        /* CID 1 is lost. The next ones fill the stash, and retire CID 0 and 1. */
+        last_sequence = (uint64_t)cnx->local_parameters.active_connection_id_limit + 1;
+        for (uint64_t sequence = 2; ret == 0 && sequence <= last_sequence; sequence++) {
+            ret = late_new_cid_receive(cnx, sequence, 2);
+        }
+    }
+
+    if (ret == 0) {
+        ret = late_new_cid_check(cnx, 1);
+    }
+
+    if (ret == 0 && ((ret = late_new_cid_receive(cnx, 1, 0)) != 0 || late_new_cid_find(cnx, 1) != NULL)) {
+        DBG_PRINTF("%s", "Repeated CID 1 not ignored");
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        /* CID 30 is too old to know whether it was received: it is retired each time */
+        ret = late_new_cid_receive(cnx, 100, 100);
+        for (int i = 0; ret == 0 && i < 2; i++) {
+            ret = late_new_cid_check(cnx, 30);
+        }
+    }
+
+    if (ret == 0 && cnx->path[0]->first_tuple->p_remote_cnxid->sequence != 100) {
+        DBG_PRINTF("Path 0 uses CID %" PRIu64, cnx->path[0]->first_tuple->p_remote_cnxid->sequence);
+        ret = -1;
+    }
+
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    return ret;
+}
+
+/*
+ * Perform a test of the "retire connection id" function.
+ * The test will artificially retire connection ID on the client,
+ * and verify that the server will refill the stash of 
+ * connection ID.
+ */
 int retire_cnxid_test(void)
 {
     uint64_t simulated_time = 0;

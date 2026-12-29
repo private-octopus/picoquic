@@ -499,6 +499,7 @@ static const picoquic_test_def_t test_table[] = {
     { "retired_cnxid_new_cid_no_repeat", retired_cnxid_new_cid_no_repeat_test },
     { "retired_cnxid_expired_count", retired_cnxid_expired_count_test },
     { "retired_cnxid_repeat_new_cid", retired_cnxid_repeat_new_cid_test },
+    { "retired_cnxid_late_new_cid", retired_cnxid_late_new_cid_test },
     { "retire_cnxid", retire_cnxid_test },
     { "not_before_cnxid", not_before_cnxid_test },
     { "server_busy", server_busy_test },
