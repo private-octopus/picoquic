@@ -177,6 +177,9 @@
     <ClCompile Include="dualq_aqm.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ood_aqm.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="qmux.c">
       <Filter>Source Files</Filter>
     </ClCompile>

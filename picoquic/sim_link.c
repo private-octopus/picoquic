@@ -109,6 +109,9 @@ uint64_t picoquictest_sim_link_next_admission(picoquictest_sim_link_t* link, uin
         link->aqm_state->has_pending != NULL &&
         link->aqm_state->has_pending(link->aqm_state)) {
         uint64_t candidate_time = (link->first_packet == NULL) ? current_time : link->queue_time;
+        if (link->aqm_state->next_admission != NULL) {
+            candidate_time = link->aqm_state->next_admission(link->aqm_state, link, current_time);
+        }
         if (candidate_time < next_time) {
             next_time = candidate_time;
         }

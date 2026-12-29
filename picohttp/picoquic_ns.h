@@ -81,6 +81,10 @@ typedef struct st_picoquic_ns_spec_t {
     uint64_t queue_delay_max; /* if specified, specify the max buffer queuing for the link, in microseconds */
     uint64_t l4s_max; /* if specified, specify the max buffer queuing for the link, in microseconds */
     picoquic_connection_id_t icid; /* if specified, set the ICID of connections. Last byte will be overwriten by connection number */
+    /* Out of order delivery. At most one of l4s_max, packets_between_reorders and short_packet_max can be specified */
+    uint64_t packets_between_reorders; /* if specified, hold back one packet out of that many, drawn at random, both directions */
+    uint64_t reorder_delay; /* delay of the packets held back, microseconds */
+    uint64_t short_packet_max; /* if specified, packets up to that many bytes are sent before the others, both directions */
     char const* qlog_dir; /* if specified, set the qlog directory, and request qlog traces. */
     /* The specification can either specify one of the preprogrammed link scenarios,
      * or provide an array of varylink items specifying the variations of the link.
