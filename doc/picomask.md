@@ -2,7 +2,16 @@
 
 ## Warning: work in progress
 
-This is an implementation in progress. There not yet any real support for
+This is an early prototype. It is part of the build so that it can be tested,
+but it is not ready for production use. In particular:
+
+* The proxy does not verify the target addresses, except for a small list of blocked ports.
+  Clients can use it to send UDP packets to the proxy itself (localhost), or to
+  hosts in the local network of the proxy. [RFC9298](https://datatracker.ietf.org/doc/rfc9298/) warns against that.
+* The proxy accepts requests from any client that can connect to it.
+* Two clients cannot reach the same target address and port at the same time.
+
+There is not yet any real support for
 "Masque" in picoquic. The work is too big to handle as one big PR,
 due to the high risk of merge conflicts with other PRs.
 A set of PR are defining elements of this
