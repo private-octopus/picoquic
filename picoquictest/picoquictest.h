@@ -978,6 +978,7 @@ int multipath_delete_path_stash_test(void);
 int multipath_flow_frames_ack_test(void);
 int multipath_max_path_id_repeat_test(void);
 int multipath_abandon_repeat_test(void);
+int multipath_abandon_pending_test(void);
 int multipath_observed_address_repeat_test(void);
 int multipath_unique_path_id_test(void);
 int multipath_ack_delay_test(void);

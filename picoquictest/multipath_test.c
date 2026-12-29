@@ -5592,6 +5592,91 @@ int multipath_abandon_repeat_test(void)
     return ret;
 }
 
+/* A path is deleted before the timer of its last packet expires: the frames in that packet are repeated on another path (issue #2511). */
+int multipath_abandon_pending_test(void)
+{
+    uint64_t simulated_time = 1000000;
+    uint64_t next_wake_time = UINT64_MAX;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+    picoquic_packet_t* packet = NULL;
+    picoquic_stream_head_t* stream = NULL;
+    const uint8_t stream_frame[] = { picoquic_frame_type_stream_range_min | 3, 0, 2, 'h', 'i' };
+    uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
+    int ret = picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time);
+
+    if (ret == 0) {
+        multipath_abandon_stash_config(cnx);
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->maxdata_local = 0x1000;
+        if (picoquic_create_path(cnx, simulated_time, NULL, NULL, 0, 1) != 1 ||
+            picoquic_add_to_stream(cnx, 0, NULL, 0, 0) != 0 ||
+            (stream = picoquic_find_stream(cnx, 0)) == NULL || (packet = picoquic_create_packet(quic)) == NULL) {
+            ret = -1;
+        }
+    }
+
+    if (ret == 0) {
+        /* Send a stream frame with FIN and a MAX_DATA frame on path 1, after several timeouts */
+        uint8_t* bytes = packet->bytes;
+
+        stream->sent_offset = 2;
+        stream->fin_sent = 1;
+        memcpy(bytes, stream_frame, sizeof(stream_frame));
+        bytes += sizeof(stream_frame);
+        *bytes++ = picoquic_frame_type_max_data;
+        bytes = picoquic_frames_varint_encode(bytes, packet->bytes + sizeof(packet->bytes), cnx->maxdata_local);
+        packet->ptype = picoquic_packet_1rtt_protected;
+        packet->pc = picoquic_packet_context_application;
+        packet->send_time = simulated_time;
+        packet->send_path = cnx->path[1];
+        packet->length = bytes - packet->bytes;
+        picoquic_set_path_nb_retransmit(cnx->path[1], 4);
+        picoquic_queue_for_retransmit(cnx, cnx->path[1], packet, packet->length, simulated_time);
+        picoquic_demote_path(cnx, 1, simulated_time, 0);
+
+        if (simulated_time + picoquic_current_retransmit_timer(cnx, cnx->path[1]) <= cnx->path[1]->demotion_time) {
+            DBG_PRINTF("%s", "The retransmit timer expires before the path is deleted");
+            ret = -1;
+        }
+    }
+
+    if (ret == 0) {
+        simulated_time = cnx->path[1]->demotion_time;
+        picoquic_delete_abandoned_paths(cnx, simulated_time, &next_wake_time);
+        if (cnx->nb_paths != 1) {
+            DBG_PRINTF("Expected 1 path after deletion, got %d", cnx->nb_paths);
+            ret = -1;
+        }
+    }
+
+    if (ret == 0) {
+        int more_data = 0;
+        int is_pure_ack = 1;
+        int stream_tried_and_failed = 0;
+        int max_data_found = 0;
+        uint8_t* bytes = picoquic_copy_stream_frames_for_retransmit(cnx, cnx->path[0], buffer, buffer + sizeof(buffer),
+            UINT64_MAX, &more_data, &is_pure_ack, &stream_tried_and_failed);
+
+        if (bytes == NULL || bytes < buffer + 2 || memcmp(bytes - 2, "hi", 2) != 0 || (buffer[0] & 1) == 0) {
+            DBG_PRINTF("%s", "The stream data or the FIN is not repeated");
+            ret = -1;
+        }
+        for (picoquic_misc_frame_header_t* misc = cnx->first_misc_frame; misc != NULL; misc = misc->next_misc_frame) {
+            max_data_found |= (((uint8_t*)misc)[sizeof(picoquic_misc_frame_header_t)] == picoquic_frame_type_max_data);
+        }
+        if (!max_data_found) {
+            DBG_PRINTF("%s", "The MAX_DATA frame is not repeated");
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
 /* A lost OBSERVED_ADDRESS is not copied, as the copy could be sent on another path (issue #2206). */
 int multipath_observed_address_repeat_test(void)
 {

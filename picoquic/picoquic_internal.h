@@ -1732,12 +1732,7 @@ void picoquic_demote_path(picoquic_cnx_t* cnx, int path_index, uint64_t current_
 int picoquic_is_last_usable_path(picoquic_cnx_t* cnx, int path_index);
 int picoquic_abandon_path_ex(picoquic_cnx_t* cnx, uint64_t unique_path_id, uint64_t reason, uint64_t current_time, int is_immediate);
 void picoquic_demote_requested_paths(picoquic_cnx_t* cnx, uint64_t current_time);
-#if 0
-/* Not called anywhere: its logic (requeue a demoted path's pending packets for retransmission
- * elsewhere) is already inlined directly in the path-demotion code, not shared through this
- * function. Kept as documentation, not wired in, to avoid refactoring the demote code now. */
 void picoquic_retransmit_demoted_path(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time);
-#endif
 void picoquic_queue_retransmit_on_ack(picoquic_cnx_t* cnx, picoquic_path_t* path_x,
     picoquic_ack_frame_data_t* ack_data, uint64_t current_time);
 void picoquic_delete_abandoned_paths(picoquic_cnx_t* cnx, uint64_t current_time, uint64_t * next_wake_time);
