@@ -2110,6 +2110,7 @@ uint8_t* picoquic_prepare_stream_and_datagrams(picoquic_cnx_t* cnx, picoquic_pat
 
 /* Handling of stream_data_frames that need repeating.
  */
+void* picoquic_queue_data_repeat_node_value(picosplay_node_t* node);
 void picoquic_queue_data_repeat_init(picoquic_cnx_t* cnx);
 void picoquic_queue_data_repeat_packet(
     picoquic_cnx_t* cnx, picoquic_packet_t* packet);

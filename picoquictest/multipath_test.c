@@ -5648,17 +5648,38 @@ int multipath_abandon_pending_test(void)
             DBG_PRINTF("Expected 1 path after deletion, got %d", cnx->nb_paths);
             ret = -1;
         }
+        else if (!packet->is_queued_for_data_repeat || packet->send_path != NULL) {
+            DBG_PRINTF("%s", "The packet is not queued for repeat, or still points to the deleted path");
+            ret = -1;
+        }
     }
 
     if (ret == 0) {
         int more_data = 0;
         int is_pure_ack = 1;
         int stream_tried_and_failed = 0;
+        int stream_data_found = 0;
         int max_data_found = 0;
+        const uint8_t* next_frame = buffer;
         uint8_t* bytes = picoquic_copy_stream_frames_for_retransmit(cnx, cnx->path[0], buffer, buffer + sizeof(buffer),
             UINT64_MAX, &more_data, &is_pure_ack, &stream_tried_and_failed);
 
-        if (bytes == NULL || bytes < buffer + 2 || memcmp(bytes - 2, "hi", 2) != 0 || (buffer[0] & 1) == 0) {
+        while (bytes != NULL && next_frame != NULL && next_frame < bytes) {
+            uint64_t stream_id = 0;
+            uint64_t offset = 0;
+            size_t data_length = 0;
+            size_t consumed = 0;
+            int fin = 0;
+            int pure_ack = 0;
+
+            if (PICOQUIC_IN_RANGE(*next_frame, picoquic_frame_type_stream_range_min, picoquic_frame_type_stream_range_max) &&
+                picoquic_parse_stream_header(next_frame, bytes - next_frame, &stream_id, &offset, &data_length, &fin, &consumed) == 0) {
+                stream_data_found |= (stream_id == 0 && offset == 0 && data_length == 2 && fin &&
+                    memcmp(next_frame + consumed, "hi", 2) == 0);
+            }
+            next_frame = (picoquic_skip_frame(next_frame, bytes - next_frame, &consumed, &pure_ack) == 0) ? next_frame + consumed : NULL;
+        }
+        if (!stream_data_found) {
             DBG_PRINTF("%s", "The stream data or the FIN is not repeated");
             ret = -1;
         }
