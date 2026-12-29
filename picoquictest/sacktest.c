@@ -1655,6 +1655,7 @@ int persistent_congestion_test(void)
 static uint64_t ack_only_loss_test_lost_number;
 static int ack_only_loss_test_nb_notify;
 static int ack_only_loss_test_nb_spurious;
+static int ack_only_loss_test_nb_spurious_timer;
 
 static void ack_only_loss_test_notify(picoquic_cnx_t* UNUSED(cnx), picoquic_path_t* UNUSED(path_x),
     picoquic_congestion_notification_t notification, picoquic_per_ack_state_t* ack_state, uint64_t UNUSED(current_time))
@@ -1671,6 +1672,7 @@ static void ack_only_loss_test_notify(picoquic_cnx_t* UNUSED(cnx), picoquic_path
     }
     else if (notification == picoquic_congestion_notification_spurious_repeat) {
         ack_only_loss_test_nb_spurious++;
+        ack_only_loss_test_nb_spurious_timer += (ack_state != NULL && ack_state->is_timer_loss);
     }
 }
 
@@ -1760,6 +1762,7 @@ int ack_only_loss_test(void)
         path_x->rtt_variant = 5000;
         ack_only_loss_test_nb_notify = 0;
         ack_only_loss_test_nb_spurious = 0;
+        ack_only_loss_test_nb_spurious_timer = 0;
         ack_only_loss_test_lost_number = 0;
         /* Both packets are 3 or more below the highest acked number, so both are declared lost. */
         if (persistent_congestion_test_queue(cnx, 10, 0, sent) != 0 ||
@@ -1813,6 +1816,23 @@ int ack_only_loss_test(void)
                         DBG_PRINTF("After late ACK of packet 11, %" PRIu64 " bytes lost, %d spurious notifications",
                             path_x->total_bytes_lost, ack_only_loss_test_nb_spurious);
                         ret = -1;
+                    }
+                    else if (persistent_congestion_test_queue(cnx, 21, 1, sent + 3000) != 0) {
+                        ret = -1;
+                    }
+                    else {
+                        /* Packet 21 is only lost when the timer expires. Its late ACK is notified as such. */
+                        pkt_ctx->pending_last->bytes[0] = picoquic_frame_type_datagram;
+                        pkt_ctx->send_sequence = 22;
+                        (void)picoquic_retransmit_needed(cnx, picoquic_packet_context_application, path_x, sent + 5000000,
+                            &next_wake_time, packet, PICOQUIC_MAX_PACKET_SIZE, &header_length);
+                        (void)picoquic_check_spurious_retransmission(cnx, picoquic_packet_context_application, pkt_ctx,
+                            21, 21, sent + 5001000, pkt_ctx->retransmitted_newest, &ack_data);
+                        if (ack_only_loss_test_nb_spurious != 2 || ack_only_loss_test_nb_spurious_timer != 1) {
+                            DBG_PRINTF("After late ACK of packet 21, %d spurious notifications, %d after a timeout",
+                                ack_only_loss_test_nb_spurious, ack_only_loss_test_nb_spurious_timer);
+                            ret = -1;
+                        }
                     }
                 }
             }

@@ -380,6 +380,7 @@ typedef struct st_picoquic_packet_t {
     unsigned int is_queued_for_spurious_detection : 1;
     unsigned int is_queued_for_data_repeat : 1;
     unsigned int is_loss_notified : 1; /* Loss counted on the path, undone if spurious */
+    unsigned int is_timer_loss : 1; /* Loss notified as a timeout, not as a repeat */
     unsigned int is_loss_bytes_counted : 1; /* Length added to total_bytes_lost, removed if spurious */
 
     uint8_t bytes[PICOQUIC_MAX_PACKET_SIZE];

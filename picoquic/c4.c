@@ -1061,6 +1061,7 @@ static void c4_exit_recovery(
     * so that the next measurements reflect the new parameters.
     */
     c4_loss_window_clear(path_x, c4_state);
+    c4_state->loss_undo_rate = 0;
     /* Reset the ECN state */
     c4_ecn_clear(path_x, c4_state);
 
@@ -1771,7 +1772,10 @@ void c4_notify(
             c4_on_persistent_congestion(path_x, c4_state, current_time);
             break;
         case picoquic_congestion_notification_spurious_repeat:
-            c4_on_spurious_loss(path_x, c4_state, ack_state->lost_packet_number);
+            /* Timeouts are not counted as losses */
+            if (!ack_state->is_timer_loss) {
+                c4_on_spurious_loss(path_x, c4_state, ack_state->lost_packet_number);
+            }
             break;
         case picoquic_congestion_notification_rtt_measurement:
             c4_update_rtt(path_x, c4_state, ack_state->rtt_measurement);

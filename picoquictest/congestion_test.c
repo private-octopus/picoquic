@@ -2516,8 +2516,14 @@ int c4_capacity_drop_test(void)
     return ret;
 }
 
-/* C4 reacts to 8 losses out of 100 packets. Some are spurious, and maybe CE marks confirm the congestion */
-static int c4_spurious_loss_test_one(int nb_spurious, int with_ce, int expect_undo)
+typedef enum {
+    c4_spurious_loss_simple = 0,
+    c4_spurious_loss_ce, /* CE marks confirm the congestion */
+    c4_spurious_loss_timer /* The spurious losses were found by timer, in addition to the 8 losses */
+} c4_spurious_loss_enum;
+
+/* C4 reacts to 8 losses out of 100 packets while cruising. Then, some losses are found spurious. */
+static int c4_spurious_loss_test_one(int nb_spurious, c4_spurious_loss_enum test_case, int expect_undo)
 {
     int ret = 0;
     picoquic_quic_t* quic = NULL;
@@ -2549,12 +2555,24 @@ static int c4_spurious_loss_test_one(int nb_spurious, int with_ce, int expect_un
             DBG_PRINTF("After losses, c4 state %" PRIu64 ", pacing rate %" PRIu64 ", was %" PRIu64, c4_review_test_state(cnx), path_x->pacing.rate, rate_before);
             ret = -1;
         }
-        if (with_ce) {
+        if (test_case == c4_spurious_loss_ce) {
             path_x->ecn_ce_total_remote += 16;
             c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
         }
         for (int i = 0; i < nb_spurious; i++) {
-            c4_review_test_notify(cnx, picoquic_congestion_notification_spurious_repeat, first_lost + 10 * (uint64_t)i, &simulated_time);
+            uint64_t lost_number = first_lost + 10 * (uint64_t)i;
+
+            if (test_case == c4_spurious_loss_timer) {
+                picoquic_per_ack_state_t ack_state = { 0 };
+
+                ack_state.lost_packet_number = lost_number + 1;
+                cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_timeout, &ack_state, simulated_time);
+                ack_state.is_timer_loss = 1;
+                cnx->congestion_alg->alg_notify(cnx, path_x, picoquic_congestion_notification_spurious_repeat, &ack_state, simulated_time);
+            }
+            else {
+                c4_review_test_notify(cnx, picoquic_congestion_notification_spurious_repeat, lost_number, &simulated_time);
+            }
         }
         cnx->congestion_alg->alg_observe(path_x, &state, &max_rtt);
         /* The pacing rate is still reduced in recovery, but not the nominal rate */
@@ -2569,16 +2587,83 @@ static int c4_spurious_loss_test_one(int nb_spurious, int with_ce, int expect_un
     return ret;
 }
 
+/* C4 reacts to 8 losses while probing. If all are spurious, the rate samples count again, unless a delay confirms the congestion. */
+static int c4_spurious_loss_probe_test(int nb_spurious, int with_delay, int expect_undo)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+        uint64_t push_first;
+        uint64_t max_rtt = 0;
+        uint64_t rate;
+        int is_undone;
+
+        /* As in c4_push_rtt_test: cruise until C4 enters probing (3) */
+        path_x->last_time_acked_data_frame_sent = simulated_time;
+        path_x->last_sender_limited_time = 0;
+        for (int i = 0; i < 20 && c4_review_test_state(cnx) == 2; i++) {
+            c4_review_test_send(cnx, 8, 0);
+            max_rtt = c4_push_rtt_test_ack(cnx, pkt_ctx->send_sequence - 5, 50000, &simulated_time);
+        }
+        if (c4_review_test_state(cnx) != 3) {
+            DBG_PRINTF("c4 state %" PRIu64 ", expected probing (3)", c4_review_test_state(cnx));
+            ret = -1;
+        }
+        push_first = pkt_ctx->send_sequence;
+        c4_review_test_send(cnx, 100, 0);
+        for (int i = 0; i < 8; i++) {
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, push_first + 10 * (uint64_t)i, &simulated_time);
+        }
+        if (with_delay) {
+            (void)c4_push_rtt_test_ack(cnx, push_first + 1, max_rtt + 60000, &simulated_time);
+        }
+        for (int i = 0; i < nb_spurious; i++) {
+            c4_review_test_notify(cnx, picoquic_congestion_notification_spurious_repeat, push_first + 10 * (uint64_t)i, &simulated_time);
+        }
+        rate = path_x->pacing.rate;
+        c4_test_rate_sample(cnx, 4 * rate, simulated_time);
+        is_undone = (path_x->pacing.rate > 2 * rate);
+        if (ret == 0 && (c4_review_test_state(cnx) != 1 || is_undone != expect_undo)) {
+            DBG_PRINTF("Probe, %d spurious losses, delay: %d, c4 state %" PRIu64 ", pacing rate %" PRIu64 ", was %" PRIu64,
+                nb_spurious, with_delay, c4_review_test_state(cnx), path_x->pacing.rate, rate);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 /* C4 undoes the reaction to losses if most of the packets were only late, but not if the remaining losses exceed 2% */
 int c4_spurious_loss_test(void)
 {
-    int ret = c4_spurious_loss_test_one(5, 0, 0);
+    int ret = c4_spurious_loss_test_one(5, c4_spurious_loss_simple, 0);
 
     if (ret == 0) {
-        ret = c4_spurious_loss_test_one(6, 0, 1);
+        ret = c4_spurious_loss_test_one(6, c4_spurious_loss_simple, 1);
     }
     if (ret == 0) {
-        ret = c4_spurious_loss_test_one(8, 1, 0);
+        ret = c4_spurious_loss_test_one(8, c4_spurious_loss_ce, 0);
+    }
+    if (ret == 0) {
+        ret = c4_spurious_loss_test_one(8, c4_spurious_loss_timer, 0);
+    }
+    if (ret == 0) {
+        ret = c4_spurious_loss_probe_test(0, 0, 0);
+    }
+    if (ret == 0) {
+        ret = c4_spurious_loss_probe_test(8, 0, 1);
+    }
+    if (ret == 0) {
+        ret = c4_spurious_loss_probe_test(8, 1, 0);
     }
     return ret;
 }
