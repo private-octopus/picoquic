@@ -315,6 +315,8 @@ typedef struct st_picoquictest_aqm_t {
     void (*release) (picoquictest_aqm_t* self, struct st_picoquictest_sim_link_t* link);
     int (*has_pending) (picoquictest_aqm_t* self);
     void (*admit_pending) (picoquictest_aqm_t* self, struct st_picoquictest_sim_link_t* link, uint64_t current_time);
+    /* Optional: time of the next admission if there are packets pending. By default, when the link is free */
+    uint64_t (*next_admission) (picoquictest_aqm_t* self, struct st_picoquictest_sim_link_t* link, uint64_t current_time);
 } picoquictest_aqm_t;
 
 typedef enum {

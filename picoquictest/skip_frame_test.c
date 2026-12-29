@@ -5297,6 +5297,95 @@ int dataqueue_dead_stream_test(void)
     return ret;
 }
 
+/* Prepare a packet with lost data of stream 0 (urgent) and stream 4 (less urgent), and new data of stream 0.
+ * All the data of stream 0 must be sent before that of stream 4. If not, and if that packet is lost, the
+ * last frame of stream 0 is only repeated after the frame of stream 4. */
+#define DATAQUEUE_PRIORITY_LOST_OFFSET 5000
+
+int dataqueue_priority_test(void)
+{
+    const struct { uint64_t stream_id; uint64_t offset; } expected[3] = {
+        { 0, DATAQUEUE_PRIORITY_LOST_OFFSET }, { 0, 0 }, { 4, DATAQUEUE_PRIORITY_LOST_OFFSET } };
+    picoquic_quic_t* qtest = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    uint8_t data[200];
+    struct sockaddr_in saddr;
+
+    memset(&saddr, 0, sizeof(struct sockaddr_in));
+    memset(data, 1, sizeof(data));
+    qtest = picoquic_create(8, NULL, NULL, NULL, NULL, picoquic_test_permissive_callback,
+        NULL, NULL, NULL, NULL, simulated_time, &simulated_time, NULL, NULL, 0);
+    if (qtest == NULL || (cnx = picoquic_create_cnx(qtest, picoquic_null_connection_id, picoquic_null_connection_id,
+        (struct sockaddr*)&saddr, simulated_time, 0, "test-sni", "test-alpn", 1)) == NULL) {
+        DBG_PRINTF("%s", "Cannot create the connection");
+        ret = -1;
+    }
+    else {
+        cnx->maxdata_remote = 0x10000;
+        cnx->max_streams_bidir_remote = 16;
+    }
+
+    for (uint64_t stream_id = 0; ret == 0 && stream_id <= 4; stream_id += 4) {
+        picoquic_stream_head_t* stream = NULL;
+        picoquic_packet_t* packet = picoquic_create_packet(qtest);
+
+        if (packet == NULL ||
+            picoquic_set_stream_priority(cnx, stream_id, (stream_id == 0) ? 4 : 8) != 0 ||
+            (stream = picoquic_find_stream(cnx, stream_id)) == NULL) {
+            DBG_PRINTF("Cannot prepare stream %" PRIu64, stream_id);
+            ret = -1;
+        }
+        else {
+            stream->maxdata_remote = 0x10000;
+            (void)dataqueue_prepare_packet(packet, 1, 0, stream_id, DATAQUEUE_PRIORITY_LOST_OFFSET, 100);
+            picoquic_queue_data_repeat_packet(cnx, packet);
+            if (stream_id == 0) {
+                ret = picoquic_add_to_stream(cnx, stream_id, data, sizeof(data), 0);
+            }
+        }
+    }
+
+    if (ret == 0) {
+        uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
+        uint8_t* bytes = buffer;
+        uint8_t* bytes_next;
+        int more_data = 0;
+        int is_pure_ack = 1;
+        int no_data_to_send = 0;
+
+        bytes_next = picoquic_prepare_stream_and_datagrams(cnx, cnx->path[0], buffer, buffer + 1200, 1, UINT64_MAX,
+            &more_data, &is_pure_ack, &no_data_to_send, &ret);
+        for (int i = 0; ret == 0 && i < 3; i++) {
+            uint64_t stream_id = UINT64_MAX;
+            uint64_t offset = 0;
+            size_t data_length = 0;
+            size_t consumed = 0;
+            int fin = 0;
+
+            if (bytes >= bytes_next ||
+                picoquic_parse_stream_header(bytes, bytes_next - bytes, &stream_id, &offset, &data_length, &fin, &consumed) != 0 ||
+                stream_id != expected[i].stream_id || offset != expected[i].offset) {
+                DBG_PRINTF("Frame %d: stream %" PRIu64 ", offset %" PRIu64 ", expected %" PRIu64 ", %" PRIu64,
+                    i, stream_id, offset, expected[i].stream_id, expected[i].offset);
+                ret = -1;
+            }
+            else {
+                bytes += consumed + data_length;
+            }
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_delete_cnx(cnx);
+    }
+    if (qtest != NULL) {
+        picoquic_free(qtest);
+    }
+    return ret;
+}
+
 /* Check that the data repeat queue is ordered by priority, stream id, offset, and longest length first */
 typedef struct st_dataqueue_order_spec_t {
     uint64_t stream_id;

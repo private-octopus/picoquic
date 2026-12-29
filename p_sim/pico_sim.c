@@ -162,6 +162,9 @@ typedef enum {
     e_seed_cwin,
     e_seed_rtt,
     e_start_jitter,
+    e_packets_between_reorders,
+    e_reorder_delay,
+    e_short_packet_max,
     e_error
 } spec_param_enum;
 
@@ -199,6 +202,9 @@ spec_param_t params[] = {
     { e_seed_cwin, "seed_cwin", 9},
     { e_seed_rtt, "seed_rtt", 8},
     { e_start_jitter, "start_jitter", 12},
+    { e_packets_between_reorders, "packets_between_reorders", 24},
+    { e_reorder_delay, "reorder_delay", 13},
+    { e_short_packet_max, "short_packet_max", 16},
 };
 
 const size_t nb_params = sizeof(params) / sizeof(spec_param_t);
@@ -354,6 +360,15 @@ int parse_param(picoquic_ns_spec_t* spec, spec_param_enum p_e, char const* line)
             break;
         case e_start_jitter:
             ret = parse_u64(&spec->start_jitter, line);
+            break;
+        case e_packets_between_reorders:
+            ret = parse_u64(&spec->packets_between_reorders, line);
+            break;
+        case e_reorder_delay:
+            ret = parse_u64(&spec->reorder_delay, line);
+            break;
+        case e_short_packet_max:
+            ret = parse_u64(&spec->short_packet_max, line);
             break;
         default:
             ret = -1;

@@ -1064,28 +1064,16 @@ static void picoquic_retransmit_path_packet_queue(picoquic_cnx_t* cnx,
 
 }
 
-#if 0
-/* Not called anywhere: its logic (requeue a demoted path's pending packets for retransmission
- * elsewhere) is already inlined directly in the path-demotion code, not shared through this
- * function. Kept as documentation, not wired in, to avoid refactoring the demote code now. */
+/* Before a path is deleted: queue the frames still pending on that path for repeat on the other paths. */
 void picoquic_retransmit_demoted_path(picoquic_cnx_t* cnx, picoquic_path_t* path_x,
     uint64_t current_time)
 {
-    picoquic_packet_context_t* pkt_ctx = NULL;
-
-    if (cnx->cnx_state == picoquic_state_ready && cnx->nb_paths > 1) {
-        if (cnx->is_multipath_enabled) {
-            pkt_ctx = &path_x->pkt_ctx;
-        }
-        else {
-            pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
-        }
-        if (pkt_ctx != NULL) {
-            picoquic_retransmit_path_packet_queue(cnx, pkt_ctx, current_time);
-        }
+    /* The handshake failure states are lower than client_almost_ready */
+    if (cnx->is_multipath_enabled && cnx->cnx_state >= picoquic_state_client_almost_ready &&
+        cnx->cnx_state <= picoquic_state_ready) {
+        picoquic_retransmit_path_packet_queue(cnx, &path_x->pkt_ctx, current_time);
     }
 }
-#endif
 
 
 /* Packets declared lost here are recorded in the ACK frame data, for persistent congestion. */

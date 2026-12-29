@@ -2047,6 +2047,13 @@ void picoquic_delete_path(picoquic_cnx_t* cnx, int path_index)
             p = p->packet_next;
         }
     }
+    /* Remove old path data from the packets waiting for data repeat */
+    for (picosplay_node_t* node = picosplay_first(&cnx->queue_data_repeat_tree); node != NULL; node = picosplay_next(node)) {
+        p = (picoquic_packet_t*)picoquic_queue_data_repeat_node_value(node);
+        if (p->send_path == path_x) {
+            p->send_path = NULL;
+        }
+    }
 
     if (cnx->is_multipath_enabled) {
         /* delete the local CID context used by the path */
@@ -2141,6 +2148,7 @@ void picoquic_delete_abandoned_paths(picoquic_cnx_t* cnx, uint64_t current_time,
     if (cnx->nb_paths > path_index_good) {
         /* The path deleted callback may create new paths, added at the end of the list: do not delete them */
         for (int d_path = cnx->nb_paths - 1; d_path >= path_index_good; d_path--) {
+            picoquic_retransmit_demoted_path(cnx, cnx->path[d_path], current_time);
             picoquic_dereference_stashed_cnxid(cnx, cnx->path[d_path], 0);
             picoquic_delete_path(cnx, d_path);
         }

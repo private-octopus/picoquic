@@ -32,6 +32,7 @@
 #include "picoquic_qlog.h"
 #include "picoquic_ns.h"
 #include "picoquictest_dualq.h"
+#include "picoquictest_ood.h"
 
 /*
 * The simulation follows the model established for the "stress" tests: single
@@ -469,6 +470,24 @@ int picoquic_ns_create_link(picoquic_ns_ctx_t* cc_ctx, int link_id)
     return ret;
 }
 
+/* Set the AQM simulating out of order delivery, if any. A link has just one AQM. */
+static int picoquic_ns_create_ood_aqm(picoquic_ns_ctx_t* cc_ctx, int link_id, picoquic_ns_spec_t* spec)
+{
+    int ret = 0;
+    picoquictest_sim_link_t* link = cc_ctx->link[link_id];
+
+    if ((link->aqm_state != NULL) + (spec->packets_between_reorders > 0) + (spec->short_packet_max > 0) > 1) {
+        ret = -1;
+    }
+    else if (spec->packets_between_reorders > 0) {
+        ret = reorder_aqm_configure(link, spec->packets_between_reorders, spec->reorder_delay);
+    }
+    else if (spec->short_packet_max > 0) {
+        ret = short_first_aqm_configure(link, (size_t)spec->short_packet_max);
+    }
+    return ret;
+}
+
 int picoquic_ns_create_links(picoquic_ns_ctx_t* cc_ctx, picoquic_ns_spec_t* spec)
 {
     /* first step is to create the scenarios */
@@ -478,6 +497,9 @@ int picoquic_ns_create_links(picoquic_ns_ctx_t* cc_ctx, picoquic_ns_spec_t* spec
     if (ret == 0) {
         for (int i = 0; ret == 0 && i < PICOQUIC_NS_NB_LINKS; i++) {
             ret = picoquic_ns_create_link(cc_ctx, i);
+            if (ret == 0) {
+                ret = picoquic_ns_create_ood_aqm(cc_ctx, i, spec);
+            }
         }
     }
 

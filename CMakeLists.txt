@@ -105,6 +105,7 @@ set(PICOQUIC_LIBRARY_FILES
     picoquic/logwriter.c
     picoquic/loss_recovery.c
     picoquic/newreno.c
+    picoquic/ood_aqm.c
     picoquic/pacing.c
     picoquic/packet.c
     picoquic/packet_names.c
@@ -156,6 +157,7 @@ set(PICOQUIC_CORE_HEADERS
      picoquic/picoquic_bbr.h
      picoquic/picoquic_bbr1.h
      picoquic/picoquictest_dualq.h
+     picoquic/picoquictest_ood.h
      picoquic/picoquic_fastcc.h
      picoquic/picoquic_prague.h
      picoquic/picoquic_qlog.h
@@ -245,6 +247,7 @@ set(PICOQUIC_TEST_LIBRARY_FILES
     picoquictest/qmux_test.c
     picoquictest/quic_tester.c
     picoquictest/quicctx_test.c
+    picoquictest/ood_aqm_test.c
     picoquictest/red_aqm.c
     picoquictest/rctl_aqm.c
     picoquictest/sacktest.c
