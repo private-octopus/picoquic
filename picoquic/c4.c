@@ -156,6 +156,8 @@ typedef struct st_c4_state_t {
     uint64_t nb_lost_prev_era; /* Packets lost in previous loss window era */
     uint64_t nb_sent_prev_era; /* Packets sent in previous loss window era */
     double loss_rate; /* Loss rate over the current and previous eras */
+    uint64_t loss_undo_rate; /* Nominal rate before the last reaction to losses, 0 if it cannot be undone */
+    uint64_t loss_undo_max_rtt; /* Nominal max RTT before that reaction */
 
     uint64_t ecn_alpha; /* average marking rate */
     uint64_t ecn_ect; /* running total of ECT(0) and ECT(1) marks */
@@ -275,16 +277,26 @@ uint64_t c4_delay_threshold(c4_state_t* c4_state)
 
 /* Compute the loss rate over the current and previous eras; losses of packets sent before the window are ignored */
 /* The number sent includes ACK-only packets and packets in flight: the rate reads low for flows sending mostly ACKs */
-void c4_update_loss_rate(picoquic_path_t* path_x, c4_state_t* c4_state, uint64_t lost_packet_number)
+/* If the loss was spurious, the packet is removed from the count */
+void c4_update_loss_rate(picoquic_path_t* path_x, c4_state_t* c4_state, uint64_t lost_packet_number, int is_spurious)
 {
     uint64_t next_seq = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
     uint64_t nb_sent = c4_state->nb_sent_prev_era + next_seq - c4_state->loss_window_seq;
+    uint64_t* nb_lost = NULL;
 
     if (lost_packet_number >= c4_state->loss_window_seq) {
-        c4_state->nb_lost_era++;
+        nb_lost = &c4_state->nb_lost_era;
     }
     else if (lost_packet_number + c4_state->nb_sent_prev_era >= c4_state->loss_window_seq) {
-        c4_state->nb_lost_prev_era++;
+        nb_lost = &c4_state->nb_lost_prev_era;
+    }
+    if (nb_lost != NULL) {
+        if (!is_spurious) {
+            *nb_lost += 1;
+        }
+        else if (*nb_lost > 0) {
+            *nb_lost -= 1;
+        }
     }
     if (nb_sent < C4_LOSS_MIN_PACKETS) {
         nb_sent = C4_LOSS_MIN_PACKETS;
@@ -946,6 +958,7 @@ static void c4_enter_recovery(
     }
     if (c_mode == c4_congestion_none) {
         c4_state->recovery_rate_cap = 0;
+        c4_state->loss_undo_rate = 0;
     }
     /* There may be multiple congestion signals coming in, but we 
     * will not reinitialize the state if C4 is already in recovery.
@@ -1525,6 +1538,10 @@ static void c4_notify_congestion(
     beta = (beta + MULT1024(c4_sensitivity_1024(c4_state), beta)) / 2;
 
     if (c4_state->alg_state == c4_recovery) {
+        if (c_mode != c4_congestion_loss) {
+            /* Delays or CE marks confirm the congestion */
+            c4_state->loss_undo_rate = 0;
+        }
         if (c4_state->recovery_rate_cap == 0 && c4_state->push_alpha > 1024) {
             /* First signal in the recovery that follows a push: cap the rate at the push rate, reduced by beta */
             c4_state->recovery_rate_cap = MULT1024(1024 - beta, MULT1024(c4_state->push_alpha, c4_state->nominal_rate));
@@ -1544,6 +1561,8 @@ static void c4_notify_congestion(
     }
     else
     {
+        c4_state->loss_undo_rate = (c_mode == c4_congestion_loss) ? c4_state->nominal_rate : 0;
+        c4_state->loss_undo_max_rtt = c4_state->nominal_max_rtt;
         /* Congestion during a push: cap the rate at the pacing rate of the push, reduced by beta */
         c4_state->recovery_rate_cap = (c4_state->alg_state == c4_pushing || c4_state->alg_state == c4_probing) ?
             MULT1024(1024 - beta, MULT1024(c4_state->alpha_1024_current, c4_state->nominal_rate)) : 0;
@@ -1564,6 +1583,27 @@ static void c4_notify_congestion(
     c4_apply_rate_and_cwin(path_x, c4_state);
 
     path_x->is_ssthresh_initialized = 1;
+}
+
+/* Late packets were counted as lost. If the remaining losses do not signal congestion, undo the reaction. */
+static void c4_on_spurious_loss(picoquic_path_t* path_x, c4_state_t* c4_state, uint64_t lost_packet_number)
+{
+    c4_update_loss_rate(path_x, c4_state, lost_packet_number, 1);
+
+    if (c4_state->alg_state == c4_recovery && c4_state->loss_undo_rate > 0 && c4_state->loss_rate <= C4_LOSS_THRESHOLD) {
+        if (c4_state->nominal_rate < c4_state->loss_undo_rate) {
+            c4_state->nominal_rate = c4_state->loss_undo_rate;
+        }
+        if (c4_state->nominal_max_rtt < c4_state->loss_undo_max_rtt) {
+            c4_state->nominal_max_rtt = c4_state->loss_undo_max_rtt;
+        }
+        c4_state->delay_threshold = c4_delay_threshold(c4_state);
+        /* The rate samples received in recovery count again */
+        c4_state->congestion_notified = 0;
+        c4_state->recovery_rate_cap = 0;
+        c4_state->loss_undo_rate = 0;
+        c4_apply_rate_and_cwin(path_x, c4_state);
+    }
 }
 
 /* Update RTT:
@@ -1709,11 +1749,11 @@ void c4_notify(
             c4_update_and_check_ecn(path_x, c4_state);
             break;
         case picoquic_congestion_notification_repeat:
+            c4_update_loss_rate(path_x, c4_state, ack_state->lost_packet_number, 0);
             if (c4_state->alg_state == c4_recovery && ack_state->lost_packet_number < c4_state->era_sequence) {
-                /* Do not worry about loss of packets sent before entering recovery */
+                /* Do not react again to losses of packets sent before entering recovery */
                 break;
             }
-            c4_update_loss_rate(path_x, c4_state, ack_state->lost_packet_number);
 
             if (c4_state->loss_rate > C4_LOSS_THRESHOLD) {
                 if (c4_state->alg_state == c4_initial) {
@@ -1731,7 +1771,7 @@ void c4_notify(
             c4_on_persistent_congestion(path_x, c4_state, current_time);
             break;
         case picoquic_congestion_notification_spurious_repeat:
-            /* Remove handling of spurious repeat, as it was tied to timeout */
+            c4_on_spurious_loss(path_x, c4_state, ack_state->lost_packet_number);
             break;
         case picoquic_congestion_notification_rtt_measurement:
             c4_update_rtt(path_x, c4_state, ack_state->rtt_measurement);

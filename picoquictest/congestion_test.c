@@ -2516,6 +2516,73 @@ int c4_capacity_drop_test(void)
     return ret;
 }
 
+/* C4 reacts to 8 losses out of 100 packets. Some are spurious, and maybe CE marks confirm the congestion */
+static int c4_spurious_loss_test_one(int nb_spurious, int with_ce, int expect_undo)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t first_lost;
+        uint64_t state = 0;
+        uint64_t max_rtt_before = 0;
+        uint64_t max_rtt = 0;
+        uint64_t rate_before = path_x->pacing.rate;
+        int is_undone;
+
+        /* End a short era, so the losses are not diluted by the packets sent before */
+        c4_review_test_send(cnx, 20, 1);
+        c4_review_test_notify(cnx, picoquic_congestion_notification_acknowledgement, 0, &simulated_time);
+        first_lost = cnx->pkt_ctx[picoquic_packet_context_application].send_sequence;
+        cnx->congestion_alg->alg_observe(path_x, &state, &max_rtt_before);
+        c4_review_test_send(cnx, 100, 0);
+        for (int i = 0; i < 8; i++) {
+            c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, first_lost + 10 * (uint64_t)i, &simulated_time);
+        }
+        if (c4_review_test_state(cnx) != 1 || 10 * path_x->pacing.rate > 9 * rate_before) {
+            DBG_PRINTF("After losses, c4 state %" PRIu64 ", pacing rate %" PRIu64 ", was %" PRIu64, c4_review_test_state(cnx), path_x->pacing.rate, rate_before);
+            ret = -1;
+        }
+        if (with_ce) {
+            path_x->ecn_ce_total_remote += 16;
+            c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+        }
+        for (int i = 0; i < nb_spurious; i++) {
+            c4_review_test_notify(cnx, picoquic_congestion_notification_spurious_repeat, first_lost + 10 * (uint64_t)i, &simulated_time);
+        }
+        cnx->congestion_alg->alg_observe(path_x, &state, &max_rtt);
+        /* The pacing rate is still reduced in recovery, but not the nominal rate */
+        is_undone = (10 * path_x->pacing.rate > 9 * rate_before && max_rtt == max_rtt_before);
+        if (ret == 0 && is_undone != expect_undo) {
+            DBG_PRINTF("After %d spurious losses, c4 state %" PRIu64 ", pacing rate %" PRIu64 ", was %" PRIu64, nb_spurious, state, path_x->pacing.rate, rate_before);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
+/* C4 undoes the reaction to losses if most of the packets were only late, but not if the remaining losses exceed 2% */
+int c4_spurious_loss_test(void)
+{
+    int ret = c4_spurious_loss_test_one(5, 0, 0);
+
+    if (ret == 0) {
+        ret = c4_spurious_loss_test_one(6, 0, 1);
+    }
+    if (ret == 0) {
+        ret = c4_spurious_loss_test_one(8, 1, 0);
+    }
+    return ret;
+}
+
 /* A long RTT raises the max RTT if the packet was sent at or below the nominal rate. If the packet was sent
  * in a push, it is a congestion signal, also in recovery. What matters is when the packet was sent, not acked. */
 int c4_push_rtt_test(void)
