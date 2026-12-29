@@ -333,6 +333,14 @@ static void picomask_end_association(picoquic_cnx_t* cnx, h3zero_stream_ctx_t* s
     h3zero_delete_stream_prefix(cnx, (h3zero_callback_ctx_t*)picoquic_get_callback_context(cnx), stream_ctx->stream_id);
 }
 
+/* A refused target can be tried again after the idle timeout, or a fixed delay if there is no idle timeout */
+static int picomask_is_refusal_expired(picomask_udp_ctx_t* udp_ctx, uint64_t idle_timeout, uint64_t current_time)
+{
+    uint64_t delay = (idle_timeout == UINT64_MAX) ? PICOQUIC_MICROSEC_HANDSHAKE_MAX : idle_timeout;
+
+    return (udp_ctx->is_refused && current_time - udp_ctx->refused_time >= delay);
+}
+
 struct st_picomask_fns_t picomask_fns = {
     picomask_intercept,
     picomask_redirect
@@ -573,8 +581,7 @@ int picomask_intercept(picoquic_quic_t* quic, struct st_picomask_ctx_t* picomask
 
     /* Check whether there is a context associated with the 4-tuple */
     udp_ctx = picomask_udp_ctx_find(picomask_ctx, (struct sockaddr*)p_addr_to);
-    if (udp_ctx != NULL && udp_ctx->is_refused &&
-        current_time - udp_ctx->refused_time >= picomask_ctx->cnx->idle_timeout) {
+    if (udp_ctx != NULL && picomask_is_refusal_expired(udp_ctx, picomask_ctx->cnx->idle_timeout, current_time)) {
         /* The refusal has expired: forget it, and try again */
         picomask_udp_ctx_delete(picomask_ctx, udp_ctx);
         udp_ctx = NULL;
@@ -691,6 +698,7 @@ int picomask_callback(picoquic_cnx_t* cnx,
         ret = -1;
         break;
     case picohttp_callback_reset: 
+    case picohttp_callback_stop_sending:
         /* Control stream has been abandoned: stop routing datagrams, and close our side. */
         picomask_end_association(cnx, stream_ctx);
         (void)h3zero_reset_stream(cnx, stream_ctx, H3ZERO_REQUEST_CANCELLED);

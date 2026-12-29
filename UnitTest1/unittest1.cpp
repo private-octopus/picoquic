@@ -6273,6 +6273,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(picomask_stop_sending) {
+            int ret = picomask_stop_sending_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(picomask_refused) {
             int ret = picomask_refused_test();
 

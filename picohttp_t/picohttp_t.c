@@ -206,6 +206,7 @@ static const picoquic_test_def_t test_table[] = {
     { "picomask_retire_datagram", picomask_retire_datagram_test },
     { "picomask_reset_datagram", picomask_reset_datagram_test },
     { "picomask_fin_datagram", picomask_fin_datagram_test },
+    { "picomask_stop_sending", picomask_stop_sending_test },
     { "picomask_refused", picomask_refused_test },
     { "picomask_connect_error", picomask_connect_error_test },
     { "picowt_baton_basic", picowt_baton_basic_test },

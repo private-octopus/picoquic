@@ -1079,6 +1079,7 @@ int picomask_migration_datagram_test(void);
 int picomask_retire_datagram_test(void);
 int picomask_reset_datagram_test(void);
 int picomask_fin_datagram_test(void);
+int picomask_stop_sending_test(void);
 int picomask_refused_test(void);
 int picomask_connect_error_test(void);
 int picowt_baton_basic_test(void);

@@ -946,9 +946,10 @@ static int picomask_proxy_stream_gone(picomask_test_ctx_t* pt_ctx)
     return ret;
 }
 
-/* The client closes the connect-udp stream with a reset (issue 2500) or a FIN, and datagrams still arrive for
- * that stream. The proxy drops them and closes the stream, then the client reaches the target on a new stream. */
-static int picomask_close_datagram_test_one(int is_reset)
+/* The client closes the connect-udp stream with a reset (issue 2500) or a FIN, or asks the proxy to stop sending,
+ * and datagrams still arrive for that stream. The proxy drops them and closes the stream, then the client reaches
+ * the target on a new stream. */
+static int picomask_close_datagram_test_one(picohttp_call_back_event_t close_event)
 {
     int ret = 0;
     uint8_t frames[256];
@@ -969,8 +970,11 @@ static int picomask_close_datagram_test_one(int is_reset)
             DBG_PRINTF("%s", "No connect-udp stream.\n");
             ret = -1;
         }
-        else if (is_reset) {
+        else if (close_event == picohttp_callback_reset) {
             ret = h3zero_reset_stream(pt_ctx->cnx_to_proxy, udp_ctx->h3_stream, H3ZERO_REQUEST_CANCELLED);
+        }
+        else if (close_event == picohttp_callback_stop_sending) {
+            ret = picoquic_stop_sending(pt_ctx->cnx_to_proxy, 0, H3ZERO_REQUEST_CANCELLED);
         }
         else {
             ret = picoquic_add_to_stream_with_ctx(pt_ctx->cnx_to_proxy, 0, NULL, 0, 1, udp_ctx->h3_stream);
@@ -1014,12 +1018,64 @@ static int picomask_close_datagram_test_one(int is_reset)
 
 int picomask_reset_datagram_test(void)
 {
-    return picomask_close_datagram_test_one(1);
+    return picomask_close_datagram_test_one(picohttp_callback_reset);
 }
 
 int picomask_fin_datagram_test(void)
 {
-    return picomask_close_datagram_test_one(0);
+    return picomask_close_datagram_test_one(picohttp_callback_post_fin);
+}
+
+/* Returns 1 once the client has released the UDP context of the first connect-udp stream */
+static int picomask_client_released(picomask_test_ctx_t* pt_ctx)
+{
+    int ret = picomask_proxy_broken(pt_ctx);
+    picomask_udp_ctx_t* udp_ctx = picoquic_test_get_udp_ctx(pt_ctx);
+
+    if (ret == 0 && (udp_ctx == NULL || (udp_ctx->h3_stream != NULL && udp_ctx->h3_stream->stream_id != 0))) {
+        ret = 1;
+    }
+    return ret;
+}
+
+/* The proxy asks the client to stop sending. The client closes the stream, and reaches the target on a new one. */
+static int picomask_proxy_stop_sending_test_one(void)
+{
+    int ret = 0;
+    picomask_test_ctx_t* pt_ctx = picomask_test_config();
+
+    if (pt_ctx == NULL) {
+        ret = -1;
+    }
+    else {
+        ret = picomask_test_establish(pt_ctx);
+    }
+    if (ret == 0) {
+        ret = picoquic_stop_sending(picoquic_get_first_cnx(pt_ctx->quic[1]), 0, H3ZERO_REQUEST_CANCELLED);
+    }
+    if (ret == 0) {
+        ret = picomask_test_loop(pt_ctx, picomask_client_released);
+    }
+    if (ret == 0) {
+        ret = picomask_test_loop(pt_ctx, picomask_proxy_stream_gone);
+    }
+    if (ret == 0) {
+        ret = picomask_test_loop(pt_ctx, picomask_target_ready);
+    }
+    if (pt_ctx != NULL) {
+        picomask_test_delete(pt_ctx);
+    }
+    return ret;
+}
+
+int picomask_stop_sending_test(void)
+{
+    int ret = picomask_close_datagram_test_one(picohttp_callback_stop_sending);
+
+    if (ret == 0) {
+        ret = picomask_proxy_stop_sending_test_one();
+    }
+    return ret;
 }
 
 /* Returns 1 once the proxy has refused the target */
@@ -1053,7 +1109,7 @@ static int picomask_test_refused_packet(picomask_test_ctx_t* pt_ctx, uint64_t cu
 }
 
 /* The proxy refuses the target. The client drops the packets sent to that target during the
- * idle timeout, then tries again. The second refusal carries a body. */
+ * idle timeout, then tries again. The second refusal carries a body. It expires even if there is no idle timeout. */
 int picomask_refused_test(void)
 {
     int ret = 0;
@@ -1102,6 +1158,14 @@ int picomask_refused_test(void)
             if (ret == 0 && picomask_target_refused(pt_ctx) != 1) {
                 ret = -1;
             }
+        }
+    }
+    if (ret == 0) {
+        uint64_t retry_time = picoquic_test_get_udp_ctx(pt_ctx)->refused_time + PICOQUIC_MICROSEC_HANDSHAKE_MAX;
+
+        pt_ctx->cnx_to_proxy->idle_timeout = UINT64_MAX;
+        if ((ret = picomask_test_refused_packet(pt_ctx, retry_time - 1, 8)) == 0) {
+            ret = picomask_test_refused_packet(pt_ctx, retry_time, 12);
         }
     }
     if (pt_ctx != NULL) {
