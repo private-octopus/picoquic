@@ -6133,6 +6133,41 @@ namespace UnitTest1
 
             Assert::AreEqual(ret, 0);
         }
+        TEST_METHOD(reorder_aqm)
+        {
+            int ret = reorder_aqm_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(short_first_aqm)
+        {
+            int ret = short_first_aqm_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(reorder_threshold)
+        {
+            int ret = reorder_threshold_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(reorder_late)
+        {
+            int ret = reorder_late_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(short_first_transfer)
+        {
+            int ret = short_first_transfer_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(ech_config) {
             int ret = ech_config_test();
 
