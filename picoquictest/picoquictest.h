@@ -330,6 +330,7 @@ int probe_api_test(void);
 int memlog_test(void);
 int migration_test(void);
 int migration_probe_padding_test(void);
+int gso_batch_size_test(void);
 int migration_tuple_local_cid_test(void);
 int retire_path0_local_cid_test(void);
 int retire_cid_before_ready_test(void);

@@ -475,6 +475,7 @@ static const picoquic_test_def_t test_table[] = {
     { "memlog", memlog_test },
     { "migration" , migration_test },
     { "migration_probe_padding", migration_probe_padding_test },
+    { "gso_batch_size", gso_batch_size_test },
     { "migration_tuple_local_cid", migration_tuple_local_cid_test },
     { "retire_path0_local_cid", retire_path0_local_cid_test },
     { "retire_cid_before_ready", retire_cid_before_ready_test },

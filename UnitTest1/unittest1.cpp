@@ -2481,6 +2481,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(gso_batch_size)
+        {
+            int ret = gso_batch_size_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(migration_tuple_local_cid)
         {
             int ret = migration_tuple_local_cid_test();
