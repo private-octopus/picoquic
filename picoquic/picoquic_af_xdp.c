@@ -179,6 +179,7 @@ typedef struct st_xdp_neigh {
     uint8_t dmac[ETH_ALEN];
     uint8_t smac[ETH_ALEN];
     int ifindex;
+    uint64_t resolved_time;
 } xdp_neigh_t;
 
 typedef struct st_picoquic_af_xdp {
@@ -703,7 +704,9 @@ xdp_lookup_neigh(picoquic_af_xdp_t* x, const struct sockaddr* dest, int ifindex,
         h *= 16777619u;
     }
     xdp_neigh_t* e = &x->neigh[h % PICOQUIC_XDP_NEIGH_CACHE];
-    if (e->used && e->family == family && e->ifindex == ifindex && memcmp(e->dest, addr, addr_len) == 0) {
+    uint64_t current_time = picoquic_current_time();
+    int is_known = e->used && e->family == family && e->ifindex == ifindex && memcmp(e->dest, addr, addr_len) == 0;
+    if (is_known && picoquic_neigh_is_fresh(e->resolved_time, current_time)) {
         memcpy(smac, e->smac, ETH_ALEN);
         memcpy(dmac, e->dmac, ETH_ALEN);
         memcpy(prefsrc, e->prefsrc, sizeof(e->prefsrc));
@@ -743,6 +746,11 @@ xdp_lookup_neigh(picoquic_af_xdp_t* x, const struct sockaddr* dest, int ifindex,
         return -1;
     }
 
+    if (is_known) {
+        /* The kernel does not see the frames sent by AF_XDP, so it would keep
+         * a stale entry for ever. Ask it to verify that the next hop is still there. */
+        (void)picoquic_neigh_probe(x->netlink_fd, &x->nl_seq, family, nexthop, addr_len, ifindex);
+    }
     if (family == AF_INET && picoquic_arp_lookup(ifindex, nexthop, dmac) == 0) {
         /* gateway (or on-link dest) from ARP */
     } else if (picoquic_neigh_lookup(x->netlink_fd, &x->nl_seq, family, nexthop, addr_len, ifindex, dmac) != 0) {
@@ -765,6 +773,7 @@ xdp_lookup_neigh(picoquic_af_xdp_t* x, const struct sockaddr* dest, int ifindex,
     memcpy(e->prefsrc, prefsrc, sizeof(e->prefsrc));
     memcpy(e->smac, smac, ETH_ALEN);
     memcpy(e->dmac, dmac, ETH_ALEN);
+    e->resolved_time = current_time;
     return 0;
 }
 

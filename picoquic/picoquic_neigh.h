@@ -23,6 +23,12 @@ int picoquic_mac_is_unicast(const uint8_t mac[6]);
  */
 int picoquic_arp_entry_usable(int arp_flags, const uint8_t mac[6]);
 
+/* How long a resolved next hop is used before asking the kernel again. */
+#define PICOQUIC_NEIGH_REFRESH_DELAY 1000000ull
+
+/* 1 when a next hop resolved at resolved_time can still be used. */
+int picoquic_neigh_is_fresh(uint64_t resolved_time, uint64_t current_time);
+
 typedef struct st_picoquic_neigh_view_t {
     int family;
     const uint8_t* dst;

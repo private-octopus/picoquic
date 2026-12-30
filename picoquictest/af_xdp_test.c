@@ -217,11 +217,29 @@ static int af_xdp_neigh_dump_test(void)
 }
 #endif
 
+static int af_xdp_neigh_fresh_test(void)
+{
+    const uint64_t t0 = 5000000;
+
+    if (!picoquic_neigh_is_fresh(t0, t0) ||
+        !picoquic_neigh_is_fresh(t0, t0 + PICOQUIC_NEIGH_REFRESH_DELAY - 1)) {
+        DBG_PRINTF("%s", "recent neighbor not reused\n");
+        return -1;
+    }
+    if (picoquic_neigh_is_fresh(t0, t0 + PICOQUIC_NEIGH_REFRESH_DELAY) ||
+        picoquic_neigh_is_fresh(t0, t0 - 1)) {
+        DBG_PRINTF("%s", "old neighbor reused\n");
+        return -1;
+    }
+    return 0;
+}
+
 int af_xdp_l3_test(void)
 {
     int ret = 0;
 
-    if (af_xdp_checksum_test() != 0 || af_xdp_mac_test() != 0 || af_xdp_neigh_view_test() != 0) {
+    if (af_xdp_checksum_test() != 0 || af_xdp_mac_test() != 0 || af_xdp_neigh_view_test() != 0 ||
+        af_xdp_neigh_fresh_test() != 0) {
         ret = -1;
     }
 #ifdef __linux__

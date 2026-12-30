@@ -40,6 +40,13 @@ int picoquic_arp_entry_usable(int arp_flags, const uint8_t mac[6])
     return picoquic_mac_is_unicast(mac);
 }
 
+int picoquic_neigh_is_fresh(uint64_t resolved_time, uint64_t current_time)
+{
+    /* If the clock went backwards the entry counts as old. */
+    return current_time >= resolved_time &&
+        current_time - resolved_time < PICOQUIC_NEIGH_REFRESH_DELAY;
+}
+
 int picoquic_neigh_view_accept(const picoquic_neigh_view_t* view,
     int family, const uint8_t* addr, size_t addr_len, uint8_t mac[6])
 {
