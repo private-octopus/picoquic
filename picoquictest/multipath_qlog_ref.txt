@@ -240,7 +240,7 @@
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 1.680, "acked_ranges": [[0, 0]]}, { 
     "frame_type": "padding"}]}},
 {"time":66.228,"name":"quic:recovery_metrics_updated","path_id":0,"data":{"pacing_rate": 7115503,"bytes_in_flight": 5948,"smoothed_rtt": 21.577,"latest_rtt": 22.956}},
-{"time":66.228,"name":"quic:recovery_metrics_updated","path_id":1,"data":{"pacing_rate": 6950728,"bytes_in_flight": 1440,"smoothed_rtt": 22.093,"latest_rtt": 22.730}},
+{"time":66.228,"name":"quic:recovery_metrics_updated","path_id":1,"data":{"pacing_rate": 6979790,"bytes_in_flight": 1440}},
 {"time":67.336,"name":"quic:udp_datagrams_received","path_id":1,"tuple":"ab975430","data":{ "raw": [{"length": 1440}]}},
 {"time":67.336,"name":"quic:packet_received","path_id":1,"data":{ "header": { "packet_type": "1RTT", "packet_number": 2, "dcid": "1209080706050403" }, "raw": {"length": 1440}, "frames": [{ 
     "frame_type": "ping"}, { 
@@ -299,10 +299,10 @@
     "frame_type": "stream", "stream_id": 8, "offset": 6454, "fin": false, "has_length": false, "raw": {"length": 1409, "data": "363738393a3b3c3d"}}]}},
 {"time":72.219,"name":"quic:recovery_metrics_updated","path_id":0,"data":{"bytes_in_flight": 4563}},
 {"time":72.219,"name":"quic:udp_datagrams_sent","path_id":0,"tuple":"94bc8459","data":{ "raw": [{"length": 1440}]}},
-{"time":73.023,"name":"quic:packet_sent","path_id":1,"data":{ "header": { "packet_type": "1RTT", "packet_number": 5, "dcid": "1108070605040302" }, "raw": {"length": 1236}, "frames": [{ 
+{"time":73.018,"name":"quic:packet_sent","path_id":1,"data":{ "header": { "packet_type": "1RTT", "packet_number": 5, "dcid": "1108070605040302" }, "raw": {"length": 1236}, "frames": [{ 
     "frame_type": "stream", "stream_id": 8, "offset": 7863, "fin": false, "has_length": false, "raw": {"length": 1222, "data": "b7b8b9babbbcbdbe"}}]}},
-{"time":73.023,"name":"quic:recovery_metrics_updated","path_id":1,"data":{"bytes_in_flight": 6448}},
-{"time":73.023,"name":"quic:udp_datagrams_sent","path_id":1,"tuple":"ab975430","data":{ "raw": [{"length": 1252}]}},
+{"time":73.018,"name":"quic:recovery_metrics_updated","path_id":1,"data":{"bytes_in_flight": 6448}},
+{"time":73.018,"name":"quic:udp_datagrams_sent","path_id":1,"tuple":"ab975430","data":{ "raw": [{"length": 1252}]}},
 {"time":73.837,"name":"quic:packet_sent","path_id":0,"data":{ "header": { "packet_type": "1RTT", "packet_number": 17, "dcid": "0908070605040302" }, "raw": {"length": 932}, "frames": [{ 
     "frame_type": "stream", "stream_id": 8, "offset": 9085, "fin": true, "raw": {"length": 915, "data": "7d7e7f8081828384"}}]}},
 {"time":73.837,"name":"quic:recovery_metrics_updated","path_id":0,"data":{"bytes_in_flight": 5511}},
@@ -321,7 +321,7 @@
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 5.256, "acked_ranges": [[1, 1]]}, { 
     "frame_type": "padding"}]}},
 {"time":91.954,"name":"quic:recovery_metrics_updated","path_id":0,"data":{"pacing_rate": 7227101,"bytes_in_flight": 5268,"smoothed_rtt": 21.241,"latest_rtt": 20.090}},
-{"time":91.954,"name":"quic:recovery_metrics_updated","path_id":1,"data":{"pacing_rate": 6784452,"bytes_in_flight": 5008,"smoothed_rtt": 22.638,"latest_rtt": 26.454,"app_limited": 1}},
+{"time":91.954,"name":"quic:recovery_metrics_updated","path_id":1,"data":{"pacing_rate": 6977589,"bytes_in_flight": 5008,"app_limited": 1}},
 {"time":93.724,"name":"quic:udp_datagrams_received","path_id":0,"tuple":"94bc8459","data":{ "raw": [{"length": 55}]}},
 {"time":93.724,"name":"quic:packet_received","path_id":0,"data":{ "header": { "packet_type": "1RTT", "packet_number": 13, "dcid": "0a09080706050403" }, "raw": {"length": 55}, "frames": [{ 
     "frame_type": "time_stamp", "time_stamp": 11835}, { 
@@ -329,7 +329,7 @@
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 0.000, "acked_ranges": [[1, 3]]}, { 
     "frame_type": "padding"}]}},
 {"time":93.724,"name":"quic:recovery_metrics_updated","path_id":0,"data":{"pacing_rate": 7231638,"bytes_in_flight": 3828,"smoothed_rtt": 21.235,"latest_rtt": 21.197}},
-{"time":93.724,"name":"quic:recovery_metrics_updated","path_id":1,"data":{"pacing_rate": 6804489,"bytes_in_flight": 2504,"smoothed_rtt": 22.563,"latest_rtt": 22.045}},
+{"time":93.724,"name":"quic:recovery_metrics_updated","path_id":1,"data":{"bytes_in_flight": 2504,"smoothed_rtt": 22.007,"latest_rtt": 22.045}},
 {"time":95.175,"name":"quic:udp_datagrams_received","path_id":0,"tuple":"94bc8459","data":{ "raw": [{"length": 55}]}},
 {"time":95.175,"name":"quic:packet_received","path_id":0,"data":{ "header": { "packet_type": "1RTT", "packet_number": 14, "dcid": "0a09080706050403" }, "raw": {"length": 55}, "frames": [{ 
     "frame_type": "time_stamp", "time_stamp": 12016}, { 
@@ -337,7 +337,7 @@
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 0.448, "acked_ranges": [[1, 4]]}, { 
     "frame_type": "padding"}]}},
 {"time":95.175,"name":"quic:recovery_metrics_updated","path_id":0,"data":{"congestion_window": 21094,"pacing_rate": 9829351,"bytes_in_flight": 948,"smoothed_rtt": 21.450,"latest_rtt": 22.956}},
-{"time":95.175,"name":"quic:recovery_metrics_updated","path_id":1,"data":{"pacing_rate": 6788450,"bytes_in_flight": 1252,"smoothed_rtt": 22.623,"latest_rtt": 23.048}},
+{"time":95.175,"name":"quic:recovery_metrics_updated","path_id":1,"data":{"pacing_rate": 6935580,"bytes_in_flight": 1252,"smoothed_rtt": 22.137,"latest_rtt": 23.048}},
 {"time":100.986,"name":"quic:udp_datagrams_received","path_id":0,"tuple":"94bc8459","data":{ "raw": [{"length": 55}]}},
 {"time":100.986,"name":"quic:packet_received","path_id":0,"data":{ "header": { "packet_type": "1RTT", "packet_number": 15, "dcid": "0a09080706050403" }, "raw": {"length": 55}, "frames": [{ 
     "frame_type": "time_stamp", "time_stamp": 12743}, { 
@@ -345,7 +345,7 @@
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 5.256, "acked_ranges": [[1, 5]]}, { 
     "frame_type": "padding"}]}},
 {"time":100.986,"name":"quic:recovery_metrics_updated","path_id":0,"data":{"congestion_window": 21174,"bytes_in_flight": 0,"smoothed_rtt": 21.531,"latest_rtt": 22.101}},
-{"time":100.986,"name":"quic:recovery_metrics_updated","path_id":1,"data":{"pacing_rate": 6784452,"bytes_in_flight": 0,"smoothed_rtt": 22.633,"latest_rtt": 22.707}},
+{"time":100.986,"name":"quic:recovery_metrics_updated","path_id":1,"data":{"pacing_rate": 6914765,"bytes_in_flight": 0,"smoothed_rtt": 22.208,"latest_rtt": 22.712}},
 {"time":100.986,"name":"loglevel:info","path_id":0,"data":{ "message": "Abandon path, unique_id 1, reason 0"}},
 {"time":100.986,"name":"quic:packet_lost","path_id":1,"data":{
     "header": {
@@ -377,24 +377,24 @@
     "frame_type": "path_ack", "path_id": 1, "ack_delay": 30.600, "acked_ranges": [[1, 5]]}, { 
     "frame_type": "padding"}]}},
 {"time":126.332,"name":"quic:recovery_metrics_updated","path_id":0,"data":{"pacing_rate": 9913941,"bytes_in_flight": 55,"smoothed_rtt": 21.350,"latest_rtt": 20.090}},
-{"time":228.783,"name":"quic:packet_sent","path_id":0,"data":{ "header": { "packet_type": "1RTT", "packet_number": 20, "dcid": "0908070605040302" }, "raw": {"length": 39}, "frames": [{ 
+{"time":224.196,"name":"quic:packet_sent","path_id":0,"data":{ "header": { "packet_type": "1RTT", "packet_number": 20, "dcid": "0908070605040302" }, "raw": {"length": 39}, "frames": [{ 
     "frame_type": "max_path_id", "max_path_id": 3}, { 
     "frame_type": "padding"}]}},
-{"time":228.783,"name":"quic:udp_datagrams_sent","path_id":0,"tuple":"94bc8459","data":{ "raw": [{"length": 55}]}},
-{"time":248.869,"name":"quic:udp_datagrams_received","path_id":0,"tuple":"94bc8459","data":{ "raw": [{"length": 55}]}},
-{"time":248.869,"name":"quic:packet_received","path_id":0,"data":{ "header": { "packet_type": "1RTT", "packet_number": 18, "dcid": "0a09080706050403" }, "raw": {"length": 55}, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 31228}, { 
+{"time":224.196,"name":"quic:udp_datagrams_sent","path_id":0,"tuple":"94bc8459","data":{ "raw": [{"length": 55}]}},
+{"time":244.282,"name":"quic:udp_datagrams_received","path_id":0,"tuple":"94bc8459","data":{ "raw": [{"length": 55}]}},
+{"time":244.282,"name":"quic:packet_received","path_id":0,"data":{ "header": { "packet_type": "1RTT", "packet_number": 18, "dcid": "0a09080706050403" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 30655}, { 
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 0.000, "acked_ranges": [[18, 20]]}, { 
     "frame_type": "immediate_ack"}, { 
     "frame_type": "padding"}]}},
-{"time":248.869,"name":"quic:recovery_metrics_updated","path_id":0,"data":{"pacing_rate": 9991326,"bytes_in_flight": 0,"smoothed_rtt": 21.192,"latest_rtt": 20.086}},
-{"time":248.869,"name":"quic:spin_bit_updated","path_id":0,"data":{ "state": false}},
-{"time":248.869,"name":"quic:packet_sent","path_id":0,"data":{ "header": { "packet_type": "1RTT", "packet_number": 21, "dcid": "0908070605040302" }, "raw": {"length": 39}, "frames": [{ 
-    "frame_type": "time_stamp", "time_stamp": 31108}, { 
+{"time":244.282,"name":"quic:recovery_metrics_updated","path_id":0,"data":{"pacing_rate": 9991326,"bytes_in_flight": 0,"smoothed_rtt": 21.192,"latest_rtt": 20.086}},
+{"time":244.282,"name":"quic:spin_bit_updated","path_id":0,"data":{ "state": false}},
+{"time":244.282,"name":"quic:packet_sent","path_id":0,"data":{ "header": { "packet_type": "1RTT", "packet_number": 21, "dcid": "0908070605040302" }, "raw": {"length": 39}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 30535}, { 
     "frame_type": "path_ack", "path_id": 0, "ack_delay": 0.000, "acked_ranges": [[11, 18]]}, { 
     "frame_type": "padding"}]}},
-{"time":248.869,"name":"quic:recovery_metrics_updated","path_id":0,"data":{"bytes_in_flight": 55}},
-{"time":248.869,"name":"quic:udp_datagrams_sent","path_id":0,"tuple":"94bc8459","data":{ "raw": [{"length": 55}]}},
+{"time":244.282,"name":"quic:recovery_metrics_updated","path_id":0,"data":{"bytes_in_flight": 55}},
+{"time":244.282,"name":"quic:udp_datagrams_sent","path_id":0,"tuple":"94bc8459","data":{ "raw": [{"length": 55}]}},
 {"time":274.802,"name":"quic:udp_datagrams_received","path_id":0,"tuple":"94bc8459","data":{ "raw": [{"length": 270}]}},
 {"time":274.802,"name":"quic:packet_received","path_id":0,"data":{ "header": { "packet_type": "1RTT", "packet_number": 19, "dcid": "0a09080706050403" }, "raw": {"length": 270}, "frames": [{ 
     "frame_type": "max_path_id", "max_path_id": 3}, { 

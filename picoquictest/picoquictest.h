@@ -142,6 +142,7 @@ int sack_list_stream_bytes_unbounded_test(void);
 int sack_list_horizon_backward_test(void);
 int ack_loss_since_sent_test(void);
 int ack_delay_per_path_test(void);
+int rtt_ack_delay_test(void);
 int ack_old_packets_loss_test(void);
 int persistent_congestion_test(void);
 int ack_only_loss_test(void);

@@ -233,6 +233,7 @@ static const picoquic_test_def_t test_table[] = {
     { "sack_list_horizon_backward", sack_list_horizon_backward_test },
     { "ack_loss_since_sent", ack_loss_since_sent_test },
     { "ack_delay_per_path", ack_delay_per_path_test },
+    { "rtt_ack_delay", rtt_ack_delay_test },
     { "ack_old_packets_loss", ack_old_packets_loss_test },
     { "persistent_congestion", persistent_congestion_test },
     { "ack_only_loss", ack_only_loss_test },

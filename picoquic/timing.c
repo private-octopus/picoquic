@@ -172,6 +172,17 @@ void picoquic_update_path_rtt_one_way(picoquic_cnx_t* cnx, picoquic_path_t* old_
 }
 
 
+/* Largest ack delay expected from the peer: its transport parameter, or the last value requested in an ACK_FREQUENCY frame if larger */
+static uint64_t picoquic_peer_max_ack_delay(picoquic_cnx_t* cnx)
+{
+    uint64_t max_ack_delay = cnx->remote_parameters.max_ack_delay;
+
+    if (cnx->ack_frequency_sequence_local != UINT64_MAX && cnx->ack_frequency_delay_local > max_ack_delay) {
+        max_ack_delay = cnx->ack_frequency_delay_local;
+    }
+    return max_ack_delay;
+}
+
 /* The RTT computation algorithm separates RTT computation from one way delay computations,
 * using a straightforward averaging method even in multipath scenarios. It also tries to
 * pace computation of averages and variants, so that average delays and variations are
@@ -196,11 +207,14 @@ void picoquic_update_path_rtt(picoquic_cnx_t* cnx, picoquic_path_t* old_path, in
             /* We cannot blindly trust the ack delay,
              * and especially not for the first sample */
             if (!is_first && ack_delay > 0 && cnx->cnx_state >= picoquic_state_ready) {
-                if (ack_delay > cnx->local_parameters.max_ack_delay) {
-                    ack_delay = cnx->local_parameters.max_ack_delay;
+                uint64_t peer_max_ack_delay = picoquic_peer_max_ack_delay(cnx);
+                if (ack_delay > peer_max_ack_delay) {
+                    ack_delay = peer_max_ack_delay;
                 }
-                if (old_path->rtt_min + ack_delay < rtt_estimate) {
-                    rtt_estimate -= ack_delay;
+                /* The ack delay cannot bring the estimate below the min RTT, but a sample already below it is kept */
+                if (rtt_estimate > old_path->rtt_min) {
+                    rtt_estimate = (old_path->rtt_min + ack_delay < rtt_estimate) ?
+                        rtt_estimate - ack_delay : old_path->rtt_min;
                 }
             }
         }
