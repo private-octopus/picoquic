@@ -870,6 +870,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(rtt_ack_delay)
+        {
+            int ret = rtt_ack_delay_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(ack_old_packets_loss)
         {
             int ret = ack_old_packets_loss_test();

@@ -1197,6 +1197,7 @@ int ack_delay_per_path_test(void)
 
         cnx->congestion_alg = &ack_loss_test_alg;
         cnx->cnx_state = picoquic_state_ready;
+        cnx->remote_parameters.max_ack_delay = PICOQUIC_ACK_DELAY_MAX_DEFAULT;
         for (int i = 0; i < 2; i++) {
             memset(&packet_data, 0, sizeof(packet_data));
             paths[i]->rtt_init_time = current_time - 100000;

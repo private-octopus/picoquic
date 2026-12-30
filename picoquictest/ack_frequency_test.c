@@ -405,3 +405,71 @@ int ackfrq_gap_test(void)
     }
     return ret;
 }
+
+/* Verify the correction of the RTT samples by the ack delay: the delay is subtracted,
+ * but the reported delay cannot bring the RTT below the min RTT. */
+typedef struct st_rtt_ack_delay_test_t {
+    uint32_t peer_max_ack_delay; /* Transport parameter of the peer */
+    uint64_t requested_delay; /* Value sent in an ACK_FREQUENCY frame, 0 if not sent */
+    uint64_t rtt; /* Time between sending the packet and receiving the ack */
+    uint64_t ack_delay;
+    uint64_t expected_sample;
+    uint64_t expected_min;
+} rtt_ack_delay_test_t;
+
+static const rtt_ack_delay_test_t rtt_ack_delay_cases[] = {
+    { 10000, 0, 40000, 5000, 40000, 40000 }, /* First sample: the ack delay is ignored */
+    { 10000, 0, 50000, 6000, 44000, 40000 }, /* Above the min RTT after correction */
+    { 10000, 0, 46001, 6000, 40001, 40000 }, /* Just above the min RTT */
+    { 10000, 0, 46000, 6000, 40000, 40000 }, /* Equal to the min RTT */
+    { 10000, 0, 45999, 6000, 40000, 40000 }, /* Just below the min RTT */
+    { 10000, 0, 41000, 9000, 40000, 40000 }, /* The peer reports more than the actual delay */
+    { 10000, 0, 40000, 6000, 40000, 40000 }, /* No room for correction */
+    { 10000, 0, 39000, 6000, 39000, 39000 }, /* The min RTT decreases, without correction */
+    { 10000, 0, 45500, 6000, 39500, 39000 }, /* Correction with the new min RTT */
+    { 10000, 0, 45000, 0, 45000, 39000 }, /* No ack delay */
+    { 10000, 0, 60000, 20000, 50000, 39000 }, /* Limited to the transport parameter of the peer */
+    { 25000, 0, 65000, 24000, 41000, 39000 }, /* The peer uses the default limit, larger than the local one */
+    { 25000, 0, 80000, 30000, 55000, 39000 }, /* Limited to the default value */
+    { 5000, 15000, 60000, 12000, 48000, 39000 }, /* The requested delay is larger than the transport parameter */
+    { 5000, 15000, 60000, 20000, 45000, 39000 }, /* Limited to the requested delay */
+    { 25000, 10000, 65000, 24000, 41000, 39000 } /* The peer may not have received the request yet */
+};
+
+int rtt_ack_delay_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 1000000;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+
+        cnx->cnx_state = picoquic_state_ready;
+        /* The local parameter should have no effect */
+        cnx->local_parameters.max_ack_delay = 1000;
+
+        for (size_t i = 0; ret == 0 && i < sizeof(rtt_ack_delay_cases) / sizeof(rtt_ack_delay_test_t); i++) {
+            const rtt_ack_delay_test_t* test = &rtt_ack_delay_cases[i];
+
+            simulated_time += 100000;
+            cnx->remote_parameters.max_ack_delay = test->peer_max_ack_delay;
+            if (test->requested_delay > 0) {
+                cnx->ack_frequency_sequence_local = 0;
+                cnx->ack_frequency_delay_local = test->requested_delay;
+            }
+            picoquic_update_path_rtt(cnx, path_x, picoquic_epoch_1rtt, simulated_time - test->rtt, simulated_time, test->ack_delay, 0);
+            if (path_x->rtt_sample != test->expected_sample || path_x->rtt_min != test->expected_min) {
+                DBG_PRINTF("Case %zu, sample %" PRIu64 " instead of %" PRIu64 ", min %" PRIu64 " instead of %" PRIu64,
+                    i, path_x->rtt_sample, test->expected_sample, path_x->rtt_min, test->expected_min);
+                ret = -1;
+            }
+        }
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
