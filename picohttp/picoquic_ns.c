@@ -178,8 +178,9 @@ int picoquic_ns_server_callback(picoquic_cnx_t* cnx,
     return ret;
 }
 
-/* Draw a start offset in [-start_jitter, +start_jitter], fixed per repeat: positive delays main, negative delays background */
-void picoquic_ns_start_jitter(uint64_t start_jitter, int rep_id, uint64_t* main_start_delay, uint64_t* background_start_delay)
+/* Draw a start offset in [-start_jitter, +start_jitter], fixed per repeat: positive delays main, negative delays background.
+ * Without background, both delay main. */
+void picoquic_ns_start_jitter(uint64_t start_jitter, int has_background, int rep_id, uint64_t* main_start_delay, uint64_t* background_start_delay)
 {
     *main_start_delay = 0;
     *background_start_delay = 0;
@@ -190,8 +191,11 @@ void picoquic_ns_start_jitter(uint64_t start_jitter, int rep_id, uint64_t* main_
         if (r > start_jitter) {
             *main_start_delay = r - start_jitter;
         }
-        else {
+        else if (has_background) {
             *background_start_delay = start_jitter - r;
+        }
+        else {
+            *main_start_delay = start_jitter - r;
         }
     }
 }
@@ -653,7 +657,7 @@ picoquic_ns_ctx_t* picoquic_ns_create_ctx(picoquic_ns_spec_t* spec, FILE* err_fd
         }
         else {
             cc_ctx->nb_connections = spec->nb_connections;
-            picoquic_ns_start_jitter(spec->start_jitter, rep_id, &cc_ctx->main_start_delay, &cc_ctx->background_start_delay);
+            picoquic_ns_start_jitter(spec->start_jitter, spec->nb_connections > 1, rep_id, &cc_ctx->main_start_delay, &cc_ctx->background_start_delay);
             for (int i = 0; ret == 0 && i < cc_ctx->nb_connections; i++) {
                 ret = picoquic_ns_create_client_ctx(cc_ctx, spec, i, rep_id, err_fd);
                 if (ret != 0 && err_fd != NULL) {
@@ -1033,11 +1037,10 @@ int picoquic_ns_media_check(quicperf_ctx_t* quicperf_ctx, picoquic_ns_spec_t* sp
             quicperf_stream_report_t* report = &quicperf_ctx->reports[i];
             if (report->nb_frames_received == 0) {
                 if (err_fd != NULL) {
-                    fprintf(stderr, "No frame received for media %zu (%s)\n",
+                    fprintf(err_fd, "No frame received for media %zu (%s)\n",
                         i, quicperf_ctx->scenarios[i].id);
                 }
                 ret = -1;
-                break;
             }
             else {
                 double average_delay = ((double)report->sum_delays) / report->nb_frames_received;
@@ -1050,21 +1053,18 @@ int picoquic_ns_media_check(quicperf_ctx_t* quicperf_ctx, picoquic_ns_spec_t* sp
                 if (spec->media_latency_average > 0) {
                     if (average_delay > (double)spec->media_latency_average) {
                         if (err_fd != NULL) {
-                            fprintf(stderr, "Media %zu (%s), latency average %f, expected %"PRIu64"\n",
+                            fprintf(err_fd, "Media %zu (%s), latency average %f, expected %"PRIu64"\n",
                                 i, quicperf_ctx->scenarios[i].id, average_delay, spec->media_latency_average);
                         }
                         ret = -1;
-                        break;
                     }
                 }
                 if (spec->media_latency_max > 0 && report->max_delays > spec->media_latency_max) {
-
                     if (err_fd != NULL) {
-                        fprintf(stderr, "Media %zu (%s), latency max %"PRIu64", expected %"PRIu64"\n",
+                        fprintf(err_fd, "Media %zu (%s), latency max %"PRIu64", expected %"PRIu64"\n",
                             i, quicperf_ctx->scenarios[i].id, report->max_delays, spec->media_latency_max);
                     }
                     ret = -1;
-                    break;
                 }
             }
         }
@@ -1080,7 +1080,9 @@ void picoquic_ns_make_random(picoquic_ns_ctx_t* cc_ctx)
     }
 }
 
-int picoquic_ns_one(picoquic_ns_spec_t* spec, FILE* err_fd, int rep_id, char const * spec_name)
+/* Returns an error if the simulation could not complete. If it completed but missed its limits,
+ * returns 0 and sets is_success to 0. */
+static int picoquic_ns_one(picoquic_ns_spec_t* spec, FILE* err_fd, int rep_id, char const * spec_name, int* is_success)
 {
     int ret = 0;
     picoquic_ns_ctx_t* cc_ctx = picoquic_ns_create_ctx(spec, err_fd, rep_id);
@@ -1088,7 +1090,8 @@ int picoquic_ns_one(picoquic_ns_spec_t* spec, FILE* err_fd, int rep_id, char con
     uint64_t delay_average = 0;
     uint64_t delay_max = 0;
     uint64_t completion_time = 0;
-    int is_success = 1;
+
+    *is_success = 1;
 
     if (cc_ctx == NULL) {
         if (err_fd != NULL) {
@@ -1161,24 +1164,21 @@ int picoquic_ns_one(picoquic_ns_spec_t* spec, FILE* err_fd, int rep_id, char con
                 fprintf(err_fd, "Simulated time %" PRIu64 ", expected %" PRIu64 "\n",
                     completion_time, spec->main_target_time);
             }
-            is_success = 0;
+            *is_success = 0;
         }
     }
 
     if (ret == 0 && cc_ctx->client_ctx[0] != NULL) {
         if (picoquic_ns_media_check(cc_ctx->client_ctx[0]->quicperf_ctx, spec, &delay_average, &delay_max, err_fd) != 0) {
-            is_success = 0;
+            *is_success = 0;
         }
     }
 
     if (ret == 0) {
         printf("%s, %d, %" PRIu64 ", %" PRIu64 ", %" PRIu64 ", %s\n",
-            is_success ? "Success" : "Fail", rep_id,
+            *is_success ? "Success" : "Fail", rep_id,
             completion_time, delay_average, delay_max,
             spec_name);
-        if (!is_success) {
-            ret = -1;
-        }
     }
 
     if (cc_ctx != NULL) {
@@ -1187,16 +1187,24 @@ int picoquic_ns_one(picoquic_ns_spec_t* spec, FILE* err_fd, int rep_id, char con
     return ret;
 }
 
+/* If a repeat misses its limits, run the next ones and return an error at the end. Stop at the first simulation error. */
 int picoquic_ns_n(picoquic_ns_spec_t* spec, FILE* err_fd, int nb_repeats, char const * spec_name)
 {
     int ret = 0;
+    int nb_missed = 0;
+
     for (int i = 0; ret == 0 && i < nb_repeats; i++) {
-        if ((ret = picoquic_ns_one(spec, err_fd, i, spec_name)) != 0) {
+        int is_success = 0;
+        ret = picoquic_ns_one(spec, err_fd, i, spec_name, &is_success);
+        if (ret != 0 || !is_success) {
+            nb_missed += (ret == 0);
             if (err_fd != NULL) {
                 fprintf(err_fd, "Simulation repeat %d fails.\n", i);
-                break;
             }
         }
+    }
+    if (ret == 0 && nb_missed > 0) {
+        ret = -1;
     }
     return ret;
 }
