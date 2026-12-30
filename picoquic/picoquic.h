@@ -1894,6 +1894,7 @@ typedef struct st_picoquic_per_ack_state_t {
     int pc; /* Using int type instead of pc enum to avoid include dependencies */
     unsigned int is_app_limited : 1; /* App marked limited at time of ACK? */
     unsigned int is_cwnd_limited: 1; /* path marked CWIN limited after packet was sent. */
+    unsigned int is_timer_loss : 1; /* For spurious repeat: the loss was notified as a timeout, not as a repeat */
 } picoquic_per_ack_state_t;
 
 typedef void (*picoquic_congestion_algorithm_init)(picoquic_path_t* path_x, char const * option_string, uint64_t current_time);

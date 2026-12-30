@@ -678,11 +678,46 @@ int cc_ns_bad_qperf_log_test(void)
 
 #define CC_NS_TARGET_TIME_LOG "ns_target_time_log.txt"
 
+/* Run 3 repeats, and verify the number of lines containing the text in the error log. */
+static int cc_ns_expect_failed_repeats(picoquic_ns_spec_t* spec, char const* log_file_name, char const* text, int nb_expected)
+{
+    int ret = 0;
+    int nb_found = 0;
+    char line[512];
+    FILE* F = picoquic_file_open(log_file_name, "w");
+
+    if (F == NULL) {
+        DBG_PRINTF("Cannot open %s", log_file_name);
+        ret = -1;
+    }
+    else {
+        if (picoquic_ns_n(spec, F, 3, "failed_repeats") == 0) {
+            DBG_PRINTF("%s", "Failed repeats not reported");
+            ret = -1;
+        }
+        (void)picoquic_file_close(F);
+    }
+    if (ret == 0 && (F = picoquic_file_open(log_file_name, "r")) == NULL) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        while (fgets(line, sizeof(line), F) != NULL) {
+            nb_found += (strstr(line, text) != NULL);
+        }
+        (void)picoquic_file_close(F);
+        if (nb_found != nb_expected) {
+            DBG_PRINTF("Found \"%s\" %d times, expected %d", text, nb_found, nb_expected);
+            ret = -1;
+        }
+    }
+    return ret;
+}
+
 int cc_ns_target_time_exceeded_test(void)
 {
     /* A scenario that completes correctly, but slower than main_target_time,
-     * must be reported as a failure by both picoquic_ns_one and its
-     * picoquic_ns_n wrapper. */
+     * must be reported as a failure, but the next repeats must still run. */
+    int ret = 0;
     picoquic_ns_spec_t spec = { 0 };
     picoquic_connection_id_t icid = { { 0xba, 0xd5, 0xc3, 0, 0, 0, 0, 0}, 8 };
     spec.main_cc_algo = picoquic_cubic_algorithm;
@@ -694,7 +729,23 @@ int cc_ns_target_time_exceeded_test(void)
     spec.main_target_time = 1; /* Impossible to meet. */
     spec.icid = icid;
 
-    return cc_ns_expect_failure(&spec, CC_NS_TARGET_TIME_LOG, "Unreachable main_target_time");
+    ret = cc_ns_expect_failure(&spec, CC_NS_TARGET_TIME_LOG, "Unreachable main_target_time");
+    if (ret == 0) {
+        ret = cc_ns_expect_failed_repeats(&spec, CC_NS_TARGET_TIME_LOG, "Simulation repeat", 3);
+    }
+    if (ret == 0) {
+        /* All the media are checked, even if the first one misses its limit. */
+        spec.main_scenario_text = "=a1:d50:p2:S:n50:80;=a2:d50:p2:S:n50:80;";
+        spec.main_target_time = 4000000;
+        spec.media_latency_max = 1; /* Impossible to meet. */
+        ret = cc_ns_expect_failed_repeats(&spec, CC_NS_TARGET_TIME_LOG, "latency max", 6);
+    }
+    if (ret == 0) {
+        /* A simulation error stops the repeats. */
+        spec.main_scenario_text = "0:abc;";
+        ret = cc_ns_expect_failed_repeats(&spec, CC_NS_TARGET_TIME_LOG, "Simulation repeat", 1);
+    }
+    return ret;
 }
 
 #define CC_NS_CONNECTION_ERROR_LOG "ns_connection_error_log.txt"
@@ -757,13 +808,14 @@ int cc_ns_start_jitter_draw_test(void)
     uint64_t background_delay = 1;
     int nb_main = 0;
     int nb_background = 0;
+    int nb_main_late = 0;
 
-    picoquic_ns_start_jitter(start_jitter, 0, &main_delay, &background_delay);
+    picoquic_ns_start_jitter(start_jitter, 1, 0, &main_delay, &background_delay);
     if (main_delay != 0 || background_delay != 0) {
         DBG_PRINTF("Repeat 0 delayed: %" PRIu64 ", %" PRIu64, main_delay, background_delay);
         ret = -1;
     }
-    picoquic_ns_start_jitter(0, 7, &main_delay, &background_delay);
+    picoquic_ns_start_jitter(0, 1, 7, &main_delay, &background_delay);
     if (ret == 0 && (main_delay != 0 || background_delay != 0)) {
         DBG_PRINTF("No jitter but delayed: %" PRIu64 ", %" PRIu64, main_delay, background_delay);
         ret = -1;
@@ -772,8 +824,8 @@ int cc_ns_start_jitter_draw_test(void)
         uint64_t main_again = 0;
         uint64_t background_again = 0;
 
-        picoquic_ns_start_jitter(start_jitter, rep_id, &main_delay, &background_delay);
-        picoquic_ns_start_jitter(start_jitter, rep_id, &main_again, &background_again);
+        picoquic_ns_start_jitter(start_jitter, 1, rep_id, &main_delay, &background_delay);
+        picoquic_ns_start_jitter(start_jitter, 1, rep_id, &main_again, &background_again);
         if (main_delay > start_jitter || background_delay > start_jitter ||
             (main_delay > 0 && background_delay > 0) ||
             main_delay != main_again || background_delay != background_again) {
@@ -782,9 +834,16 @@ int cc_ns_start_jitter_draw_test(void)
         }
         nb_main += (main_delay > 0);
         nb_background += (background_delay > 0);
+        /* Without background, main is delayed in every repeat */
+        picoquic_ns_start_jitter(start_jitter, 0, rep_id, &main_delay, &background_delay);
+        if (ret == 0 && (main_delay == 0 || main_delay > start_jitter || background_delay != 0)) {
+            DBG_PRINTF("Repeat %d without background, bad delays: %" PRIu64 ", %" PRIu64, rep_id, main_delay, background_delay);
+            ret = -1;
+        }
+        nb_main_late += (main_delay > start_jitter / 2);
     }
-    if (ret == 0 && (nb_main < 400 || nb_background < 400)) {
-        DBG_PRINTF("Unbalanced delays: %d main, %d background", nb_main, nb_background);
+    if (ret == 0 && (nb_main < 400 || nb_background < 400 || nb_main_late < 400 || nb_main_late > 600)) {
+        DBG_PRINTF("Unbalanced delays: %d main, %d background, %d late main", nb_main, nb_background, nb_main_late);
         ret = -1;
     }
     return ret;

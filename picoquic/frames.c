@@ -1007,8 +1007,11 @@ int picoquic_process_ack_of_retire_connection_id_frame(picoquic_cnx_t* cnx, cons
             picoquic_remote_cnxid_t* stashed = remote_cnxid_stash->cnxid_stash_first;
             while (stashed != NULL) {
                 if (stashed->sequence == sequence) {
-                    stashed->retire_acked = 1;
-                    (void)picoquic_remove_cnxid_from_stash(cnx, remote_cnxid_stash, stashed, NULL);
+                    /* Only remove a CID that was retired: no path uses it anymore */
+                    if (stashed->retire_sent) {
+                        stashed->retire_acked = 1;
+                        (void)picoquic_remove_cnxid_from_stash(cnx, remote_cnxid_stash, stashed, NULL);
+                    }
                     break;
                 }
                 stashed = stashed->next;
@@ -2837,6 +2840,7 @@ picoquic_packet_t* picoquic_check_spurious_retransmission(picoquic_cnx_t* cnx,
                     picoquic_per_ack_state_t ack_state = { 0 };
                     ack_state.pc = pc;
                     ack_state.lost_packet_number = p->sequence_number;
+                    ack_state.is_timer_loss = p->is_timer_loss;
                     cnx->congestion_alg->alg_notify(cnx, old_path, picoquic_congestion_notification_spurious_repeat,
                        &ack_state, current_time);
                 }

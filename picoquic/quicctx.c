@@ -3354,6 +3354,33 @@ picoquic_remote_cnxid_stash_t* picoquic_find_or_create_remote_cnxid_stash(picoqu
     return remote_cnxid_stash;
 }
 
+/* The received mask only covers the 64 last sequences */
+static int picoquic_is_remote_cnxid_too_old(picoquic_remote_cnxid_stash_t* remote_cnxid_stash, uint64_t sequence)
+{
+    return sequence + 64 < remote_cnxid_stash->received_sequence_next;
+}
+
+static int picoquic_is_remote_cnxid_received(picoquic_remote_cnxid_stash_t* remote_cnxid_stash, uint64_t sequence)
+{
+    return sequence < remote_cnxid_stash->received_sequence_next &&
+        !picoquic_is_remote_cnxid_too_old(remote_cnxid_stash, sequence) &&
+        ((remote_cnxid_stash->received_sequence_mask >> (remote_cnxid_stash->received_sequence_next - 1 - sequence)) & 1) != 0;
+}
+
+static void picoquic_set_remote_cnxid_received(picoquic_remote_cnxid_stash_t* remote_cnxid_stash, uint64_t sequence)
+{
+    if (sequence >= remote_cnxid_stash->received_sequence_next) {
+        uint64_t shift = sequence + 1 - remote_cnxid_stash->received_sequence_next;
+
+        remote_cnxid_stash->received_sequence_mask = (shift >= 64) ? 0 : remote_cnxid_stash->received_sequence_mask << shift;
+        remote_cnxid_stash->received_sequence_mask |= 1;
+        remote_cnxid_stash->received_sequence_next = sequence + 1;
+    }
+    else if (!picoquic_is_remote_cnxid_too_old(remote_cnxid_stash, sequence)) {
+        remote_cnxid_stash->received_sequence_mask |= ((uint64_t)1) << (remote_cnxid_stash->received_sequence_next - 1 - sequence);
+    }
+}
+
 int picoquic_init_cnxid_stash(picoquic_cnx_t* cnx)
 {
     int ret = 0;
@@ -3370,6 +3397,7 @@ int picoquic_init_cnxid_stash(picoquic_cnx_t* cnx)
         else {
             memset(remote_cnxid_stash->cnxid_stash_first, 0, sizeof(picoquic_remote_cnxid_t));
             remote_cnxid_stash->cnxid_stash_first->nb_path_references++;
+            picoquic_set_remote_cnxid_received(remote_cnxid_stash, 0);
 
             /* Initialize the reset secret to a random value. This
             * will prevent spurious matches to an all zero value, for example.
@@ -3392,10 +3420,17 @@ uint64_t picoquic_add_remote_cnxid_to_stash(picoquic_cnx_t* cnx, picoquic_remote
     picoquic_remote_cnxid_t* next_stash = remote_cnxid_stash->cnxid_stash_first;
     picoquic_remote_cnxid_t* last_stash = NULL;
     picoquic_remote_cnxid_t* stashed = NULL;
+    int is_late = 0;
     int nb_cid_retired_before = 0;
 
     if (retire_before < remote_cnxid_stash->retire_cnxid_before) {
         retire_before = remote_cnxid_stash->retire_cnxid_before;
+    }
+
+    /* A late CID is retired without being used, whether it is new or repeated */
+    if (sequence < retire_before || picoquic_is_remote_cnxid_too_old(remote_cnxid_stash, sequence)) {
+        is_late = 1;
+        nb_cid_retired_before = 1;
     }
 
     /* verify the format */
@@ -3438,7 +3473,8 @@ uint64_t picoquic_add_remote_cnxid_to_stash(picoquic_cnx_t* cnx, picoquic_remote
         next_stash = next_stash->next;
     }
 
-    if (ret == 0 && is_duplicate == 0) {
+    /* A sequence already received but not in the stash was retired: ignore the repeated frame */
+    if (ret == 0 && is_duplicate == 0 && !picoquic_is_remote_cnxid_received(remote_cnxid_stash, sequence)) {
         if (nb_cid_received >= cnx->local_parameters.active_connection_id_limit + nb_cid_retired_before ||
             nb_cid_received >= 2*cnx->local_parameters.active_connection_id_limit) {
             ret = PICOQUIC_TRANSPORT_CONNECTION_ID_LIMIT_ERROR;
@@ -3455,12 +3491,24 @@ uint64_t picoquic_add_remote_cnxid_to_stash(picoquic_cnx_t* cnx, picoquic_remote
                 stashed->sequence = sequence;
                 memcpy(stashed->reset_secret, secret_bytes, PICOQUIC_RESET_SECRET_SIZE);
                 stashed->next = NULL;
+                picoquic_set_remote_cnxid_received(remote_cnxid_stash, sequence);
 
                 if (last_stash == NULL) {
                     remote_cnxid_stash->cnxid_stash_first = stashed;
                 }
                 else {
                     last_stash->next = stashed;
+                }
+
+                if (is_late) {
+                    /* Keep the CID in the stash until the RETIRE frame is acknowledged */
+                    stashed->needs_removal = 1;
+                    if (picoquic_queue_retire_connection_id_frame(cnx, remote_cnxid_stash->unique_path_id, sequence) != 0) {
+                        ret = PICOQUIC_TRANSPORT_INTERNAL_ERROR;
+                    }
+                    else {
+                        stashed->retire_sent = 1;
+                    }
                 }
             }
         }

@@ -787,6 +787,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(dataqueue_declined)
+        {
+            int ret = dataqueue_declined_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(stateless_blowback) {
             int ret = test_stateless_blowback();
 
@@ -2663,6 +2670,20 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(retired_cnxid_repeat_new_cid)
+        {
+            int ret = retired_cnxid_repeat_new_cid_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(retired_cnxid_late_new_cid)
+        {
+            int ret = retired_cnxid_late_new_cid_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(test_retire_cnxid)
         {
             int ret = retire_cnxid_test();
@@ -4417,6 +4438,11 @@ namespace UnitTest1
         }
         TEST_METHOD(c4_capacity_drop) {
             int ret = c4_capacity_drop_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+        TEST_METHOD(c4_spurious_loss) {
+            int ret = c4_spurious_loss_test();
 
             Assert::AreEqual(ret, 0);
         }

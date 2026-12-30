@@ -380,6 +380,7 @@ typedef struct st_picoquic_packet_t {
     unsigned int is_queued_for_spurious_detection : 1;
     unsigned int is_queued_for_data_repeat : 1;
     unsigned int is_loss_notified : 1; /* Loss counted on the path, undone if spurious */
+    unsigned int is_timer_loss : 1; /* Loss notified as a timeout, not as a repeat */
     unsigned int is_loss_bytes_counted : 1; /* Length added to total_bytes_lost, removed if spurious */
 
     uint8_t bytes[PICOQUIC_MAX_PACKET_SIZE];
@@ -966,6 +967,8 @@ typedef struct st_picoquic_remote_cnxid_stash_t {
     struct st_picoquic_remote_cnxid_stash_t* next_stash;
     uint64_t unique_path_id;
     uint64_t retire_cnxid_before;
+    uint64_t received_sequence_next; /* 1 + highest sequence received */
+    uint64_t received_sequence_mask; /* bit n: received sequence (received_sequence_next - 1 - n) */
     picoquic_remote_cnxid_t* cnxid_stash_first;
     unsigned int is_in_use : 1;
 } picoquic_remote_cnxid_stash_t;
@@ -2266,6 +2269,8 @@ uint8_t* picoquic_format_new_connection_id_frame(picoquic_cnx_t* cnx, picoquic_l
 uint8_t* picoquic_format_max_path_id_frame(uint8_t* bytes, const uint8_t* bytes_max, uint64_t max_path_id, int * more_data);
 uint8_t* picoquic_format_blocked_frames(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack);
 int picoquic_queue_retire_connection_id_frame(picoquic_cnx_t * cnx, uint64_t unique_path_id, uint64_t sequence);
+int picoquic_process_ack_of_retire_connection_id_frame(picoquic_cnx_t* cnx, const uint8_t* bytes,
+    size_t bytes_size, size_t* consumed, int is_mp);
 int picoquic_queue_new_token_frame(picoquic_cnx_t * cnx, uint8_t * token, size_t token_length);
 uint8_t* picoquic_format_one_blocked_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack, picoquic_stream_head_t* stream);
 uint8_t* picoquic_format_first_misc_or_dg_frame(uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack,
