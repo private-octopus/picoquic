@@ -649,6 +649,33 @@ void picoquic_sort_available_paths(picoquic_cnx_t* cnx, uint64_t current_time, u
     *next_tuple = (*next_path)->first_tuple;
 }
 
+/* Nothing was sent on path_x. Find the next path, in round robin order, that has new or lost stream data to send.
+ * Skip the paths that are in PTO mode, or blocked by congestion control or pacing.
+ * path_index is the index of the last path visited, and nb_visited is the number of paths visited. */
+picoquic_path_t* picoquic_find_next_path_with_data(picoquic_cnx_t* cnx, picoquic_path_t* path_x, int* path_index, int* nb_visited,
+    uint64_t current_time, uint64_t* next_wake_time)
+{
+    picoquic_path_t* next_path = NULL;
+
+    while (next_path == NULL && *nb_visited < cnx->nb_paths) {
+        picoquic_path_t* path_i;
+
+        *nb_visited += 1;
+        *path_index = (*path_index + 1) % cnx->nb_paths;
+        path_i = cnx->path[*path_index];
+        if (path_i != path_x && path_i->first_tuple->challenge_verified && !path_i->path_is_demoted && path_i->nb_retransmit == 0 &&
+            path_i->bytes_in_transit < path_i->cwin && path_i->bytes_in_transit < cnx->quic->cwin_max &&
+            (picoquic_find_ready_stream_path(cnx, path_i, 0) != NULL || picoquic_first_data_repeat_packet(cnx, path_i) != NULL) &&
+            picoquic_is_sending_authorized_by_pacing(cnx, path_i, current_time, next_wake_time)) {
+            next_path = path_i;
+            next_path->selected++;
+            cnx->last_path_polled = *path_index;
+        }
+    }
+
+    return next_path;
+}
+
 /* A path that waits for a peer CID is abandoned when its wait ends (RFC 10069 sections 3.1 and 3.4).
  * All paths are checked, whatever the path that is selected for sending. */
 static void picoquic_abandon_expired_waiting_paths(picoquic_cnx_t* cnx, uint64_t current_time, uint64_t* next_wake_time)

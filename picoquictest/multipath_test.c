@@ -6008,6 +6008,164 @@ int multipath_nominal_ack_path_test(void)
     return ret;
 }
 
+/* Prepare several packets at the same time. Paths 1 and 2 both have data to send, so they must take turns. */
+static int multipath_stream_af_turns(picoquic_cnx_t* cnx, uint64_t current_time)
+{
+    int ret = 0;
+    int last_path = 0;
+    int nb_sent = 0;
+    size_t length = 1;
+    uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
+    struct sockaddr_storage addr_to;
+    struct sockaddr_storage addr_from;
+    int if_index = 0;
+
+    while (ret == 0 && nb_sent < 4 && length > 0) {
+        uint64_t sent_1 = cnx->path[1]->bytes_sent;
+        uint64_t sent_2 = cnx->path[2]->bytes_sent;
+
+        ret = picoquic_prepare_packet_ex(cnx, current_time, buffer, sizeof(buffer), &length, &addr_to, &addr_from, &if_index, NULL);
+        if (ret == 0 && (cnx->path[1]->bytes_sent > sent_1 || cnx->path[2]->bytes_sent > sent_2)) {
+            int path = (cnx->path[1]->bytes_sent > sent_1) ? 1 : 2;
+            if (path == last_path) {
+                DBG_PRINTF("Path %d sent twice in a row, after %d packets", path, nb_sent);
+                ret = -1;
+            }
+            last_path = path;
+            nb_sent++;
+        }
+    }
+    if (ret == 0 && nb_sent < 4) {
+        DBG_PRINTF("Only %d packets sent on paths 1 and 2", nb_sent);
+        ret = -1;
+    }
+    return ret;
+}
+
+/* A large stream is pinned to path 0, and a small stream to path 1. The small stream must not wait for path 0.
+ * The third path is idle if there is no backup path. If paths 1 and 2 are backup paths, both have a small stream. */
+static int multipath_stream_af_ready_one(int is_server_sending, int nb_backup)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    uint64_t time_out;
+    uint64_t large_stream_id = (is_server_sending) ? 1 : 0;
+    uint64_t small_stream_id = large_stream_id + 4;
+    size_t large_size = 400000;
+    size_t small_size = 60000;
+    uint8_t* data = (uint8_t*)calloc(1, large_size);
+    int nb_paths = (nb_backup == 1) ? 2 : 3;
+    int was_active = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_connection_id_t initial_cid = { {0x1b, 0x11, 0xaf, 4, 5, 6, 7, 8}, 8 };
+    picoquic_tp_t server_parameters;
+    int ret;
+
+    initial_cid.id[3] = (uint8_t)(3 * is_server_sending + nb_backup);
+    ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 1, 0, &initial_cid,
+        8, 0, 0, 0);
+
+    if (ret == 0 && (test_ctx == NULL || data == NULL)) {
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        multipath_init_params(&server_parameters, 0);
+        picoquic_set_default_tp(test_ctx->qserver, &server_parameters);
+        test_ctx->cnx_client->local_parameters.initial_max_path_id = 3;
+        picoquic_start_client_cnx(test_ctx->cnx_client);
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 2 * test_ctx->s_to_c_link->microsec_latency, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_client_connection_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = multipath_test_add_links(test_ctx, 0);
+    }
+
+    if (ret == 0) {
+        ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*)&test_ctx->server_addr,
+            (struct sockaddr*)&test_ctx->client_addr_2, simulated_time);
+    }
+
+    if (ret == 0) {
+        ret = wait_multipath_ready(test_ctx, &simulated_time);
+    }
+
+    if (ret == 0 && nb_paths == 3) {
+        /* Path 2 uses the same addresses and links as path 1 */
+        ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*)&test_ctx->server_addr,
+            (struct sockaddr*)&test_ctx->client_addr_2, simulated_time);
+    }
+
+    if (ret == 0) {
+        /* Let the path setup complete */
+        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 1000000);
+    }
+
+    if (ret == 0) {
+        picoquic_cnx_t* cnx = (is_server_sending) ? test_ctx->cnx_server : test_ctx->cnx_client;
+        picoquic_cnx_t* cnx_receive = (is_server_sending) ? test_ctx->cnx_client : test_ctx->cnx_server;
+        picoquic_stream_head_t* stream = NULL;
+
+        if (cnx->nb_paths != nb_paths || !cnx->path[nb_paths - 1]->first_tuple->challenge_verified) {
+            DBG_PRINTF("Expected %d paths, got %d, last one verified: %d", nb_paths, cnx->nb_paths,
+                cnx->path[cnx->nb_paths - 1]->first_tuple->challenge_verified);
+            ret = -1;
+        }
+        else {
+            for (int i = 1; i <= nb_backup; i++) {
+                cnx->path[i]->path_is_backup = 1;
+            }
+            if (picoquic_add_to_stream(cnx, large_stream_id, data, large_size, 1) != 0 ||
+                picoquic_set_stream_path_affinity(cnx, large_stream_id, 0) != 0 ||
+                picoquic_add_to_stream(cnx, small_stream_id, data, small_size, 1) != 0 ||
+                picoquic_set_stream_path_affinity(cnx, small_stream_id, 1) != 0 ||
+                (nb_backup == 2 && (picoquic_add_to_stream(cnx, small_stream_id + 4, data, small_size, 1) != 0 ||
+                    picoquic_set_stream_path_affinity(cnx, small_stream_id + 4, 2) != 0))) {
+                DBG_PRINTF("%s", "Cannot queue the streams");
+                ret = -1;
+            }
+        }
+        if (ret == 0 && nb_backup == 2) {
+            ret = multipath_stream_af_turns(cnx, simulated_time);
+        }
+        time_out = simulated_time + 100000;
+        while (ret == 0 && nb_backup < 2 && simulated_time < time_out &&
+            ((stream = picoquic_find_stream(cnx_receive, small_stream_id)) == NULL || stream->consumed_offset < small_size)) {
+            ret = tls_api_one_sim_round(test_ctx, &simulated_time, time_out, &was_active);
+        }
+        if (ret == 0 && nb_backup < 2 && (stream == NULL || stream->consumed_offset < small_size)) {
+            DBG_PRINTF("Server sending: %d, backup: %d, received only %" PRIu64 " bytes of the small stream",
+                is_server_sending, nb_backup, (stream == NULL) ? 0 : stream->consumed_offset);
+            ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    if (data != NULL) {
+        free(data);
+    }
+
+    return ret;
+}
+
+int multipath_stream_af_ready_test(void)
+{
+    int ret = 0;
+
+    for (int i = 0; ret == 0 && i < 6; i++) {
+        ret = multipath_stream_af_ready_one(i / 3, i % 3);
+    }
+
+    return ret;
+}
+
 /* The smoothed RTT must keep updating when the first sample came before any packet on the path was acknowledged,
  * as happens for the handshake on path 0 or the challenge on a new path. */
 int multipath_srtt_update_test(void)

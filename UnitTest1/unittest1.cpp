@@ -5491,6 +5491,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(multipath_stream_af_ready) {
+            int ret = multipath_stream_af_ready_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(multipath_stream_af_backup_loss) {
             int ret = multipath_stream_af_backup_loss_test();
 
