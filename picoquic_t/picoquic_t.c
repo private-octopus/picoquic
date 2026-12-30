@@ -222,6 +222,7 @@ static const picoquic_test_def_t test_table[] = {
     { "dataqueue_dead_stream", dataqueue_dead_stream_test },
     { "dataqueue_priority", dataqueue_priority_test },
     { "dataqueue_order", dataqueue_order_test },
+    { "dataqueue_declined", dataqueue_declined_test },
     { "stateless_blowback", test_stateless_blowback },
     { "ack_send", sendacktest },
     { "ack_loop", sendack_loop_test },

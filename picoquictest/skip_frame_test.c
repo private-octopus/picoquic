@@ -5484,6 +5484,158 @@ int dataqueue_order_test(void)
     return ret;
 }
 
+/* Mark an urgent stream or datagram as ready, but send nothing when polled. Verify that the
+ * less urgent data is not forgotten: there is more data to send, and the next call sends it. */
+static int dataqueue_declined_callback(picoquic_cnx_t* UNUSED(cnx), uint64_t UNUSED(stream_id), uint8_t* bytes, size_t UNUSED(length),
+    picoquic_call_back_event_t fin_or_event, void* callback_ctx, void* UNUSED(stream_ctx))
+{
+    int* nb_declined = (int*)callback_ctx;
+
+    if (fin_or_event == picoquic_callback_prepare_datagram) {
+        (void)picoquic_provide_datagram_buffer_ex(bytes, 0, picoquic_datagram_not_active);
+        *nb_declined += 1;
+    }
+    else if (fin_or_event == picoquic_callback_prepare_to_send) {
+        *nb_declined += 1;
+    }
+    return 0;
+}
+
+typedef enum {
+    dataqueue_declined_new = 0,
+    dataqueue_declined_repeat,
+    dataqueue_declined_datagram
+} dataqueue_declined_enum;
+
+static int dataqueue_declined_test_one(int is_datagram_declined, dataqueue_declined_enum pending, uint64_t max_priority, int is_pinned, int is_expected)
+{
+    picoquic_quic_t* qtest = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_stream_head_t* stream = NULL;
+    picoquic_path_t* path_x = NULL;
+    int ret = 0;
+    int nb_declined = 0;
+    uint64_t simulated_time = 0;
+    uint8_t data[100];
+    struct sockaddr_in saddr;
+
+    memset(&saddr, 0, sizeof(struct sockaddr_in));
+    memset(data, 1, sizeof(data));
+    qtest = picoquic_create(8, NULL, NULL, NULL, NULL, dataqueue_declined_callback,
+        &nb_declined, NULL, NULL, NULL, simulated_time, &simulated_time, NULL, NULL, 0);
+    if (qtest == NULL || (cnx = picoquic_create_cnx(qtest, picoquic_null_connection_id, picoquic_null_connection_id,
+        (struct sockaddr*)&saddr, simulated_time, 0, "test-sni", "test-alpn", 1)) == NULL) {
+        DBG_PRINTF("%s", "Cannot create the connection");
+        ret = -1;
+    }
+    else {
+        cnx->maxdata_remote = 0x10000;
+        cnx->max_streams_bidir_remote = 16;
+        cnx->remote_parameters.max_datagram_frame_size = 1200;
+        picoquic_set_datagram_priority(cnx, (is_datagram_declined) ? 4 : 8);
+
+        for (uint64_t stream_id = 0; ret == 0 && stream_id <= 4; stream_id += 4) {
+            if ((ret = picoquic_set_stream_priority(cnx, stream_id, (stream_id == 0) ? 4 : 8)) == 0) {
+                if ((stream = picoquic_find_stream(cnx, stream_id)) == NULL) {
+                    ret = -1;
+                }
+                else {
+                    stream->maxdata_remote = 0x10000;
+                }
+            }
+        }
+    }
+
+    if (ret == 0) {
+        path_x = cnx->path[0];
+        if (is_pinned) {
+            /* The less urgent stream can only be sent on the second path */
+            cnx->is_multipath_enabled = 1;
+            if (picoquic_create_path(cnx, simulated_time, NULL, (struct sockaddr*)&saddr, 0, 1) != 1) {
+                ret = -1;
+            }
+            else {
+                ret = picoquic_set_stream_path_affinity(cnx, 4, 1);
+                path_x = cnx->path[1];
+            }
+        }
+    }
+
+    if (ret == 0) {
+        if (pending == dataqueue_declined_new) {
+            ret = picoquic_add_to_stream(cnx, 4, data, sizeof(data), 0);
+        }
+        else if (pending == dataqueue_declined_datagram) {
+            ret = picoquic_queue_datagram_frame(cnx, sizeof(data), data);
+        }
+        else {
+            picoquic_packet_t* packet = picoquic_create_packet(qtest);
+
+            if (packet == NULL) {
+                ret = -1;
+            }
+            else {
+                (void)dataqueue_prepare_packet(packet, 1, 0, 4, 0, sizeof(data));
+                picoquic_queue_data_repeat_packet(cnx, packet);
+            }
+        }
+    }
+
+    if (ret == 0) {
+        ret = (is_datagram_declined) ? picoquic_mark_datagram_ready(cnx, 1) : picoquic_mark_active_stream(cnx, 0, 1, NULL);
+    }
+
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
+        int more_data = 0;
+        int is_pure_ack = 1;
+        int no_data_to_send = 0;
+        uint8_t* bytes_next = picoquic_prepare_stream_and_datagrams(cnx, (i == 0) ? cnx->path[0] : path_x, buffer, buffer + 1200, 1, max_priority,
+            &more_data, &is_pure_ack, &no_data_to_send, &ret);
+        int is_sent = (bytes_next > buffer);
+
+        if (ret != 0 || nb_declined != 1 || is_sent != (i == 1 && is_expected) || more_data != (i == 0)) {
+            DBG_PRINTF("Datagram declined: %d, pending: %d, pinned: %d, call %d, declined %d, sent %d, more data %d",
+                is_datagram_declined, pending, is_pinned, i, nb_declined, is_sent, more_data);
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_delete_cnx(cnx);
+    }
+    if (qtest != NULL) {
+        picoquic_free(qtest);
+    }
+    return ret;
+}
+
+int dataqueue_declined_test(void)
+{
+    int ret = dataqueue_declined_test_one(1, dataqueue_declined_new, UINT64_MAX, 0, 1);
+
+    if (ret == 0) {
+        ret = dataqueue_declined_test_one(1, dataqueue_declined_repeat, UINT64_MAX, 0, 1);
+    }
+    if (ret == 0) {
+        ret = dataqueue_declined_test_one(0, dataqueue_declined_repeat, UINT64_MAX, 0, 1);
+    }
+    if (ret == 0) {
+        ret = dataqueue_declined_test_one(0, dataqueue_declined_datagram, UINT64_MAX, 0, 1);
+    }
+    if (ret == 0) {
+        ret = dataqueue_declined_test_one(1, dataqueue_declined_new, UINT64_MAX, 1, 1);
+    }
+    if (ret == 0) {
+        ret = dataqueue_declined_test_one(1, dataqueue_declined_repeat, UINT64_MAX, 1, 1);
+    }
+    if (ret == 0) {
+        /* The less urgent data is not allowed to bypass congestion control */
+        ret = dataqueue_declined_test_one(1, dataqueue_declined_repeat, 6, 0, 0);
+    }
+    return ret;
+}
+
 /* Testing the sending of blocked frames */
 struct st_stream_blocked_test_t {
     uint64_t stream_id;

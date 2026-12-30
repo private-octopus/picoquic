@@ -1445,6 +1445,8 @@ uint8_t* picoquic_prepare_stream_and_datagrams(picoquic_cnx_t* cnx, picoquic_pat
         /* A round that only removed data no longer needed does not count as the first round. */
         is_first_round &= !something_sent;
         if (!something_sent && !retransmit_try_again) {
+            /* The application was polled but had nothing to send. Call again, less urgent data may be waiting. */
+            more_data_this_round = 1;
             break;
         }
     }
