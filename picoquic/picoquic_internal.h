@@ -1611,6 +1611,7 @@ typedef struct st_picoquic_cnx_t {
     uint64_t ack_frequency_sequence_local;
     uint64_t ack_gap_local;
     uint64_t ack_frequency_delay_local;
+    uint64_t ack_frequency_delay_max; /* Largest requested value that the peer may use: the last one if acknowledged, or any sent before that */
     uint64_t ack_frequency_sequence_remote; /* UINT64_MAX until the peer sends an ACK_FREQUENCY frame */
     uint64_t ack_gap_remote;
     uint64_t ack_delay_remote;
@@ -2048,6 +2049,9 @@ void picoquic_seed_bandwidth(picoquic_cnx_t* cnx, uint64_t rtt_min, uint64_t cwi
 /* Management of timers, rtt, etc. */
 uint64_t picoquic_current_retransmit_timer(picoquic_cnx_t* cnx, picoquic_path_t* path_x);
 
+/* Largest ack delay expected from the peer, considering the ACK_FREQUENCY frames sent */
+uint64_t picoquic_peer_max_ack_delay(picoquic_cnx_t* cnx);
+
 /* Update the path RTT upon receiving an explict or implicit acknowledgement */
 void picoquic_update_path_rtt(picoquic_cnx_t* cnx, picoquic_path_t * old_path, int epoch,
     uint64_t send_time, uint64_t current_time, uint64_t ack_delay, uint64_t time_stamp);
@@ -2292,6 +2296,7 @@ uint8_t* picoquic_decode_datagram_frame_header(uint8_t* bytes, const uint8_t* by
 const uint8_t* picoquic_parse_ack_frequency_frame(const uint8_t* bytes, const uint8_t* bytes_max, 
     uint64_t* seq, uint64_t* packets, uint64_t* microsec, uint8_t * ignore_order, uint64_t *reordering_threshold);
 uint8_t* picoquic_format_ack_frequency_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data);
+int picoquic_process_ack_of_ack_frequency_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, size_t bytes_max, size_t* consumed);
 uint8_t* picoquic_format_immediate_ack_frame(uint8_t* bytes, uint8_t* bytes_max, int* more_data);
 uint8_t* picoquic_format_time_stamp_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data, uint64_t current_time);
 uint8_t* picoquic_format_bdp_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, picoquic_path_t* path_x, int* more_data, int * is_pure_ack);

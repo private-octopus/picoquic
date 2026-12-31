@@ -3269,7 +3269,7 @@ int picoquic_is_persistent_congestion(picoquic_cnx_t* cnx, picoquic_ack_frame_da
             rtt_var_term = PICOQUIC_TIMER_GRANULARITY;
         }
         duration = PICOQUIC_PERSISTENT_CONGESTION_THRESHOLD *
-            (path_x->smoothed_rtt + rtt_var_term + cnx->remote_parameters.max_ack_delay);
+            (path_x->smoothed_rtt + rtt_var_term + picoquic_peer_max_ack_delay(cnx));
         for (int i = 0; ret == 0 && i < ack_data->nb_gaps; i++) {
             picoquic_ack_gap_t* gap = &ack_data->gaps[i];
 
@@ -3962,6 +3962,10 @@ void picoquic_process_ack_of_frames(picoquic_cnx_t* cnx, picoquic_packet_t* p,
                         break;
                     case picoquic_frame_type_path_retire_connection_id:
                         ret = picoquic_process_ack_of_retire_connection_id_frame(cnx, &p->bytes[byte_index], p->length - byte_index, &frame_length, 1);
+                        byte_index += frame_length;
+                        break;
+                    case picoquic_frame_type_ack_frequency:
+                        ret = picoquic_process_ack_of_ack_frequency_frame(cnx, &p->bytes[byte_index], p->length - byte_index, &frame_length);
                         byte_index += frame_length;
                         break;
                     case picoquic_frame_type_max_path_id:
@@ -5947,9 +5951,20 @@ uint8_t* picoquic_format_ack_frequency_frame(picoquic_cnx_t* cnx, uint8_t* bytes
             (bytes = picoquic_frames_varint_encode(bytes, bytes_max, ack_gap)) != NULL &&
             (bytes = picoquic_frames_varint_encode(bytes, bytes_max, ack_delay_max)) != NULL &&
             (bytes = picoquic_frames_varint_encode(bytes, bytes_max, reordering_threshold)) != NULL) {
+            uint64_t previous_max_ack_delay = picoquic_peer_max_ack_delay(cnx);
+
             cnx->ack_frequency_sequence_local = seq;
             cnx->ack_gap_local = ack_gap;
             cnx->ack_frequency_delay_local = ack_delay_max;
+            if (ack_delay_max > cnx->ack_frequency_delay_max) {
+                cnx->ack_frequency_delay_max = ack_delay_max;
+            }
+            if (ack_delay_max > previous_max_ack_delay) {
+                /* The peer may use the larger delay before the next RTT update sets the timers */
+                for (int i = 0; i < cnx->nb_paths; i++) {
+                    cnx->path[i]->retransmit_timer += ack_delay_max - previous_max_ack_delay;
+                }
+            }
             cnx->is_ack_frequency_updated = 0;
             if (ack_gap > cnx->max_ack_gap_local) {
                 cnx->max_ack_gap_local = ack_gap;
@@ -5967,6 +5982,34 @@ uint8_t* picoquic_format_ack_frequency_frame(picoquic_cnx_t* cnx, uint8_t* bytes
         }
     }
     return bytes;
+}
+
+int picoquic_process_ack_of_ack_frequency_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, size_t bytes_max, size_t* consumed)
+{
+    int ret = 0;
+    uint64_t seq;
+    uint64_t packets;
+    uint64_t microsec;
+    uint8_t ignore_order;
+    uint64_t reordering_threshold;
+    const uint8_t* bytes_next = picoquic_frames_varint_skip(bytes, bytes + bytes_max);
+
+    if (bytes_next != NULL &&
+        (bytes_next = picoquic_parse_ack_frequency_frame(bytes_next, bytes + bytes_max,
+            &seq, &packets, &microsec, &ignore_order, &reordering_threshold)) != NULL) {
+        *consumed = bytes_next - bytes;
+        /* If an older frame is acknowledged, the peer may already use the values of the frames sent after it */
+        if (seq == cnx->ack_frequency_sequence_local) {
+            cnx->ack_frequency_delay_max = microsec;
+        }
+    }
+    else {
+        /* Internal error -- cannot parse the stored packet */
+        *consumed = bytes_max;
+        ret = -1;
+    }
+
+    return ret;
 }
 
 /* Immediate ACK frame

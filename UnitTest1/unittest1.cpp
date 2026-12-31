@@ -877,6 +877,20 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(ackfrq_pto)
+        {
+            int ret = ackfrq_pto_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(ackfrq_idle_pto)
+        {
+            int ret = ackfrq_idle_pto_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(ack_old_packets_loss)
         {
             int ret = ack_old_packets_loss_test();

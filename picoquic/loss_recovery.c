@@ -583,7 +583,7 @@ static int picoquic_is_packet_probably_lost(picoquic_cnx_t* cnx,
             }
             retransmit_time = old_p->send_time + old_p->send_path->retransmit_timer;
             rack_timer_min = pkt_ctx->highest_acknowledged_time + rack_delay
-                - delta_sent + cnx->remote_parameters.max_ack_delay;
+                - delta_sent + picoquic_peer_max_ack_delay(cnx);
             if (retransmit_time > rack_timer_min) {
                 retransmit_time = rack_timer_min;
             }
