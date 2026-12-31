@@ -912,6 +912,13 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(rack_ack_delay)
+        {
+            int ret = rack_ack_delay_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(ack_probe)
         {
             int ret = ack_probe_test();

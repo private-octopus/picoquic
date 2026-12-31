@@ -5858,16 +5858,19 @@ int multipath_ack_path_stalled_test(void)
             int has_pending;
             int is_ack_eliciting;
             int ignore_pure_ack;
+            uint64_t requested_delay; /* Largest delay in the ACK_FREQUENCY frames sent */
             int expected;
-        } cases[] = { { 0, 0, 0, 0, 0, 0 }, { 60000, 5000, 1, 0, 0, 0 }, { 70000, 5000, 1, 0, 0, 1 }, { 70000, 30000, 1, 0, 0, 0 },
-            { 70000, 5000, 1, 0, 1, 0 }, { 70000, 5000, 1, 1, 1, 1 } };
+        } cases[] = { { 0, 0, 0, 0, 0, 0, 0 }, { 60000, 5000, 1, 0, 0, 0, 0 }, { 70000, 5000, 1, 0, 0, 0, 1 }, { 70000, 30000, 1, 0, 0, 0, 0 },
+            { 70000, 5000, 1, 0, 1, 0, 0 }, { 70000, 5000, 1, 1, 1, 0, 1 }, { 70000, 5000, 1, 0, 0, 35000, 0 }, { 80000, 5000, 1, 0, 0, 35000, 1 },
+            { 70000, 5000, 1, 0, 0, 10000, 1 } };
 
         cnx->is_multipath_enabled = 1;
         path_x->smoothed_rtt = 20000;
         cnx->remote_parameters.max_ack_delay = 25000;
-        delay = 2 * path_x->smoothed_rtt + cnx->remote_parameters.max_ack_delay;
         for (size_t i = 0; ret == 0 && i < sizeof(cases) / sizeof(cases[0]); i++) {
             int stalled;
+            cnx->ack_frequency_delay_max = cases[i].requested_delay;
+            delay = 2 * path_x->smoothed_rtt + picoquic_peer_max_ack_delay(cnx);
             oldest->send_time = simulated_time - cases[i].sent_ago;
             oldest->is_evaluated = 1;
             oldest->is_ack_eliciting = cases[i].is_ack_eliciting;

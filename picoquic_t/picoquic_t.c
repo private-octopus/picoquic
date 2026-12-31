@@ -240,6 +240,7 @@ static const picoquic_test_def_t test_table[] = {
     { "ack_old_packets_loss", ack_old_packets_loss_test },
     { "persistent_congestion", persistent_congestion_test },
     { "ack_only_loss", ack_only_loss_test },
+    { "rack_ack_delay", rack_ack_delay_test },
     { "ack_probe", ack_probe_test },
     { "ack_ecn_reset", ack_ecn_reset_test },
     { "ack_ecn_path", ack_ecn_path_test },

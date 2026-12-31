@@ -293,7 +293,12 @@ void picoquic_update_path_rtt(picoquic_cnx_t* cnx, picoquic_path_t* old_path, in
                 old_path->rtt_variant = (3 * old_path->rtt_variant + rtt_var_sample) / 4;
                 old_path->smoothed_rtt = (7 * old_path->smoothed_rtt + rtt_estimate) / 8;
             }
-            old_path->retransmit_timer = old_path->smoothed_rtt + 3 * old_path->rtt_variant +
+            uint64_t rtt_var_term = 3 * old_path->rtt_variant;
+
+            if (rtt_var_term < PICOQUIC_TIMER_GRANULARITY) {
+                rtt_var_term = PICOQUIC_TIMER_GRANULARITY;
+            }
+            old_path->retransmit_timer = old_path->smoothed_rtt + rtt_var_term +
                 picoquic_peer_max_ack_delay(cnx);
 
             /* if RTT updated, reset delayed ACK parameters */

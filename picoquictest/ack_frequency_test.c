@@ -589,7 +589,7 @@ int ackfrq_idle_pto_test(void)
         ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
     }
     /* Isolated packets, acknowledged after the requested delay */
-    for (int i = 0; ret == 0 && i < 30; i++) {
+    for (int i = 0; ret == 0 && i < 300; i++) {
         if ((ret = picoquic_add_to_stream(test_ctx->cnx_client, 0, data, sizeof(data), 0)) == 0) {
             ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 200000);
         }
