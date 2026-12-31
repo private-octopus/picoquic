@@ -163,7 +163,7 @@ static uint32_t af_xdp_add_attr(uint8_t* buf, uint32_t msg_len, unsigned short t
 }
 
 static uint32_t af_xdp_put_neigh(uint8_t* buf, int family, const uint8_t* addr, size_t addr_len,
-    const uint8_t* mac, uint16_t state)
+    int ifindex, const uint8_t* mac, uint16_t state)
 {
     struct nlmsghdr* nlh = (struct nlmsghdr*)buf;
     struct ndmsg* ndm;
@@ -173,6 +173,7 @@ static uint32_t af_xdp_put_neigh(uint8_t* buf, int family, const uint8_t* addr, 
     nlh->nlmsg_len = NLMSG_LENGTH(sizeof(*ndm));
     ndm = (struct ndmsg*)NLMSG_DATA(nlh);
     ndm->ndm_family = (unsigned char)family;
+    ndm->ndm_ifindex = ifindex;
     ndm->ndm_state = state;
     nlh->nlmsg_len = af_xdp_add_attr(buf, nlh->nlmsg_len, NDA_DST, addr, addr_len);
     if (mac != NULL) {
@@ -188,6 +189,7 @@ static int af_xdp_neigh_dump_test(void)
     uint8_t other[4] = { 198, 51, 100, 1 };
     uint8_t multi[6] = { 0x01, 0x00, 0x5e, 0x00, 0x00, 0x01 };
     uint8_t uni[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x0a };
+    uint8_t wrong[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x0b };
     uint8_t got[6];
     uint32_t first;
     uint32_t second;
@@ -196,27 +198,39 @@ static int af_xdp_neigh_dump_test(void)
     int ret = 0;
 
     memset(buf, 0, sizeof(buf));
-    first = af_xdp_put_neigh(buf, AF_INET, other, sizeof(other), multi, NUD_PERMANENT);
-    second = af_xdp_put_neigh(buf + NLMSG_ALIGN(first), AF_INET, addr, sizeof(addr), uni, NUD_REACHABLE);
-    if (picoquic_neigh_scan_dump(buf, NLMSG_ALIGN(first) + second, AF_INET, addr, sizeof(addr), got, &is_permanent) != 0 ||
+    first = af_xdp_put_neigh(buf, AF_INET, other, sizeof(other), 1, multi, NUD_PERMANENT);
+    second = af_xdp_put_neigh(buf + NLMSG_ALIGN(first), AF_INET, addr, sizeof(addr), 1, uni, NUD_REACHABLE);
+    if (picoquic_neigh_scan_dump(buf, NLMSG_ALIGN(first) + second, AF_INET, addr, sizeof(addr), 1, got, &is_permanent) != 0 ||
         memcmp(got, uni, sizeof(uni)) != 0 || is_permanent) {
         DBG_PRINTF("%s", "neighbor dump did not select the unicast match\n");
         ret = -1;
     }
-    if (picoquic_neigh_scan_dump(buf, first, AF_INET, addr, sizeof(addr), got, &is_permanent) == 0) {
+    if (picoquic_neigh_scan_dump(buf, first, AF_INET, addr, sizeof(addr), 1, got, &is_permanent) == 0) {
         DBG_PRINTF("%s", "neighbor dump matched the wrong address\n");
         ret = -1;
     }
-    first = af_xdp_put_neigh(buf, AF_INET, addr, sizeof(addr), uni, NUD_PERMANENT);
-    if (picoquic_neigh_scan_dump(buf, first, AF_INET, addr, sizeof(addr), got, &is_permanent) != 0 || !is_permanent) {
+    first = af_xdp_put_neigh(buf, AF_INET, addr, sizeof(addr), 1, uni, NUD_PERMANENT);
+    if (picoquic_neigh_scan_dump(buf, first, AF_INET, addr, sizeof(addr), 1, got, &is_permanent) != 0 || !is_permanent) {
         DBG_PRINTF("%s", "static neighbor not reported as permanent\n");
+        ret = -1;
+    }
+    /* Same address on another interface, listed first */
+    first = af_xdp_put_neigh(buf, AF_INET, addr, sizeof(addr), 2, wrong, NUD_PERMANENT);
+    second = af_xdp_put_neigh(buf + NLMSG_ALIGN(first), AF_INET, addr, sizeof(addr), 1, uni, NUD_REACHABLE);
+    if (picoquic_neigh_scan_dump(buf, NLMSG_ALIGN(first) + second, AF_INET, addr, sizeof(addr), 1, got, &is_permanent) != 0 ||
+        memcmp(got, uni, sizeof(uni)) != 0 || is_permanent) {
+        DBG_PRINTF("%s", "neighbor of another interface selected\n");
+        ret = -1;
+    }
+    if (picoquic_neigh_scan_dump(buf, first, AF_INET, addr, sizeof(addr), 1, got, &is_permanent) != 1) {
+        DBG_PRINTF("%s", "neighbor of another interface not skipped\n");
         ret = -1;
     }
 
     memset(&err, 0, sizeof(err));
     err.nlmsg_len = sizeof(err);
     err.nlmsg_type = NLMSG_ERROR;
-    if (picoquic_neigh_scan_dump((const uint8_t*)&err, sizeof(err), AF_INET, addr, sizeof(addr), got, &is_permanent) != -1) {
+    if (picoquic_neigh_scan_dump((const uint8_t*)&err, sizeof(err), AF_INET, addr, sizeof(addr), 1, got, &is_permanent) != -1) {
         DBG_PRINTF("%s", "NLMSG_ERROR was not reported\n");
         ret = -1;
     }

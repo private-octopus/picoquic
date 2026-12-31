@@ -36,6 +36,7 @@ typedef struct st_picoquic_neigh_view_t {
     const uint8_t* lladdr;
     size_t lladdr_len;
     int is_permanent;
+    int ifindex;
 } picoquic_neigh_view_t;
 
 /* 0 and mac filled when view is the requested neighbor and has a unicast MAC. */
@@ -62,13 +63,14 @@ int picoquic_neigh_probe(int netlink_fd, uint32_t* seq, int family,
     const uint8_t* addr, size_t addr_len, int ifindex);
 
 /*
- * Walk one netlink dump buffer.
+ * Walk one netlink dump buffer. The dump can have the entries of all the
+ * interfaces, only the ones of ifindex are considered.
  * Returns 0 if a valid neighbor was copied to mac, -1 on NLMSG_ERROR or
  * NLMSG_DONE, and 1 when this buffer has no match and the caller should
  * read another message.
  */
 int picoquic_neigh_scan_dump(const uint8_t* buf, size_t len,
-    int family, const uint8_t* addr, size_t addr_len, uint8_t mac[6], int* is_permanent);
+    int family, const uint8_t* addr, size_t addr_len, int ifindex, uint8_t mac[6], int* is_permanent);
 #endif
 
 #ifdef __cplusplus
