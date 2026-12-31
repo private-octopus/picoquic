@@ -40,6 +40,13 @@ int picoquic_arp_entry_usable(int arp_flags, const uint8_t mac[6])
     return picoquic_mac_is_unicast(mac);
 }
 
+int picoquic_neigh_is_fresh(uint64_t resolved_time, uint64_t current_time)
+{
+    /* If the clock went backwards the entry counts as old. */
+    return current_time >= resolved_time &&
+        current_time - resolved_time < PICOQUIC_NEIGH_REFRESH_DELAY;
+}
+
 int picoquic_neigh_view_accept(const picoquic_neigh_view_t* view,
     int family, const uint8_t* addr, size_t addr_len, uint8_t mac[6])
 {
@@ -80,14 +87,14 @@ int picoquic_neigh_view_accept(const picoquic_neigh_view_t* view,
 #error "ATF_COM does not match the value checked by picoquic_arp_entry_usable"
 #endif
 
-int picoquic_arp_lookup(int ifindex, const uint8_t addr4[4], uint8_t mac[6])
+int picoquic_arp_lookup(int ifindex, const uint8_t addr4[4], uint8_t mac[6], int* is_permanent)
 {
     struct arpreq req;
     struct sockaddr_in* sin;
     char ifname[IF_NAMESIZE];
     int fd;
 
-    if (addr4 == NULL || mac == NULL) {
+    if (addr4 == NULL || mac == NULL || is_permanent == NULL) {
         return -1;
     }
     if (if_indextoname((unsigned)ifindex, ifname) == NULL) {
@@ -111,6 +118,7 @@ int picoquic_arp_lookup(int ifindex, const uint8_t addr4[4], uint8_t mac[6])
         return -1;
     }
     memcpy(mac, req.arp_ha.sa_data, ETH_ALEN);
+    *is_permanent = (req.arp_flags & ATF_PERM) != 0;
     return 0;
 }
 
@@ -134,6 +142,7 @@ static void neigh_msg_view(struct nlmsghdr* nlh, picoquic_neigh_view_t* view)
     len = (int)nlh->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm));
     rta = (struct rtattr*)((uint8_t*)ndm + NLMSG_ALIGN(sizeof(*ndm)));
     view->family = ndm->ndm_family;
+    view->is_permanent = (ndm->ndm_state & NUD_PERMANENT) != 0;
     for (; RTA_OK(rta, len); rta = RTA_NEXT(rta, len)) {
         if (rta->rta_type == NDA_DST) {
             view->dst = (const uint8_t*)RTA_DATA(rta);
@@ -146,13 +155,13 @@ static void neigh_msg_view(struct nlmsghdr* nlh, picoquic_neigh_view_t* view)
 }
 
 int picoquic_neigh_scan_dump(const uint8_t* buf, size_t len,
-    int family, const uint8_t* addr, size_t addr_len, uint8_t mac[6])
+    int family, const uint8_t* addr, size_t addr_len, uint8_t mac[6], int* is_permanent)
 {
     unsigned int remain;
     int ret = 1;
     struct nlmsghdr* nlh;
 
-    if (buf == NULL || len > 0xffffffffu) {
+    if (buf == NULL || is_permanent == NULL || len > 0xffffffffu) {
         return -1;
     }
     remain = (unsigned int)len;
@@ -168,6 +177,7 @@ int picoquic_neigh_scan_dump(const uint8_t* buf, size_t len,
         }
         neigh_msg_view(nlh, &view);
         if (picoquic_neigh_view_accept(&view, family, addr, addr_len, mac) == 0) {
+            *is_permanent = view.is_permanent;
             ret = 0;
             break;
         }
@@ -176,7 +186,7 @@ int picoquic_neigh_scan_dump(const uint8_t* buf, size_t len,
 }
 
 int picoquic_neigh_lookup(int netlink_fd, uint32_t* seq, int family,
-    const uint8_t* addr, size_t addr_len, int ifindex, uint8_t mac[6])
+    const uint8_t* addr, size_t addr_len, int ifindex, uint8_t mac[6], int* is_permanent)
 {
     uint8_t buf[8192];
     struct {
@@ -206,7 +216,7 @@ int picoquic_neigh_lookup(int netlink_fd, uint32_t* seq, int family,
         if (n <= 0) {
             return -1;
         }
-        rc = picoquic_neigh_scan_dump(buf, (size_t)n, family, addr, addr_len, mac);
+        rc = picoquic_neigh_scan_dump(buf, (size_t)n, family, addr, addr_len, mac, is_permanent);
         if (rc <= 0) {
             return rc;
         }

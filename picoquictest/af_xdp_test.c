@@ -163,7 +163,7 @@ static uint32_t af_xdp_add_attr(uint8_t* buf, uint32_t msg_len, unsigned short t
 }
 
 static uint32_t af_xdp_put_neigh(uint8_t* buf, int family, const uint8_t* addr, size_t addr_len,
-    const uint8_t* mac)
+    const uint8_t* mac, uint16_t state)
 {
     struct nlmsghdr* nlh = (struct nlmsghdr*)buf;
     struct ndmsg* ndm;
@@ -173,6 +173,7 @@ static uint32_t af_xdp_put_neigh(uint8_t* buf, int family, const uint8_t* addr, 
     nlh->nlmsg_len = NLMSG_LENGTH(sizeof(*ndm));
     ndm = (struct ndmsg*)NLMSG_DATA(nlh);
     ndm->ndm_family = (unsigned char)family;
+    ndm->ndm_state = state;
     nlh->nlmsg_len = af_xdp_add_attr(buf, nlh->nlmsg_len, NDA_DST, addr, addr_len);
     if (mac != NULL) {
         nlh->nlmsg_len = af_xdp_add_attr(buf, nlh->nlmsg_len, NDA_LLADDR, mac, 6);
@@ -191,25 +192,31 @@ static int af_xdp_neigh_dump_test(void)
     uint32_t first;
     uint32_t second;
     struct nlmsghdr err;
+    int is_permanent = 0;
     int ret = 0;
 
     memset(buf, 0, sizeof(buf));
-    first = af_xdp_put_neigh(buf, AF_INET, other, sizeof(other), multi);
-    second = af_xdp_put_neigh(buf + NLMSG_ALIGN(first), AF_INET, addr, sizeof(addr), uni);
-    if (picoquic_neigh_scan_dump(buf, NLMSG_ALIGN(first) + second, AF_INET, addr, sizeof(addr), got) != 0 ||
-        memcmp(got, uni, sizeof(uni)) != 0) {
+    first = af_xdp_put_neigh(buf, AF_INET, other, sizeof(other), multi, NUD_PERMANENT);
+    second = af_xdp_put_neigh(buf + NLMSG_ALIGN(first), AF_INET, addr, sizeof(addr), uni, NUD_REACHABLE);
+    if (picoquic_neigh_scan_dump(buf, NLMSG_ALIGN(first) + second, AF_INET, addr, sizeof(addr), got, &is_permanent) != 0 ||
+        memcmp(got, uni, sizeof(uni)) != 0 || is_permanent) {
         DBG_PRINTF("%s", "neighbor dump did not select the unicast match\n");
         ret = -1;
     }
-    if (picoquic_neigh_scan_dump(buf, first, AF_INET, addr, sizeof(addr), got) == 0) {
+    if (picoquic_neigh_scan_dump(buf, first, AF_INET, addr, sizeof(addr), got, &is_permanent) == 0) {
         DBG_PRINTF("%s", "neighbor dump matched the wrong address\n");
+        ret = -1;
+    }
+    first = af_xdp_put_neigh(buf, AF_INET, addr, sizeof(addr), uni, NUD_PERMANENT);
+    if (picoquic_neigh_scan_dump(buf, first, AF_INET, addr, sizeof(addr), got, &is_permanent) != 0 || !is_permanent) {
+        DBG_PRINTF("%s", "static neighbor not reported as permanent\n");
         ret = -1;
     }
 
     memset(&err, 0, sizeof(err));
     err.nlmsg_len = sizeof(err);
     err.nlmsg_type = NLMSG_ERROR;
-    if (picoquic_neigh_scan_dump((const uint8_t*)&err, sizeof(err), AF_INET, addr, sizeof(addr), got) != -1) {
+    if (picoquic_neigh_scan_dump((const uint8_t*)&err, sizeof(err), AF_INET, addr, sizeof(addr), got, &is_permanent) != -1) {
         DBG_PRINTF("%s", "NLMSG_ERROR was not reported\n");
         ret = -1;
     }
@@ -217,11 +224,29 @@ static int af_xdp_neigh_dump_test(void)
 }
 #endif
 
+static int af_xdp_neigh_fresh_test(void)
+{
+    const uint64_t t0 = 5000000;
+
+    if (!picoquic_neigh_is_fresh(t0, t0) ||
+        !picoquic_neigh_is_fresh(t0, t0 + PICOQUIC_NEIGH_REFRESH_DELAY - 1)) {
+        DBG_PRINTF("%s", "recent neighbor not reused\n");
+        return -1;
+    }
+    if (picoquic_neigh_is_fresh(t0, t0 + PICOQUIC_NEIGH_REFRESH_DELAY) ||
+        picoquic_neigh_is_fresh(t0, t0 - 1)) {
+        DBG_PRINTF("%s", "old neighbor reused\n");
+        return -1;
+    }
+    return 0;
+}
+
 int af_xdp_l3_test(void)
 {
     int ret = 0;
 
-    if (af_xdp_checksum_test() != 0 || af_xdp_mac_test() != 0 || af_xdp_neigh_view_test() != 0) {
+    if (af_xdp_checksum_test() != 0 || af_xdp_mac_test() != 0 || af_xdp_neigh_view_test() != 0 ||
+        af_xdp_neigh_fresh_test() != 0) {
         ret = -1;
     }
 #ifdef __linux__
