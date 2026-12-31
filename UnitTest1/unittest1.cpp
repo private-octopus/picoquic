@@ -4625,6 +4625,12 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(hp_aes) {
+            int ret = hp_aes_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(aegis128l) {
             int ret = aegis128l_test();
 

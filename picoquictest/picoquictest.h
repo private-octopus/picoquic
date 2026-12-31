@@ -811,6 +811,7 @@ int pacing_repeat_test(void);
 int packet_names_test(void);
 int aegis_cipher_suite_test(void);
 int aegis_hp_vector_test(void);
+int hp_aes_test(void);
 int aegis128l_test(void);
 int aegis256_test(void);
 int aegis_fallback_test(void);

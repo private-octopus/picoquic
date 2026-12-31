@@ -824,6 +824,7 @@ static const picoquic_test_def_t test_table[] = {
     { "initial_race", initial_race_test },
     { "aegis_cipher_suite", aegis_cipher_suite_test },
     { "aegis_hp_vector", aegis_hp_vector_test },
+    { "hp_aes", hp_aes_test },
     { "aegis128l", aegis128l_test },
     { "aegis256", aegis256_test },
     { "aegis_fallback", aegis_fallback_test },
