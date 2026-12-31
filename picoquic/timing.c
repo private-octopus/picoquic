@@ -172,13 +172,13 @@ void picoquic_update_path_rtt_one_way(picoquic_cnx_t* cnx, picoquic_path_t* old_
 }
 
 
-/* Largest ack delay expected from the peer: its transport parameter, or the last value requested in an ACK_FREQUENCY frame if larger */
-static uint64_t picoquic_peer_max_ack_delay(picoquic_cnx_t* cnx)
+/* Largest ack delay expected from the peer: its transport parameter, or the value requested in ACK_FREQUENCY frames if larger */
+uint64_t picoquic_peer_max_ack_delay(picoquic_cnx_t* cnx)
 {
     uint64_t max_ack_delay = cnx->remote_parameters.max_ack_delay;
 
-    if (cnx->ack_frequency_sequence_local != UINT64_MAX && cnx->ack_frequency_delay_local > max_ack_delay) {
-        max_ack_delay = cnx->ack_frequency_delay_local;
+    if (cnx->ack_frequency_delay_max > max_ack_delay) {
+        max_ack_delay = cnx->ack_frequency_delay_max;
     }
     return max_ack_delay;
 }
@@ -293,8 +293,13 @@ void picoquic_update_path_rtt(picoquic_cnx_t* cnx, picoquic_path_t* old_path, in
                 old_path->rtt_variant = (3 * old_path->rtt_variant + rtt_var_sample) / 4;
                 old_path->smoothed_rtt = (7 * old_path->smoothed_rtt + rtt_estimate) / 8;
             }
-            old_path->retransmit_timer = old_path->smoothed_rtt + 3 * old_path->rtt_variant +
-                cnx->remote_parameters.max_ack_delay;
+            uint64_t rtt_var_term = 3 * old_path->rtt_variant;
+
+            if (rtt_var_term < PICOQUIC_TIMER_GRANULARITY) {
+                rtt_var_term = PICOQUIC_TIMER_GRANULARITY;
+            }
+            old_path->retransmit_timer = old_path->smoothed_rtt + rtt_var_term +
+                picoquic_peer_max_ack_delay(cnx);
 
             /* if RTT updated, reset delayed ACK parameters */
             if (old_path == cnx->path[0] && cnx->cnx_state >= picoquic_state_ready) {

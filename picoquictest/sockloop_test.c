@@ -2153,6 +2153,296 @@ int sockloop_eintr_test(void)
     return ret;
 }
 
+/* Receive coalescing (UDP_GRO on Linux). When the loop is allowed to coalesce,
+ * the kernel hands a train of datagrams to the socket as a single message, and
+ * the loop has to deliver the datagrams one by one, exactly as if they had been
+ * received separately. The test sends trains with a short last datagram from a
+ * plain socket, using UDP GSO, and reads them through the function that the
+ * packet loop uses to wait for packets. It checks the size, the content and
+ * the source address of every datagram, that a single datagram sent between
+ * two trains is not mixed with them, and that a datagram larger than the buffer
+ * of the caller is truncated without shifting the datagrams that follow.
+ * The same sequence must be delivered when coalescing is disabled.
+ */
+#if defined(__linux__) && !defined(PICOQUIC_WITH_IO_URING)
+#include <poll.h>
+#define SOCKLOOP_COALESCED_SEG_SIZE 1200
+#define SOCKLOOP_COALESCED_LAST_SIZE 517
+#define SOCKLOOP_COALESCED_NB_SEG 9
+#define SOCKLOOP_COALESCED_TRAIN_SIZE ((SOCKLOOP_COALESCED_NB_SEG - 1) * SOCKLOOP_COALESCED_SEG_SIZE + SOCKLOOP_COALESCED_LAST_SIZE)
+#define SOCKLOOP_COALESCED_SINGLE_SIZE 300
+#define SOCKLOOP_COALESCED_SMALL_BUFFER 100
+
+/* Every datagram of the test starts with a mark and its rank, so a datagram
+ * delivered at the wrong offset, or twice, or out of order, is detected. */
+static void sockloop_recv_coalesced_fill(uint8_t* bytes, size_t length, uint8_t mark, uint8_t rank)
+{
+    for (size_t i = 0; i < length; i++) {
+        bytes[i] = (uint8_t)(mark + rank + i);
+    }
+    bytes[0] = mark;
+    bytes[1] = rank;
+}
+
+static int sockloop_recv_coalesced_check(const uint8_t* bytes, int length, size_t expected_length,
+    uint8_t mark, uint8_t rank)
+{
+    int ret = 0;
+
+    if (length != (int)expected_length) {
+        DBG_PRINTF("Datagram %c%d: expected %zu bytes, got %d", mark, rank, expected_length, length);
+        ret = -1;
+    }
+    else if (bytes[0] != mark || bytes[1] != rank) {
+        DBG_PRINTF("Datagram %c%d: got a datagram that starts with 0x%02x, 0x%02x", mark, rank, bytes[0], bytes[1]);
+        ret = -1;
+    }
+    else {
+        for (int i = 2; i < length && ret == 0; i++) {
+            if (bytes[i] != (uint8_t)(mark + rank + i)) {
+                DBG_PRINTF("Datagram %c%d: wrong content at offset %d", mark, rank, i);
+                ret = -1;
+            }
+        }
+    }
+    return ret;
+}
+
+/* Send a train of datagrams: in one call with UDP GSO, or if that is not
+ * possible one datagram at a time. Returns 1 if the train was sent with GSO,
+ * 0 if it was sent as separate datagrams, -1 if it could not be sent. */
+static int sockloop_recv_coalesced_send_train(SOCKET_TYPE fd, struct sockaddr* addr_to, uint8_t mark, int use_gso)
+{
+    uint8_t train[SOCKLOOP_COALESCED_TRAIN_SIZE];
+    int sock_err = 0;
+    int ret = 0;
+
+    for (int i = 0; i < SOCKLOOP_COALESCED_NB_SEG; i++) {
+        sockloop_recv_coalesced_fill(train + (size_t)i * SOCKLOOP_COALESCED_SEG_SIZE,
+            (i + 1 < SOCKLOOP_COALESCED_NB_SEG) ? SOCKLOOP_COALESCED_SEG_SIZE : SOCKLOOP_COALESCED_LAST_SIZE,
+            mark, (uint8_t)i);
+    }
+    if (use_gso && picoquic_sendmsg(fd, addr_to, NULL, 0, (const char*)train, (int)sizeof(train),
+        SOCKLOOP_COALESCED_SEG_SIZE, &sock_err) == (int)sizeof(train)) {
+        ret = 1;
+    }
+    else {
+        for (int i = 0; i < SOCKLOOP_COALESCED_NB_SEG && ret == 0; i++) {
+            int length = (i + 1 < SOCKLOOP_COALESCED_NB_SEG) ? SOCKLOOP_COALESCED_SEG_SIZE : SOCKLOOP_COALESCED_LAST_SIZE;
+            if (picoquic_sendmsg(fd, addr_to, NULL, 0, (const char*)train + (size_t)i * SOCKLOOP_COALESCED_SEG_SIZE,
+                length, 0, &sock_err) != length) {
+                DBG_PRINTF("Cannot send datagram %c%d, err=%d", mark, i, sock_err);
+                ret = -1;
+            }
+        }
+    }
+    return ret;
+}
+
+/* Wait for the next datagram in the same way as the packet loop. Returns the
+ * number of bytes copied to the buffer, 0 if nothing arrives. */
+static int sockloop_recv_coalesced_next(picoquic_socket_ctx_t* s_ctx, struct sockaddr_storage* addr_from,
+    uint8_t* buffer, int buffer_max, int64_t delta_t)
+{
+    picoquic_network_thread_ctx_t thread_ctx;
+    struct sockaddr_storage addr_dest = { 0 };
+    picoquic_packet_loop_action_enum action = picoquic_packet_loop_action_timeout;
+    int dest_if = 0;
+    unsigned char received_ecn = 0;
+    int socket_rank = -1;
+    int bytes_recv;
+#ifndef PICOQUIC_USES_SELECT
+    struct pollfd poll_list[4];
+#endif
+
+    memset(&thread_ctx, 0, sizeof(thread_ctx));
+#ifdef PICOQUIC_USES_SELECT
+    bytes_recv = picoquic_packet_loop_select(s_ctx, 1, NULL, 0, picoquic_current_time(),
+        addr_from, &addr_dest, &dest_if, &received_ecn, buffer, buffer_max,
+        delta_t, &thread_ctx, &action, &socket_rank);
+#else
+    bytes_recv = picoquic_packet_loop_poll(s_ctx, 1, NULL, 0, picoquic_current_time(),
+        poll_list, 4, addr_from, &addr_dest, &dest_if, &received_ecn, buffer, buffer_max,
+        delta_t, &thread_ctx, &action, &socket_rank);
+#endif
+    if (bytes_recv > 0 && action != picoquic_packet_loop_action_udp_received) {
+        DBG_PRINTF("Unexpected action %d for %d bytes", (int)action, bytes_recv);
+        bytes_recv = -1;
+    }
+    return bytes_recv;
+}
+
+/* Verify that the kernel did coalesce the train that waits on the socket: a
+ * plain recvmsg must see the whole train as one message. Without this check,
+ * the test would pass without ever exercising the splitting of a train. */
+static int sockloop_recv_coalesced_peek(SOCKET_TYPE fd)
+{
+    int ret = 0;
+    uint8_t* peek_buffer = (uint8_t*)malloc(0x10000);
+    struct pollfd pfd = { 0 };
+
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    if (peek_buffer == NULL) {
+        ret = -1;
+    }
+    else if (poll(&pfd, 1, 1000) != 1) {
+        DBG_PRINTF("%s", "The train did not arrive");
+        ret = -1;
+    }
+    else {
+        int peeked = (int)recv(fd, peek_buffer, 0x10000, MSG_PEEK | MSG_DONTWAIT);
+        if (peeked != SOCKLOOP_COALESCED_TRAIN_SIZE) {
+            DBG_PRINTF("Expected a coalesced train of %d bytes, the socket holds a message of %d bytes",
+                SOCKLOOP_COALESCED_TRAIN_SIZE, peeked);
+            ret = -1;
+        }
+    }
+    if (peek_buffer != NULL) {
+        free(peek_buffer);
+    }
+    return ret;
+}
+
+static int sockloop_recv_coalesced_one(int af, int do_not_use_gso)
+{
+    int ret = 0;
+    picoquic_packet_loop_param_t param = { 0 };
+    picoquic_socket_ctx_t s_ctx[4] = { 0 };
+    SOCKET_TYPE s_fd = INVALID_SOCKET;
+    struct sockaddr_storage s_addr = { 0 };
+    struct sockaddr_storage r_addr = { 0 };
+    struct sockaddr_storage addr_from = { 0 };
+    uint8_t single[SOCKLOOP_COALESCED_SINGLE_SIZE];
+    uint8_t received[PICOQUIC_MAX_PACKET_SIZE];
+    int sock_err = 0;
+    int gso_a = 0;
+    int gso_c = 0;
+
+    for (int i = 0; i < 4; i++) {
+        s_ctx[i].fd = INVALID_SOCKET;
+    }
+    /* The receiver is a packet loop socket, the sender a plain socket. */
+    ret = sockloop_test_addr_config(&param.local_addr[0], af, 0);
+    if (ret == 0) {
+        param.do_not_use_gso = do_not_use_gso;
+        if (picoquic_packet_loop_open_sockets(&param, s_ctx, 0) != 1) {
+            DBG_PRINTF("Cannot open the receiving socket, af=%d", af);
+            ret = -1;
+        }
+        else if (do_not_use_gso && s_ctx[0].supports_udp_recv_coalesced) {
+            DBG_PRINTF("%s", "Receive coalescing is enabled although GSO is disabled");
+            ret = -1;
+        }
+        else if (!do_not_use_gso && !s_ctx[0].supports_udp_recv_coalesced) {
+            /* Kernels older than Linux 5.0 do not have UDP_GRO. The datagrams
+             * must still be delivered. */
+            DBG_PRINTF("%s", "Receive coalescing is not supported, testing without it");
+        }
+    }
+    if (ret == 0) {
+        s_fd = picoquic_open_client_socket(af);
+        if (s_fd == INVALID_SOCKET ||
+            picoquic_bind_to_address(s_fd, af, 0, (struct sockaddr*)&param.local_addr[0]) != 0 ||
+            picoquic_get_local_address(s_fd, &s_addr) != 0) {
+            DBG_PRINTF("Cannot open the sending socket, af=%d", af);
+            ret = -1;
+        }
+        else {
+            ret = sockloop_test_addr_config(&r_addr, af, s_ctx[0].port);
+        }
+    }
+    /* Send train A, and verify that it was coalesced before sending the rest,
+     * since that can only be observed while the train is the only message
+     * waiting on the socket. */
+    if (ret == 0) {
+        gso_a = sockloop_recv_coalesced_send_train(s_fd, (struct sockaddr*)&r_addr, 'A', 1);
+        if (gso_a < 0) {
+            ret = -1;
+        }
+        else if (gso_a > 0 && s_ctx[0].supports_udp_recv_coalesced) {
+            ret = sockloop_recv_coalesced_peek(s_ctx[0].fd);
+        }
+    }
+    /* Then a single datagram, and train C. */
+    if (ret == 0) {
+        sockloop_recv_coalesced_fill(single, sizeof(single), 'B', 0);
+        if (picoquic_sendmsg(s_fd, (struct sockaddr*)&r_addr, NULL, 0, (const char*)single,
+            (int)sizeof(single), 0, &sock_err) != (int)sizeof(single)) {
+            DBG_PRINTF("Cannot send the single datagram, err=%d", sock_err);
+            ret = -1;
+        }
+        else if ((gso_c = sockloop_recv_coalesced_send_train(s_fd, (struct sockaddr*)&r_addr, 'C', gso_a)) < 0) {
+            ret = -1;
+        }
+    }
+    /* Train A: every datagram is delivered separately, the last one is short. */
+    for (int i = 0; i < SOCKLOOP_COALESCED_NB_SEG && ret == 0; i++) {
+        int bytes_recv = sockloop_recv_coalesced_next(s_ctx, &addr_from, received, (int)sizeof(received), 1000000);
+        ret = sockloop_recv_coalesced_check(received, bytes_recv,
+            (i + 1 < SOCKLOOP_COALESCED_NB_SEG) ? SOCKLOOP_COALESCED_SEG_SIZE : SOCKLOOP_COALESCED_LAST_SIZE,
+            'A', (uint8_t)i);
+        if (ret == 0 && picoquic_compare_addr((struct sockaddr*)&s_addr, (struct sockaddr*)&addr_from) != 0) {
+            DBG_PRINTF("Datagram A%d: wrong source address", i);
+            ret = -1;
+        }
+    }
+    /* The single datagram. */
+    if (ret == 0) {
+        int bytes_recv = sockloop_recv_coalesced_next(s_ctx, &addr_from, received, (int)sizeof(received), 1000000);
+        ret = sockloop_recv_coalesced_check(received, bytes_recv, SOCKLOOP_COALESCED_SINGLE_SIZE, 'B', 0);
+    }
+    /* Train C, read with a buffer that is too small for the datagrams of even
+     * rank: these are truncated, the datagrams of odd rank must be complete. */
+    for (int i = 0; i < SOCKLOOP_COALESCED_NB_SEG && ret == 0; i++) {
+        size_t expected = (i + 1 < SOCKLOOP_COALESCED_NB_SEG) ? SOCKLOOP_COALESCED_SEG_SIZE : SOCKLOOP_COALESCED_LAST_SIZE;
+        int buffer_max = (int)sizeof(received);
+        int bytes_recv;
+
+        if ((i & 1) == 0) {
+            buffer_max = SOCKLOOP_COALESCED_SMALL_BUFFER;
+            expected = SOCKLOOP_COALESCED_SMALL_BUFFER;
+        }
+        bytes_recv = sockloop_recv_coalesced_next(s_ctx, &addr_from, received, buffer_max, 1000000);
+        ret = sockloop_recv_coalesced_check(received, bytes_recv, expected, 'C', (uint8_t)i);
+    }
+    /* Nothing else. */
+    if (ret == 0) {
+        int bytes_recv = sockloop_recv_coalesced_next(s_ctx, &addr_from, received, (int)sizeof(received), 20000);
+        if (bytes_recv != 0) {
+            DBG_PRINTF("Unexpected datagram of %d bytes after the last one", bytes_recv);
+            ret = -1;
+        }
+    }
+    if (ret != 0) {
+        DBG_PRINTF("Receive coalescing test fails, af=%d, do_not_use_gso=%d, coalescing=%d, gso=%d,%d",
+            af, do_not_use_gso, s_ctx[0].supports_udp_recv_coalesced, gso_a, gso_c);
+    }
+    for (int i = 0; i < 4; i++) {
+        picoquic_packet_loop_close_socket(&s_ctx[i]);
+    }
+    if (s_fd != INVALID_SOCKET) {
+        SOCKET_CLOSE(s_fd);
+    }
+    return ret;
+}
+#endif
+
+int sockloop_recv_coalesced_test(void)
+{
+    int ret = 0;
+#if defined(__linux__) && !defined(PICOQUIC_WITH_IO_URING)
+    int af_list[2] = { AF_INET, AF_INET6 };
+
+    for (int i = 0; i < 2 && ret == 0; i++) {
+        for (int do_not_use_gso = 0; do_not_use_gso < 2 && ret == 0; do_not_use_gso++) {
+            ret = sockloop_recv_coalesced_one(af_list[i], do_not_use_gso);
+        }
+    }
+#endif
+    return ret;
+}
+
 /* A QMUX WSARecv that completes immediately must deliver the queued bytes, then the end of stream. */
 int sockloop_qmux_win_recv_test(void)
 {
@@ -2656,6 +2946,94 @@ int sockloop_time_check_stop_test(void)
                 ret = -1;
             }
             picoquic_delete_network_thread(thread_ctx);
+        }
+        picoquic_free(quic);
+    }
+    return ret;
+}
+
+/* When picoquic or the application asks the loop to come back after a delay
+ * shorter than one millisecond, the loop must wait for that delay. It must not
+ * run without pause until the delay has elapsed, which uses a whole processor
+ * for as long as short timers are pending, as is the case while receiving a
+ * media stream. The application asks here for a delay of 500 microseconds at
+ * every time check, and the test counts the time checks: each one stands for
+ * one pass of the loop. The check is only made on Linux, where the loop waits
+ * with ppoll or select. With poll, a delay below one millisecond cannot be
+ * waited for.
+ */
+#define SOCKLOOP_SHORT_WAIT_DELAY 500
+#define SOCKLOOP_SHORT_WAIT_DURATION_MS 300
+
+typedef struct st_sockloop_short_wait_t {
+    volatile int nb_time_check;
+} sockloop_short_wait_t;
+
+static int sockloop_short_wait_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum cb_mode,
+    void* callback_ctx, void* callback_arg)
+{
+    sockloop_short_wait_t* ctx = (sockloop_short_wait_t*)callback_ctx;
+#ifdef _WINDOWS
+    UNREFERENCED_PARAMETER(quic);
+#else
+    (void)quic;
+#endif
+    if (cb_mode == picoquic_packet_loop_ready) {
+        ((picoquic_packet_loop_options_t*)callback_arg)->do_time_check = 1;
+    }
+    else if (cb_mode == picoquic_packet_loop_time_check) {
+        ((packet_loop_time_check_arg_t*)callback_arg)->delta_t = SOCKLOOP_SHORT_WAIT_DELAY;
+        ctx->nb_time_check++;
+    }
+    return 0;
+}
+
+int sockloop_short_wait_test(void)
+{
+    int ret = 0;
+    sockloop_short_wait_t ctx = { 0 };
+    picoquic_packet_loop_param_t param = { 0 };
+    picoquic_network_thread_ctx_t* thread_ctx = NULL;
+    picoquic_quic_t* quic = picoquic_create(8, NULL, NULL, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
+        NULL, NULL, NULL, picoquic_current_time(), NULL, NULL, NULL, 0);
+
+    if (quic == NULL) {
+        ret = -1;
+    }
+    else {
+        param.local_af = AF_INET;
+        thread_ctx = picoquic_start_network_thread(quic, &param, sockloop_short_wait_cb, &ctx, &ret);
+        if (thread_ctx == NULL) {
+            if (ret == 0) {
+                ret = -1;
+            }
+        }
+        else {
+            uint64_t start_time = picoquic_current_time();
+            uint64_t elapsed;
+            int nb_time_check;
+            int nb_max;
+
+            SLEEP(SOCKLOOP_SHORT_WAIT_DURATION_MS);
+            nb_time_check = ctx.nb_time_check;
+            elapsed = picoquic_current_time() - start_time;
+            picoquic_delete_network_thread(thread_ctx);
+            /* If every pass waits for the delay, there cannot be more passes than
+             * delays in the elapsed time. Allow a few more for the start of the loop. */
+            nb_max = (int)(elapsed / SOCKLOOP_SHORT_WAIT_DELAY) + 16;
+            if (nb_time_check == 0) {
+                DBG_PRINTF("%s", "The loop did not run");
+                ret = -1;
+            }
+#if defined(__linux__) && !defined(PICOQUIC_WITH_IO_URING)
+            else if (nb_time_check > nb_max) {
+                DBG_PRINTF("The loop did not wait: %d passes in %" PRIu64 " us, expected at most %d",
+                    nb_time_check, elapsed, nb_max);
+                ret = -1;
+            }
+#else
+            (void)nb_max;
+#endif
         }
         picoquic_free(quic);
     }

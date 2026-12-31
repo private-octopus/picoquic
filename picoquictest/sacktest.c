@@ -1501,7 +1501,8 @@ int persistent_congestion_test(void)
         ret = -1;
     }
     else {
-        /* Duration is 3 * (20 + 20 + 25) ms = 195 ms; with rttvar 0.1 ms the 1 ms granularity gives 3 * 46 ms = 138 ms. */
+        /* Duration is 3 * (20 + 20 + 25) ms = 195 ms; with rttvar 0.1 ms the 1 ms granularity gives 3 * 46 ms = 138 ms.
+         * If the peer was asked for an ack delay of 35 ms, it is 3 * (20 + 20 + 35) ms = 225 ms. */
         const uint64_t p_sent = PERSISTENT_CONGESTION_TEST_P_SENT;
         const uint64_t first_lost_sent = p_sent + 10000;
         /* N is sent long after P, so only the span of the lost packets decides. */
@@ -1513,17 +1514,21 @@ int persistent_congestion_test(void)
             int has_previous;
             uint64_t nb_lost;
             uint64_t lost_span;
+            uint64_t requested_delay;
             int expected;
         } cases[] = {
-            { "above duration", 5000, 500000, 1, 2, 195001, 1 },
-            { "equal to duration", 5000, 500000, 1, 2, 195000, 0 },
-            { "single lost packet", 5000, 500000, 1, 1, 300000, 0 },
-            { "lost before RTT init", 5000, first_lost_sent + 1, 1, 2, 300000, 0 },
-            { "no RTT sample", 5000, 0, 1, 2, 300000, 0 },
-            { "highest not advanced", 5000, 500000, 0, 2, 300000, 0 },
-            { "idle gap between P and N", 5000, 500000, 1, 2, 2000, 0 },
-            { "granularity floor", 100, 500000, 1, 2, 138001, 1 },
-            { "below granularity floor", 100, 500000, 1, 2, 138000, 0 }
+            { "above duration", 5000, 500000, 1, 2, 195001, 0, 1 },
+            { "equal to duration", 5000, 500000, 1, 2, 195000, 0, 0 },
+            { "single lost packet", 5000, 500000, 1, 1, 300000, 0, 0 },
+            { "lost before RTT init", 5000, first_lost_sent + 1, 1, 2, 300000, 0, 0 },
+            { "no RTT sample", 5000, 0, 1, 2, 300000, 0, 0 },
+            { "highest not advanced", 5000, 500000, 0, 2, 300000, 0, 0 },
+            { "idle gap between P and N", 5000, 500000, 1, 2, 2000, 0, 0 },
+            { "granularity floor", 100, 500000, 1, 2, 138001, 0, 1 },
+            { "below granularity floor", 100, 500000, 1, 2, 138000, 0, 0 },
+            { "above duration with requested delay", 5000, 500000, 1, 2, 225001, 35000, 1 },
+            { "equal to duration with requested delay", 5000, 500000, 1, 2, 225000, 35000, 0 },
+            { "smaller requested delay", 5000, 500000, 1, 2, 195001, 10000, 1 }
         };
         picoquic_congestion_algorithm_t const* saved_alg = cnx->congestion_alg;
         picoquic_path_t* path_x = cnx->path[0];
@@ -1536,6 +1541,7 @@ int persistent_congestion_test(void)
         for (size_t c = 0; ret == 0 && c < sizeof(cases) / sizeof(cases[0]); c++) {
             path_x->rtt_variant = cases[c].rtt_variant;
             path_x->rtt_init_time = cases[c].first_sample_time;
+            cnx->ack_frequency_delay_max = cases[c].requested_delay;
             persistent_congestion_test_record(&ack_data, acked_packet, path_x, cases[c].has_previous, &seq, &n_sent, 1);
             picoquic_record_ack_gap(&ack_data, PERSISTENT_CONGESTION_TEST_P, seq);
             /* Lost packets 11 and 12, then P itself, outside of the gap. */
@@ -1736,6 +1742,61 @@ static int ack_only_loss_frames_test(picoquic_quic_t* quic)
 static picoquic_congestion_algorithm_t ack_only_loss_test_alg = {
     "ack_only_loss_test", 0xfd, 0, NULL, ack_only_loss_test_notify, NULL, NULL
 };
+
+/* The loss timer that starts when a later packet is acknowledged includes the ack delay requested from the peer. */
+int rack_ack_delay_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_packet_t* packet = NULL;
+    const uint64_t sent = PERSISTENT_CONGESTION_TEST_P_SENT;
+    const uint64_t acked = sent + 21000;
+    /* Requested delay, and expected delay with a transport parameter of 5 ms */
+    const uint64_t delays[][2] = { { 0, 5000 }, { 15000, 15000 }, { 2000, 5000 } };
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        picoquic_packet_context_t* pkt_ctx = &cnx->pkt_ctx[picoquic_packet_context_application];
+
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->remote_parameters.max_ack_delay = 5000;
+        path_x->smoothed_rtt = 20000;
+        path_x->retransmit_timer = 500000;
+        if (persistent_congestion_test_queue(cnx, 10, 1, sent) != 0 ||
+            (packet = picoquic_create_packet(quic)) == NULL) {
+            ret = -1;
+        }
+        /* The next packet was sent 1 ms later and it is the last one acknowledged */
+        pkt_ctx->highest_acknowledged = 11;
+        pkt_ctx->highest_acknowledged_time = acked;
+        pkt_ctx->latest_time_acknowledged = sent + 1000;
+        pkt_ctx->send_sequence = 12;
+        for (size_t i = 0; ret == 0 && i < sizeof(delays) / sizeof(delays[0]); i++) {
+            uint64_t expected = acked + path_x->smoothed_rtt / 4 - 1000 + delays[i][1];
+            uint64_t next_wake_time = UINT64_MAX;
+            size_t header_length = 0;
+
+            cnx->ack_frequency_delay_max = delays[i][0];
+            (void)picoquic_retransmit_needed(cnx, picoquic_packet_context_application, path_x, acked,
+                &next_wake_time, packet, PICOQUIC_MAX_PACKET_SIZE, &header_length);
+            if (next_wake_time != expected) {
+                DBG_PRINTF("Requested delay %" PRIu64 ", wake time %" PRIu64 " instead of %" PRIu64,
+                    delays[i][0], next_wake_time, expected);
+                ret = -1;
+            }
+        }
+        if (packet != NULL) {
+            picoquic_recycle_packet(quic, packet);
+        }
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
 
 /* The peer need not ACK an ACK only packet: its loss is not counted or notified to the CC, an ACK eliciting loss is. */
 int ack_only_loss_test(void)

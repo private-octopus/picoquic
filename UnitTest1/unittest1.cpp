@@ -397,6 +397,18 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(sockloop_recv_coalesced)
+        {
+            int ret = sockloop_recv_coalesced_test();
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(sockloop_short_wait)
+        {
+            int ret = sockloop_short_wait_test();
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(splay)
         {
             int ret = splay_test();
@@ -877,6 +889,20 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(ackfrq_pto)
+        {
+            int ret = ackfrq_pto_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(ackfrq_idle_pto)
+        {
+            int ret = ackfrq_idle_pto_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(ack_old_packets_loss)
         {
             int ret = ack_old_packets_loss_test();
@@ -894,6 +920,13 @@ namespace UnitTest1
         TEST_METHOD(ack_only_loss)
         {
             int ret = ack_only_loss_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(rack_ack_delay)
+        {
+            int ret = rack_ack_delay_test();
 
             Assert::AreEqual(ret, 0);
         }
@@ -4614,6 +4647,12 @@ namespace UnitTest1
 
         TEST_METHOD(aegis_hp_vector) {
             int ret = aegis_hp_vector_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(hp_aes) {
+            int ret = hp_aes_test();
 
             Assert::AreEqual(ret, 0);
         }

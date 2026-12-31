@@ -586,6 +586,124 @@ static ptls_cipher_algorithm_t* picoquic_get_header_protection_cipher(ptls_ciphe
     return hp_cipher;
 }
 
+/* Header protection with AES.
+ *
+ * QUIC protects the header of a packet with a mask, which for the AES suites
+ * is the encryption of a 16 byte sample of the packet with AES-ECB (RFC 9001,
+ * section 5.4.3). Encrypting zeroes with AES-CTR, using the sample as counter
+ * block, gives the same mask, and that is how the mask was computed. But a CTR
+ * context has to be initialized with the sample for every packet, and with
+ * some crypto providers that costs more than the encryption of the block
+ * itself: with OpenSSL 3.0, about 4% of the CPU time of a bulk transfer, on
+ * the sender and on the receiver.
+ *
+ * The context defined here produces the same output as the AES-CTR context of
+ * the cipher suite, for any length, but it is built on the AES-ECB context of
+ * the suite, which is keyed once and needs no per packet initialization. The
+ * counter block is kept here: `init` records it, `transform` encrypts it and
+ * increments it once per 16 bytes of output. Protecting a header takes one
+ * block. The context is a ptls_cipher_context_t, so it is used and freed like
+ * any other.
+ */
+#define PICOQUIC_ECB_HP_BLOCK_SIZE 16
+
+typedef struct st_picoquic_ecb_hp_context_t {
+    ptls_cipher_context_t super;
+    ptls_cipher_context_t* ecb;
+    uint8_t counter[PICOQUIC_ECB_HP_BLOCK_SIZE];
+    uint8_t keystream[PICOQUIC_ECB_HP_BLOCK_SIZE];
+    size_t keystream_used;
+} picoquic_ecb_hp_context_t;
+
+static void picoquic_ecb_hp_dispose(ptls_cipher_context_t* ctx)
+{
+    picoquic_ecb_hp_context_t* hp_ctx = (picoquic_ecb_hp_context_t*)ctx;
+
+    if (hp_ctx->ecb != NULL) {
+        ptls_cipher_free(hp_ctx->ecb);
+        hp_ctx->ecb = NULL;
+    }
+    ptls_clear_memory(hp_ctx->counter, sizeof(hp_ctx->counter));
+    ptls_clear_memory(hp_ctx->keystream, sizeof(hp_ctx->keystream));
+}
+
+static void picoquic_ecb_hp_init(ptls_cipher_context_t* ctx, const void* iv)
+{
+    picoquic_ecb_hp_context_t* hp_ctx = (picoquic_ecb_hp_context_t*)ctx;
+
+    memcpy(hp_ctx->counter, iv, PICOQUIC_ECB_HP_BLOCK_SIZE);
+    /* No keystream yet: the first block is encrypted when it is needed. */
+    hp_ctx->keystream_used = PICOQUIC_ECB_HP_BLOCK_SIZE;
+}
+
+static void picoquic_ecb_hp_transform(ptls_cipher_context_t* ctx, void* output, const void* input, size_t len)
+{
+    picoquic_ecb_hp_context_t* hp_ctx = (picoquic_ecb_hp_context_t*)ctx;
+    const uint8_t* in = (const uint8_t*)input;
+    uint8_t* out = (uint8_t*)output;
+
+    for (size_t i = 0; i < len; i++) {
+        if (hp_ctx->keystream_used >= PICOQUIC_ECB_HP_BLOCK_SIZE) {
+            ptls_cipher_encrypt(hp_ctx->ecb, hp_ctx->keystream, hp_ctx->counter, PICOQUIC_ECB_HP_BLOCK_SIZE);
+            hp_ctx->keystream_used = 0;
+            /* The counter block is a 128 bit big endian integer. */
+            for (int j = PICOQUIC_ECB_HP_BLOCK_SIZE - 1; j >= 0; j--) {
+                if (++hp_ctx->counter[j] != 0) {
+                    break;
+                }
+            }
+        }
+        out[i] = in[i] ^ hp_ctx->keystream[hp_ctx->keystream_used++];
+    }
+}
+
+/* Create the header protection context of a cipher suite. Use the context
+ * above if the header protection cipher of the suite is its CTR cipher and
+ * the suite also provides the ECB mode of the same block cipher, with blocks
+ * of 16 bytes. That is the case for the AES suites. The other suites use their
+ * header protection cipher directly: ChaCha20 has no ECB mode.
+ */
+static ptls_cipher_context_t* picoquic_hp_cipher_new(ptls_cipher_suite_t* cipher, int is_enc, const void* key)
+{
+    ptls_cipher_algorithm_t* hp_cipher = picoquic_get_header_protection_cipher(cipher);
+    ptls_cipher_context_t* hp_ctx = NULL;
+
+    if (hp_cipher != NULL) {
+        ptls_cipher_algorithm_t* ecb_cipher = cipher->aead->ecb_cipher;
+
+        if (hp_cipher == cipher->aead->ctr_cipher && ecb_cipher != NULL &&
+            ecb_cipher->block_size == PICOQUIC_ECB_HP_BLOCK_SIZE &&
+            hp_cipher->iv_size == PICOQUIC_ECB_HP_BLOCK_SIZE &&
+            ecb_cipher->key_size == hp_cipher->key_size) {
+            picoquic_ecb_hp_context_t* ecb_hp_ctx = (picoquic_ecb_hp_context_t*)malloc(sizeof(picoquic_ecb_hp_context_t));
+
+            if (ecb_hp_ctx != NULL) {
+                memset(ecb_hp_ctx, 0, sizeof(picoquic_ecb_hp_context_t));
+                /* The mask is always computed by encrypting the counter block,
+                 * for protecting and for unprotecting. */
+                ecb_hp_ctx->ecb = ptls_cipher_new(ecb_cipher, 1, key);
+                if (ecb_hp_ctx->ecb == NULL) {
+                    free(ecb_hp_ctx);
+                }
+                else {
+                    /* Same algorithm as the CTR cipher that this context stands for. */
+                    ecb_hp_ctx->super.algo = hp_cipher;
+                    ecb_hp_ctx->super.do_dispose = picoquic_ecb_hp_dispose;
+                    ecb_hp_ctx->super.do_init = picoquic_ecb_hp_init;
+                    ecb_hp_ctx->super.do_transform = picoquic_ecb_hp_transform;
+                    ecb_hp_ctx->keystream_used = PICOQUIC_ECB_HP_BLOCK_SIZE;
+                    hp_ctx = &ecb_hp_ctx->super;
+                }
+            }
+        }
+        if (hp_ctx == NULL) {
+            hp_ctx = ptls_cipher_new(hp_cipher, is_enc, key);
+        }
+    }
+
+    return hp_ctx;
+}
+
 /* List of cipher suites that are suitable for this context */
 static int picoquic_set_cipher_suite_list(ptls_cipher_suite_t** selected_suites, int cipher_suite_id)
 {
@@ -1597,7 +1715,7 @@ static int picoquic_set_pn_enc_from_secret(void ** v_pn_enc, ptls_cipher_suite_t
     else if ((ret = ptls_hkdf_expand_label(cipher->hash, pnekey,
         hp_cipher->key_size, ptls_iovec_init(secret, cipher->hash->digest_size),
         PICOQUIC_LABEL_HP, ptls_iovec_init(NULL, 0), prefix_label)) == 0) {
-        if ((*v_pn_enc = ptls_cipher_new(hp_cipher, is_enc, pnekey)) == NULL) {
+        if ((*v_pn_enc = picoquic_hp_cipher_new(cipher, is_enc, pnekey)) == NULL) {
             ret = PTLS_ERROR_NO_MEMORY;
         }
     }
@@ -2865,9 +2983,8 @@ void * picoquic_pn_enc_create_for_test(const uint8_t * secret, const char *prefi
 void * picoquic_hp_enc_create_for_test(int cipher_suite_id, const uint8_t * hp_key)
 {
     ptls_cipher_suite_t* cipher = picoquic_get_cipher_suite_by_id(cipher_suite_id);
-    ptls_cipher_algorithm_t* hp_cipher = picoquic_get_header_protection_cipher(cipher);
 
-    return (hp_cipher == NULL) ? NULL : ptls_cipher_new(hp_cipher, 1, hp_key);
+    return picoquic_hp_cipher_new(cipher, 1, hp_key);
 }
 
 size_t picoquic_pn_iv_size(void *pn_enc)

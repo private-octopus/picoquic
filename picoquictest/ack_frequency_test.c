@@ -459,8 +459,7 @@ int rtt_ack_delay_test(void)
             simulated_time += 100000;
             cnx->remote_parameters.max_ack_delay = test->peer_max_ack_delay;
             if (test->requested_delay > 0) {
-                cnx->ack_frequency_sequence_local = 0;
-                cnx->ack_frequency_delay_local = test->requested_delay;
+                cnx->ack_frequency_delay_max = test->requested_delay;
             }
             picoquic_update_path_rtt(cnx, path_x, picoquic_epoch_1rtt, simulated_time - test->rtt, simulated_time, test->ack_delay, 0);
             if (path_x->rtt_sample != test->expected_sample || path_x->rtt_min != test->expected_min) {
@@ -470,6 +469,140 @@ int rtt_ack_delay_test(void)
             }
         }
         picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
+/* Verify that the timers use the delay requested in ACK_FREQUENCY frames if it is larger than the transport
+ * parameter of the peer. A smaller request only replaces a larger one when the peer acknowledges it. */
+typedef struct st_ackfrq_pto_case_t {
+    const char* name;
+    uint64_t rtt_min; /* If not 0, send a frame. The requested delay is one fourth of that */
+    int acked_frame; /* If not -1, index of the frame acknowledged by the peer */
+    int is_rtt_updated;
+    uint64_t expected_delay;
+    uint64_t expected_pto_delay; /* Part of the retransmit timer above the RTT and its variation */
+} ackfrq_pto_case_t;
+
+static const ackfrq_pto_case_t ackfrq_pto_cases[] = {
+    { "transport parameter", 0, -1, 1, 5000, 5000 },
+    { "larger delay in flight", 40000, -1, 0, 10000, 10000 },
+    { "larger delay acknowledged", 0, 0, 1, 10000, 10000 },
+    { "smaller delay in flight", 8000, -1, 1, 10000, 10000 },
+    { "smaller delay acknowledged", 0, 1, 1, 5000, 5000 },
+    { "first of two frames", 32000, -1, 0, 8000, 8000 },
+    { "second of two frames", 24000, -1, 0, 8000, 8000 },
+    { "only the first is acknowledged", 0, 2, 1, 8000, 8000 },
+    { "the second is acknowledged", 0, 3, 1, 6000, 6000 },
+    { "late acknowledgement of the first", 0, 2, 1, 6000, 6000 }
+};
+
+int ackfrq_pto_test(void)
+{
+    int ret = 0;
+    uint64_t simulated_time = 1000000;
+    picoquic_cnx_t* cnx = NULL;
+    picoquic_quic_t* quic = NULL;
+    uint8_t frames[4][32];
+    size_t frame_length[4] = { 0, 0, 0, 0 };
+    int nb_frames = 0;
+
+    if (picoquic_test_set_minimal_cnx_with_time(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        cnx->cnx_state = picoquic_state_ready;
+        cnx->remote_parameters.max_ack_delay = 5000;
+        cnx->remote_parameters.min_ack_delay = 1000;
+    }
+
+    for (size_t i = 0; ret == 0 && i < sizeof(ackfrq_pto_cases) / sizeof(ackfrq_pto_case_t); i++) {
+        const ackfrq_pto_case_t* test_case = &ackfrq_pto_cases[i];
+        picoquic_path_t* path_x = cnx->path[0];
+
+        if (test_case->rtt_min > 0) {
+            int more_data = 0;
+            uint64_t rtt_min = path_x->rtt_min;
+            uint8_t* bytes;
+
+            path_x->rtt_min = test_case->rtt_min;
+            bytes = picoquic_format_ack_frequency_frame(cnx, frames[nb_frames], frames[nb_frames] + sizeof(frames[nb_frames]), &more_data);
+            path_x->rtt_min = rtt_min;
+            if (bytes == NULL || bytes == frames[nb_frames]) {
+                DBG_PRINTF("Case %s, no frame sent", test_case->name);
+                ret = -1;
+                break;
+            }
+            frame_length[nb_frames] = bytes - frames[nb_frames];
+            nb_frames++;
+        }
+        if (test_case->acked_frame >= 0) {
+            picoquic_packet_t packet = { 0 };
+
+            packet.ptype = picoquic_packet_1rtt_protected;
+            packet.send_path = path_x;
+            packet.length = frame_length[test_case->acked_frame];
+            memcpy(packet.bytes, frames[test_case->acked_frame], packet.length);
+            picoquic_process_ack_of_frames(cnx, &packet, 0);
+        }
+        if (test_case->is_rtt_updated) {
+            simulated_time += 100000;
+            picoquic_update_path_rtt(cnx, path_x, picoquic_epoch_1rtt, simulated_time - 40000, simulated_time, 0, 0);
+        }
+        if (picoquic_peer_max_ack_delay(cnx) != test_case->expected_delay ||
+            path_x->retransmit_timer != path_x->smoothed_rtt + 3 * path_x->rtt_variant + test_case->expected_pto_delay) {
+            DBG_PRINTF("Case %s, delay %" PRIu64 " instead of %" PRIu64 ", timer %" PRIu64 ", RTT %" PRIu64 ", variant %" PRIu64,
+                test_case->name, picoquic_peer_max_ack_delay(cnx), test_case->expected_delay,
+                path_x->retransmit_timer, path_x->smoothed_rtt, path_x->rtt_variant);
+            ret = -1;
+        }
+    }
+
+    if (cnx != NULL) {
+        picoquic_test_delete_minimal_cnx(&quic, &cnx);
+    }
+    return ret;
+}
+
+/* Verify that isolated packets are not repeated if the peer announces a small max_ack_delay, but is asked for a larger one. */
+int ackfrq_idle_pto_test(void)
+{
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_connection_id_t initial_cid = { {0xac, 0xf9, 1, 0, 0, 0, 0, 0}, 8 };
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_tp_t server_parameters;
+    uint8_t data[100] = { 0 };
+    int ret = tls_api_one_scenario_init_ex(&test_ctx, &simulated_time, PICOQUIC_INTERNAL_TEST_VERSION_1, NULL, NULL, &initial_cid);
+
+    if (ret == 0) {
+        picoquic_init_transport_parameters(&server_parameters);
+        server_parameters.min_ack_delay = PICOQUIC_ACK_DELAY_MIN;
+        server_parameters.max_ack_delay = PICOQUIC_ACK_DELAY_MIN;
+        test_ctx->c_to_s_link->microsec_latency = 20000;
+        test_ctx->s_to_c_link->microsec_latency = 20000;
+        if ((ret = picoquic_set_default_tp(test_ctx->qserver, &server_parameters)) == 0) {
+            ret = picoquic_start_client_cnx(test_ctx->cnx_client);
+        }
+    }
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    /* Isolated packets, acknowledged after the requested delay */
+    for (int i = 0; ret == 0 && i < 300; i++) {
+        if ((ret = picoquic_add_to_stream(test_ctx->cnx_client, 0, data, sizeof(data), 0)) == 0) {
+            ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 200000);
+        }
+    }
+    if (ret == 0 && (test_ctx->cnx_client->ack_frequency_delay_local <= test_ctx->cnx_client->remote_parameters.max_ack_delay ||
+        test_ctx->cnx_client->nb_retransmission_total != 0)) {
+        DBG_PRINTF("Requested delay %" PRIu64 ", transport parameter %" PRIu64 ", repeats %" PRIu64 ", spurious %" PRIu64,
+            test_ctx->cnx_client->ack_frequency_delay_local, (uint64_t)test_ctx->cnx_client->remote_parameters.max_ack_delay,
+            test_ctx->cnx_client->nb_retransmission_total, test_ctx->cnx_client->nb_spurious);
+        ret = -1;
+    }
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
     }
     return ret;
 }

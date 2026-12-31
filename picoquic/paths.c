@@ -461,7 +461,7 @@ picoquic_tuple_t* picoquic_check_path_control_needed(picoquic_cnx_t* cnx, picoqu
 int picoquic_is_ack_path_stalled(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time, int ignore_pure_ack)
 {
     picoquic_packet_t* oldest = (ignore_pure_ack) ? picoquic_first_ack_eliciting_packet(&path_x->pkt_ctx) : path_x->pkt_ctx.pending_first;
-    uint64_t delay = 2 * path_x->smoothed_rtt + cnx->remote_parameters.max_ack_delay;
+    uint64_t delay = 2 * path_x->smoothed_rtt + picoquic_peer_max_ack_delay(cnx);
 
     return (cnx->is_multipath_enabled && oldest != NULL && oldest->send_time + delay < current_time &&
         cnx->latest_receive_time + path_x->smoothed_rtt > current_time);
