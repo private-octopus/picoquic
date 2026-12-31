@@ -207,7 +207,7 @@ typedef struct st_picoquic_packet_loop_param_t {
     uint16_t qmux_port;
     int qmux_is_port_shared; /* public qmux port is shared with other threads, e.g., port 443 between several H3 threads */
     int socket_buffer_size;
-    int do_not_use_gso;
+    int do_not_use_gso; /* Send one datagram per call, and do not ask the system to coalesce received datagrams (UDP_GRO on Linux). */
     int use_af_xdp; /* Linux: try AF_XDP TX (GSO as a TX-ring batch). Fall back to sendmsg. */
     int extra_socket_required;
     int prefer_extra_socket;
