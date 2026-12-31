@@ -89,7 +89,13 @@ The `param` argument contains data to parameterize the packet loop:
 * `do_not_use_gso`: by default, the socket loop tries to send several
   UDP packets in a single call to `sendmsg`, in order to improve
   performance. Setting this flag forces the code to send exactly
-  one message per call.
+  one message per call. By default, the socket loop also asks the system
+  to coalesce the UDP packets that it receives, on Windows and on Linux
+  (`UDP_GRO`, since Linux 5.0): a train of packets sent by the same peer
+  is then read in a single message, and the loop delivers the packets of
+  the train to the stack one by one. The loop then reads at most 8 trains
+  per call, instead of 32 packets. Setting this flag also disables the
+  receive coalescing.
 
 * `extra_socket_required`: request to create a secondary socket, used
   for example to test or simulate migration or multipath functions.

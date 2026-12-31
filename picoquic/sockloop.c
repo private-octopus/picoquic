@@ -350,6 +350,10 @@ int picoquic_win_recvmsg_async_finish(
 
 #endif
 
+#ifndef _WINDOWS
+static void picoquic_recv_batch_free(picoquic_socket_ctx_t* s_ctx);
+#endif
+
 void picoquic_packet_loop_close_socket(picoquic_socket_ctx_t* s_ctx)
 {
     if (s_ctx->fd != INVALID_SOCKET) {
@@ -366,11 +370,9 @@ void picoquic_packet_loop_close_socket(picoquic_socket_ctx_t* s_ctx)
         free(s_ctx->recv_buffer);
         s_ctx->recv_buffer = NULL;
     }
+#else
+    picoquic_recv_batch_free(s_ctx);
 #endif
-    if (s_ctx->recv_batch != NULL) {
-        free(s_ctx->recv_batch);
-        s_ctx->recv_batch = NULL;
-    }
 }
 
 
@@ -407,6 +409,27 @@ static int picoquic_packet_loop_would_block(void)
 #ifndef PICOQUIC_RECV_CMSG
 #define PICOQUIC_RECV_CMSG 256
 #endif
+/* Receive coalescing (UDP_GRO, Linux 5.0): the kernel returns a train of
+ * datagrams of one flow as a single message, with the size of the datagrams
+ * in a control message. Every datagram of the train has that size, except the
+ * last one, which may be shorter. Older headers do not define the option. */
+#ifndef UDP_GRO
+#define UDP_GRO 104
+#endif
+/* Size of a receive slot when coalescing is enabled: the largest train that the
+ * kernel can return is a full UDP payload. */
+#define PICOQUIC_RECV_COALESCED_MAX 0x10000
+/* Number of slots used when coalescing is enabled. The loop delivers a whole
+ * batch before it looks at the other sockets or at the wake up pipe, and a
+ * slot may then hold a train of several tens of datagrams instead of one:
+ * fewer slots keep the batch short. Reading more trains per call does not
+ * improve the data rate. */
+#ifndef PICOQUIC_RECV_BATCH_COALESCED
+#define PICOQUIC_RECV_BATCH_COALESCED 8
+#endif
+#if PICOQUIC_RECV_BATCH_COALESCED > PICOQUIC_RECV_BATCH
+#error "PICOQUIC_RECV_BATCH_COALESCED cannot be larger than PICOQUIC_RECV_BATCH"
+#endif
 
 typedef struct st_picoquic_recv_batch {
     int count;
@@ -417,7 +440,18 @@ typedef struct st_picoquic_recv_batch {
     struct iovec iov[PICOQUIC_RECV_BATCH];
     struct sockaddr_storage names[PICOQUIC_RECV_BATCH];
     char cmsg[PICOQUIC_RECV_BATCH][PICOQUIC_RECV_CMSG];
-    uint8_t buf[PICOQUIC_RECV_BATCH][PICOQUIC_RECV_PKT_MAX];
+    /* Size of the datagrams in each message: 0 if the message is one datagram,
+     * the size found in the UDP_GRO control message if it is a train. */
+    size_t seg_size[PICOQUIC_RECV_BATCH];
+    /* Bytes of the current message (msgs[next]) already delivered. */
+    size_t seg_offset;
+    /* The batch reads into nb_slots slots of slot_size bytes each, in buf:
+     * PICOQUIC_RECV_BATCH slots of PICOQUIC_RECV_PKT_MAX bytes, or
+     * PICOQUIC_RECV_BATCH_COALESCED slots of PICOQUIC_RECV_COALESCED_MAX bytes
+     * if receive coalescing is enabled. */
+    int nb_slots;
+    size_t slot_size;
+    uint8_t* buf;
 } picoquic_recv_batch_t;
 
 static void
@@ -427,10 +461,10 @@ picoquic_recv_batch_prime(picoquic_recv_batch_t* b)
     if (b->primed) {
         return;
     }
-    for (i = 0; i < PICOQUIC_RECV_BATCH; i++) {
+    for (i = 0; i < b->nb_slots; i++) {
         memset(&b->msgs[i], 0, sizeof(b->msgs[i]));
-        b->iov[i].iov_base = b->buf[i];
-        b->iov[i].iov_len = PICOQUIC_RECV_PKT_MAX;
+        b->iov[i].iov_base = b->buf + (size_t)i * b->slot_size;
+        b->iov[i].iov_len = b->slot_size;
         b->msgs[i].msg_hdr.msg_name = &b->names[i];
         b->msgs[i].msg_hdr.msg_namelen = sizeof(b->names[i]);
         b->msgs[i].msg_hdr.msg_iov = &b->iov[i];
@@ -459,18 +493,34 @@ picoquic_recv_batch_take(picoquic_socket_ctx_t* s_ctx,
     picoquic_recv_batch_t* b = (picoquic_recv_batch_t*)s_ctx->recv_batch;
     int i;
     int bytes;
+    size_t msg_len;
+    size_t seg_len;
     if (b == NULL || b->next >= b->count) {
         return 0;
     }
-    i = b->next++;
-    bytes = (int)b->msgs[i].msg_len;
-    if (bytes <= 0) {
+    i = b->next;
+    msg_len = (size_t)b->msgs[i].msg_len;
+    if (b->seg_offset >= msg_len) {
+        /* Empty message. */
+        b->next++;
+        b->seg_offset = 0;
         return 0;
     }
-    if (bytes > buffer_max) {
-        bytes = buffer_max;
+    /* Deliver the next datagram of the message: all that remains, unless the
+     * message is a train of datagrams of seg_size bytes. */
+    seg_len = msg_len - b->seg_offset;
+    if (b->seg_size[i] > 0 && seg_len > b->seg_size[i]) {
+        seg_len = b->seg_size[i];
     }
-    memcpy(buffer, b->buf[i], (size_t)bytes);
+    bytes = (seg_len > (size_t)buffer_max) ? buffer_max : (int)seg_len;
+    memcpy(buffer, b->buf + (size_t)i * b->slot_size + b->seg_offset, (size_t)bytes);
+    /* Skip the whole datagram, even if the buffer of the caller was too small
+     * for it, so the next call starts at a datagram boundary. */
+    b->seg_offset += seg_len;
+    if (b->seg_offset >= msg_len) {
+        b->next++;
+        b->seg_offset = 0;
+    }
     if (addr_from != NULL) {
         memcpy(addr_from, &b->names[i], sizeof(*addr_from));
     }
@@ -494,18 +544,25 @@ picoquic_recv_batch_fill(picoquic_socket_ctx_t* s_ctx)
         return -1;
     }
     picoquic_recv_batch_prime(b);
-    for (i = 0; i < PICOQUIC_RECV_BATCH; i++) {
+    for (i = 0; i < b->nb_slots; i++) {
         b->msgs[i].msg_hdr.msg_namelen = sizeof(b->names[i]);
         b->msgs[i].msg_hdr.msg_controllen = sizeof(b->cmsg[i]);
         b->msgs[i].msg_hdr.msg_flags = 0;
-        b->iov[i].iov_len = PICOQUIC_RECV_PKT_MAX;
+        b->iov[i].iov_len = b->slot_size;
     }
-    n = recvmmsg(s_ctx->fd, b->msgs, PICOQUIC_RECV_BATCH, MSG_DONTWAIT, NULL);
+    n = recvmmsg(s_ctx->fd, b->msgs, b->nb_slots, MSG_DONTWAIT, NULL);
     if (n <= 0) {
         if (n < 0 && (errno == ENOSYS || errno == EOPNOTSUPP)) {
             /* This kernel has no recvmmsg. The caller falls back to recvmsg,
-             * and later receives skip the batch because disabled stays set. */
+             * and later receives skip the batch because disabled stays set.
+             * recvmsg reads one datagram at a time in a buffer too small for
+             * a train: stop receive coalescing. */
             b->disabled = 1;
+            if (s_ctx->supports_udp_recv_coalesced) {
+                int off = 0;
+                (void)setsockopt(s_ctx->fd, SOL_UDP, UDP_GRO, &off, sizeof(off));
+                s_ctx->supports_udp_recv_coalesced = 0;
+            }
         }
         if (n == 0) {
             errno = EAGAIN;
@@ -514,8 +571,27 @@ picoquic_recv_batch_fill(picoquic_socket_ctx_t* s_ctx)
         b->next = 0;
         return -1;
     }
+    for (i = 0; i < n; i++) {
+        b->seg_size[i] = 0;
+        if (s_ctx->supports_udp_recv_coalesced) {
+            struct cmsghdr* cmsg;
+            for (cmsg = CMSG_FIRSTHDR(&b->msgs[i].msg_hdr); cmsg != NULL;
+                cmsg = CMSG_NXTHDR(&b->msgs[i].msg_hdr, cmsg)) {
+                if (cmsg->cmsg_level == SOL_UDP && cmsg->cmsg_type == UDP_GRO &&
+                    cmsg->cmsg_len >= CMSG_LEN(sizeof(int))) {
+                    int gro_size = 0;
+                    memcpy(&gro_size, CMSG_DATA(cmsg), sizeof(int));
+                    if (gro_size > 0) {
+                        b->seg_size[i] = (size_t)gro_size;
+                    }
+                    break;
+                }
+            }
+        }
+    }
     b->count = n;
     b->next = 0;
+    b->seg_offset = 0;
     return n;
 }
 
@@ -551,11 +627,65 @@ picoquic_packet_loop_recv_socket(picoquic_socket_ctx_t* s_ctx,
     return bytes_recv;
 }
 
+/* Allocate the receive batch of a socket that was just opened. If
+ * recv_coalesced is set, ask the kernel to coalesce the datagrams received on
+ * the socket (UDP_GRO), which requires slots large enough for a train. If the
+ * kernel does not support the option, or if the large batch cannot be
+ * allocated, the socket receives one datagram per message, as before. */
 static void
-picoquic_recv_batch_alloc(picoquic_socket_ctx_t* s_ctx)
+picoquic_recv_batch_alloc(picoquic_socket_ctx_t* s_ctx, int recv_coalesced)
 {
     if (s_ctx->recv_batch == NULL) {
-        s_ctx->recv_batch = calloc(1, sizeof(picoquic_recv_batch_t));
+        picoquic_recv_batch_t* b = (picoquic_recv_batch_t*)calloc(1, sizeof(picoquic_recv_batch_t));
+
+        s_ctx->supports_udp_recv_coalesced = 0;
+        if (b != NULL) {
+#if !defined(PICOQUIC_WITH_IO_URING)
+            /* The io_uring loop does not read through the batch. */
+            if (recv_coalesced) {
+                int on = 1;
+                b->buf = (uint8_t*)malloc((size_t)PICOQUIC_RECV_BATCH_COALESCED * PICOQUIC_RECV_COALESCED_MAX);
+                if (b->buf != NULL) {
+                    if (setsockopt(s_ctx->fd, SOL_UDP, UDP_GRO, &on, sizeof(on)) == 0) {
+                        b->nb_slots = PICOQUIC_RECV_BATCH_COALESCED;
+                        b->slot_size = PICOQUIC_RECV_COALESCED_MAX;
+                        s_ctx->supports_udp_recv_coalesced = 1;
+                    }
+                    else {
+                        free(b->buf);
+                        b->buf = NULL;
+                    }
+                }
+            }
+#else
+            (void)recv_coalesced;
+#endif
+            if (b->buf == NULL) {
+                b->nb_slots = PICOQUIC_RECV_BATCH;
+                b->slot_size = PICOQUIC_RECV_PKT_MAX;
+                b->buf = (uint8_t*)malloc((size_t)PICOQUIC_RECV_BATCH * PICOQUIC_RECV_PKT_MAX);
+            }
+            if (b->buf == NULL) {
+                /* Without a batch, the socket is read with recvmsg. */
+                free(b);
+                b = NULL;
+            }
+        }
+        s_ctx->recv_batch = b;
+    }
+}
+
+static void
+picoquic_recv_batch_free(picoquic_socket_ctx_t* s_ctx)
+{
+    picoquic_recv_batch_t* b = (picoquic_recv_batch_t*)s_ctx->recv_batch;
+
+    if (b != NULL) {
+        if (b->buf != NULL) {
+            free(b->buf);
+        }
+        free(b);
+        s_ctx->recv_batch = NULL;
     }
 }
 #else
@@ -579,8 +709,16 @@ picoquic_packet_loop_recv_socket(picoquic_socket_ctx_t* s_ctx,
 }
 
 static void
-picoquic_recv_batch_alloc(picoquic_socket_ctx_t* s_ctx)
+picoquic_recv_batch_alloc(picoquic_socket_ctx_t* s_ctx, int recv_coalesced)
 {
+    (void)s_ctx;
+    (void)recv_coalesced;
+}
+
+static void
+picoquic_recv_batch_free(picoquic_socket_ctx_t* s_ctx)
+{
+    /* No batch on this system. */
     (void)s_ctx;
 }
 #endif
@@ -784,7 +922,7 @@ int picoquic_packet_loop_open_socket(picoquic_packet_loop_param_t* param,
 #endif
 #ifndef _WINDOWS
         if (ret == 0) {
-            picoquic_recv_batch_alloc(s_ctx);
+            picoquic_recv_batch_alloc(s_ctx, !param->do_not_use_gso);
         }
 #endif
     }
@@ -2049,10 +2187,32 @@ static void picoquic_packet_loop_set_dest_port(struct sockaddr_storage* addr_des
     }
 }
 
+/* On Linux, wait with ppoll(), whose timeout is expressed in nanoseconds, so
+ * the loop can wait for exactly the delay that picoquic asks for. poll() only
+ * waits for whole milliseconds. */
+#if defined(__linux__)
+#define PICOQUIC_LOOP_WITH_PPOLL
+#endif
+
+/* Shortest delay for which the loop waits for a socket event. For a shorter
+ * delay, the loop does not wait: it tries a nonblocking receive and then
+ * calls picoquic again, until the delay has elapsed.
+ * With poll(), a delay shorter than one millisecond cannot be waited for.
+ * With ppoll() it can, but the wake up may come late, by the timer slack of
+ * the thread (50 microseconds by default) or more. Pacing asks for delays of
+ * a few microseconds at high data rates, and its credit is limited to one
+ * quantum: a late wake up then loses credit and lowers the data rate. The
+ * loop thus only waits for delays that are long compared to that error. */
+#ifdef PICOQUIC_LOOP_WITH_PPOLL
+#define PICOQUIC_LOOP_WAIT_MIN 100
+#else
+#define PICOQUIC_LOOP_WAIT_MIN 1000
+#endif
+
 /*
- * When the next wake delay is below poll's 1ms resolution, skip poll() and
- * try a nonblocking recv instead. Streams marked active already updated
- * picoquic wake time, so the loop should send without waiting.
+ * When the next wake delay is too short to wait for (see PICOQUIC_LOOP_WAIT_MIN),
+ * skip poll() and try a nonblocking recv instead. Streams marked active already
+ * updated picoquic wake time, so the loop should send without waiting.
  */
 static int picoquic_packet_loop_try_recv(
     picoquic_socket_ctx_t* s_ctx,
@@ -2142,6 +2302,11 @@ int picoquic_packet_loop_poll(
     picoquic_packet_loop_action_enum* action,
     int* socket_rank)
 {
+#ifdef PICOQUIC_LOOP_WITH_PPOLL
+    /* Picoquic expresses times in microseconds, and ppoll() takes the
+     * delay as a timespec: wait for exactly the requested delay. */
+    struct timespec delta_ts;
+#else
     /* Picoquic expresses times in microseconds, but the timeout 
      * parameter of poll() is in milliseconds. The code below converts
      * the microsecond delay to the nearest millisecond, which is a
@@ -2152,6 +2317,7 @@ int picoquic_packet_loop_poll(
      * slowing down operations. We may need to change this code later
      * based on experience */
     int delta_t_ms = (int)((delta_t + 500) / 1000);
+#endif
     int bytes_recv = 0;
     int i_poll = (thread_ctx->wake_up_defined) ? 1 : 0;
 
@@ -2185,7 +2351,16 @@ int picoquic_packet_loop_poll(
 
     picoquic_packet_loop_set_fds(poll_list, poll_list_size, s_ctx, nb_sockets, sqmux_ctx, nb_qmux_sockets,
         thread_ctx, current_time);
+#ifdef PICOQUIC_LOOP_WITH_PPOLL
+    if (delta_t < 0) {
+        delta_t = 0;
+    }
+    delta_ts.tv_sec = (time_t)(delta_t / 1000000);
+    delta_ts.tv_nsec = (long)((delta_t % 1000000) * 1000);
+    ret_poll = ppoll(poll_list, poll_max, &delta_ts, NULL);
+#else
     ret_poll = poll(poll_list, poll_max, delta_t_ms);
+#endif
 
     if (received_ecn != NULL) {
         *received_ecn = 0;
@@ -2311,6 +2486,31 @@ int picoquic_packet_loop_select(picoquic_socket_ctx_t* s_ctx,
     if (received_ecn != NULL) {
         *received_ecn = 0;
     }
+
+#ifndef _WINDOWS
+    /* Deliver first the datagrams that a previous call read from a socket and
+     * that wait in its receive batch. The socket is not readable on their
+     * account, so select would not report them. */
+    for (int i = 0; i < nb_sockets; i++) {
+        if (picoquic_recv_batch_pending(&s_ctx[i])) {
+            bytes_recv = picoquic_packet_loop_recv_socket(&s_ctx[i], addr_from,
+                addr_dest, dest_if, received_ecn,
+                buffer, buffer_max);
+            if (bytes_recv > 0) {
+                if (addr_dest->ss_family == AF_INET6) {
+                    ((struct sockaddr_in6*)addr_dest)->sin6_port = s_ctx[i].n_port;
+                }
+                else if (addr_dest->ss_family == AF_INET) {
+                    ((struct sockaddr_in*)addr_dest)->sin_port = s_ctx[i].n_port;
+                }
+                *socket_rank = i;
+                *action = picoquic_packet_loop_action_udp_received;
+                return bytes_recv;
+            }
+        }
+    }
+    bytes_recv = 0;
+#endif
 
     FD_ZERO(&readfds);
     FD_ZERO(&writefds);
@@ -3157,12 +3357,15 @@ void* picoquic_packet_loop_v3(void* v_ctx)
             &addr_from, &addr_to, &if_index_to, &received_ecn,
             &received_buffer, &action, &socket_rank);
 #elif defined(PICOQUIC_WITH_POLL)
-        /* poll() is millisecond resolution. If picoquic already has send-ready
-         * streams (delta_t < 1ms), skip it and try a nonblocking recv so ACKs
-         * still land while we keep sending. select() does not need this shortcut:
-         * its timeout is a timeval in microseconds, so a sub-millisecond delta_t
-         * is already exact. QMux still needs poll for TCP events. */
-        if (delta_t < 1000 && nb_qmux_sockets == 0) {
+        /* If picoquic already has send-ready streams, skip the wait and try a
+         * nonblocking recv so ACKs still land while we keep sending. poll() is
+         * millisecond resolution, so that also applies there to any delay
+         * shorter than 1ms, at the cost of running the loop until the delay
+         * has elapsed. ppoll() waits for the exact delay instead. select() does
+         * not need this shortcut: its timeout is a timeval in microseconds, so a
+         * sub-millisecond delta_t is already exact. QMux still needs poll for
+         * TCP events. */
+        if (delta_t < PICOQUIC_LOOP_WAIT_MIN && nb_qmux_sockets == 0) {
             bytes_recv = picoquic_packet_loop_try_recv(
                 s_ctx, nb_sockets_available,
                 &addr_from, &addr_to, &if_index_to, &received_ecn,

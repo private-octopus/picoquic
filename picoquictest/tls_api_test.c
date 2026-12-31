@@ -13819,6 +13819,161 @@ int aegis_hp_vector_test(void)
     return ret;
 }
 
+/* Header protection with the AES suites is computed from the AES-ECB context of
+ * the suite, instead of an AES-CTR context that has to be initialized for every
+ * packet. The output must not change. The test checks:
+ * - the header protection mask of the client Initial packet in RFC 9001, appendix A.2,
+ * - for every cipher suite that is available, that the header protection context
+ *   gives the same output as the CTR cipher of the suite: for several lengths,
+ *   beyond one block, with a counter block that carries over when incremented,
+ *   and when the output is produced in several calls,
+ * - that the AES suites do use the context built on ECB.
+ */
+#define HP_AES_TEST_MAX 48
+
+static int hp_aes_compare(ptls_cipher_context_t* hp_ctx, ptls_cipher_context_t* ref_ctx,
+    const uint8_t* sample, int cipher_suite_id)
+{
+    int ret = 0;
+    static const size_t lengths[] = { 1, 4, 5, 15, 16, 17, 32, 33, HP_AES_TEST_MAX };
+    uint8_t clear[HP_AES_TEST_MAX];
+    uint8_t out[HP_AES_TEST_MAX];
+    uint8_t ref[HP_AES_TEST_MAX];
+
+    for (size_t i = 0; i < sizeof(clear); i++) {
+        clear[i] = (uint8_t)(0xa5 ^ i);
+    }
+    /* Reference: the whole output in one call. */
+    ptls_cipher_init(ref_ctx, sample);
+    ptls_cipher_encrypt(ref_ctx, ref, clear, sizeof(clear));
+
+    for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]) && ret == 0; i++) {
+        memset(out, 0, sizeof(out));
+        picoquic_pn_encrypt(hp_ctx, sample, out, clear, lengths[i]);
+        if (memcmp(out, ref, lengths[i]) != 0) {
+            DBG_PRINTF("Suite 0x%04x: header protection differs from CTR for %zu bytes", cipher_suite_id, lengths[i]);
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        /* Same output if it is produced in several calls. */
+        memset(out, 0, sizeof(out));
+        ptls_cipher_init(hp_ctx, sample);
+        ptls_cipher_encrypt(hp_ctx, out, clear, 3);
+        ptls_cipher_encrypt(hp_ctx, out + 3, clear + 3, 20);
+        ptls_cipher_encrypt(hp_ctx, out + 23, clear + 23, sizeof(clear) - 23);
+        if (memcmp(out, ref, sizeof(ref)) != 0) {
+            DBG_PRINTF("Suite 0x%04x: header protection differs from CTR when called in several steps", cipher_suite_id);
+            ret = -1;
+        }
+    }
+    if (ret == 0) {
+        /* The mask does not depend on what was computed before. */
+        picoquic_pn_encrypt(hp_ctx, sample, out, clear, 5);
+        if (memcmp(out, ref, 5) != 0) {
+            DBG_PRINTF("Suite 0x%04x: header protection differs from CTR after a longer output", cipher_suite_id);
+            ret = -1;
+        }
+    }
+    return ret;
+}
+
+static int hp_aes_suite_test(int cipher_suite_id, int is_aes)
+{
+    int ret = 0;
+    ptls_cipher_suite_t* suite = (ptls_cipher_suite_t*)picoquic_get_cipher_suite_by_id_v(cipher_suite_id);
+    uint8_t key[PTLS_MAX_SECRET_SIZE];
+    /* Samples: an ordinary one, and counter blocks for which the increment
+     * carries over one byte, eight bytes, and the whole block. */
+    uint8_t samples[4][16] = {
+        { 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f },
+        { 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xff },
+        { 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
+        { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe }
+    };
+
+    if (suite == NULL) {
+        /* Not every crypto provider has every suite. */
+        DBG_PRINTF("Suite 0x%04x is not available, not tested", cipher_suite_id);
+    }
+    else {
+        ptls_cipher_context_t* hp_ctx;
+        ptls_cipher_context_t* ref_ctx;
+
+        for (size_t i = 0; i < sizeof(key); i++) {
+            key[i] = (uint8_t)(0x30 + 7 * i);
+        }
+        hp_ctx = (ptls_cipher_context_t*)picoquic_hp_enc_create_for_test(cipher_suite_id, key);
+        ref_ctx = ptls_cipher_new(suite->aead->ctr_cipher, 1, key);
+        if (hp_ctx == NULL || ref_ctx == NULL) {
+            DBG_PRINTF("Suite 0x%04x: cannot create the header protection contexts", cipher_suite_id);
+            ret = -1;
+        }
+        else if (picoquic_pn_iv_size(hp_ctx) != suite->aead->ctr_cipher->iv_size) {
+            DBG_PRINTF("Suite 0x%04x: sample size is %zu, expected %zu", cipher_suite_id,
+                picoquic_pn_iv_size(hp_ctx), suite->aead->ctr_cipher->iv_size);
+            ret = -1;
+        }
+        else if (is_aes && suite->aead->ecb_cipher != NULL && hp_ctx->do_init == ref_ctx->do_init) {
+            DBG_PRINTF("Suite 0x%04x: header protection still uses the CTR context", cipher_suite_id);
+            ret = -1;
+        }
+        else {
+            for (int i = 0; i < 4 && ret == 0; i++) {
+                ret = hp_aes_compare(hp_ctx, ref_ctx, samples[i], cipher_suite_id);
+            }
+        }
+        if (hp_ctx != NULL) {
+            picoquic_cipher_free(hp_ctx);
+        }
+        if (ref_ctx != NULL) {
+            ptls_cipher_free(ref_ctx);
+        }
+    }
+    return ret;
+}
+
+int hp_aes_test(void)
+{
+    int ret = 0;
+    /* RFC 9001, appendix A.2: header protection of the client Initial packet. */
+    const uint8_t rfc_hp_key[16] = {
+        0x9f, 0x50, 0x44, 0x9e, 0x04, 0xa0, 0xe8, 0x10, 0x28, 0x3a, 0x1e, 0x99, 0x33, 0xad, 0xed, 0xd2 };
+    const uint8_t rfc_sample[16] = {
+        0xd1, 0xb1, 0xc9, 0x8d, 0xd7, 0x68, 0x9f, 0xb8, 0xec, 0x11, 0xd2, 0x42, 0xb1, 0x23, 0xdc, 0x9b };
+    const uint8_t rfc_mask[5] = { 0x43, 0x7b, 0x9a, 0xec, 0x36 };
+    uint8_t clear_mask[5] = { 0, 0, 0, 0, 0 };
+    uint8_t mask[5] = { 0, 0, 0, 0, 0 };
+    void* hp_ctx;
+
+    /* The test may run alone, before any QUIC context registered the crypto providers. */
+    picoquic_tls_api_init();
+
+    hp_ctx = picoquic_hp_enc_create_for_test(PICOQUIC_AES_128_GCM_SHA256, rfc_hp_key);
+    if (hp_ctx == NULL) {
+        DBG_PRINTF("%s", "Cannot create the AES-128 header protection context");
+        ret = -1;
+    }
+    else {
+        picoquic_pn_encrypt(hp_ctx, rfc_sample, mask, clear_mask, sizeof(mask));
+        if (memcmp(mask, rfc_mask, sizeof(mask)) != 0) {
+            DBG_PRINTF("%s", "Header protection mask differs from RFC 9001, appendix A.2");
+            ret = -1;
+        }
+        picoquic_cipher_free(hp_ctx);
+    }
+    if (ret == 0) {
+        ret = hp_aes_suite_test(PICOQUIC_AES_128_GCM_SHA256, 1);
+    }
+    if (ret == 0) {
+        ret = hp_aes_suite_test(PICOQUIC_AES_256_GCM_SHA384, 1);
+    }
+    if (ret == 0) {
+        ret = hp_aes_suite_test(PICOQUIC_CHACHA20_POLY1305_SHA256, 0);
+    }
+    return ret;
+}
+
 static int aegis_negotiation_test_one(int client_cipher_suite_id, int server_cipher_suite_id,
     uint16_t expected_cipher_suite_id)
 {

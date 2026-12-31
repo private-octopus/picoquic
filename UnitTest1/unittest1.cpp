@@ -397,6 +397,18 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(sockloop_recv_coalesced)
+        {
+            int ret = sockloop_recv_coalesced_test();
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(sockloop_short_wait)
+        {
+            int ret = sockloop_short_wait_test();
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(splay)
         {
             int ret = splay_test();
@@ -4630,6 +4642,12 @@ namespace UnitTest1
 
         TEST_METHOD(aegis_hp_vector) {
             int ret = aegis_hp_vector_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(hp_aes) {
+            int ret = hp_aes_test();
 
             Assert::AreEqual(ret, 0);
         }
