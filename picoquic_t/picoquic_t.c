@@ -165,6 +165,7 @@ static const picoquic_test_def_t test_table[] = {
     { "sockloop_qmux_send_reset", sockloop_qmux_send_reset_test },
     { "sockloop_eintr", sockloop_eintr_test },
     { "sockloop_recv_coalesced", sockloop_recv_coalesced_test },
+    { "sockloop_short_wait", sockloop_short_wait_test },
     { "splay", splay_test },
     { "rbtree", rbtree_test },
     { "create_cnx", create_cnx_test },

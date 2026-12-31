@@ -2951,3 +2951,91 @@ int sockloop_time_check_stop_test(void)
     }
     return ret;
 }
+
+/* When picoquic or the application asks the loop to come back after a delay
+ * shorter than one millisecond, the loop must wait for that delay. It must not
+ * run without pause until the delay has elapsed, which uses a whole processor
+ * for as long as short timers are pending, as is the case while receiving a
+ * media stream. The application asks here for a delay of 500 microseconds at
+ * every time check, and the test counts the time checks: each one stands for
+ * one pass of the loop. The check is only made on Linux, where the loop waits
+ * with ppoll or select. With poll, a delay below one millisecond cannot be
+ * waited for.
+ */
+#define SOCKLOOP_SHORT_WAIT_DELAY 500
+#define SOCKLOOP_SHORT_WAIT_DURATION_MS 300
+
+typedef struct st_sockloop_short_wait_t {
+    volatile int nb_time_check;
+} sockloop_short_wait_t;
+
+static int sockloop_short_wait_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum cb_mode,
+    void* callback_ctx, void* callback_arg)
+{
+    sockloop_short_wait_t* ctx = (sockloop_short_wait_t*)callback_ctx;
+#ifdef _WINDOWS
+    UNREFERENCED_PARAMETER(quic);
+#else
+    (void)quic;
+#endif
+    if (cb_mode == picoquic_packet_loop_ready) {
+        ((picoquic_packet_loop_options_t*)callback_arg)->do_time_check = 1;
+    }
+    else if (cb_mode == picoquic_packet_loop_time_check) {
+        ((packet_loop_time_check_arg_t*)callback_arg)->delta_t = SOCKLOOP_SHORT_WAIT_DELAY;
+        ctx->nb_time_check++;
+    }
+    return 0;
+}
+
+int sockloop_short_wait_test(void)
+{
+    int ret = 0;
+    sockloop_short_wait_t ctx = { 0 };
+    picoquic_packet_loop_param_t param = { 0 };
+    picoquic_network_thread_ctx_t* thread_ctx = NULL;
+    picoquic_quic_t* quic = picoquic_create(8, NULL, NULL, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
+        NULL, NULL, NULL, picoquic_current_time(), NULL, NULL, NULL, 0);
+
+    if (quic == NULL) {
+        ret = -1;
+    }
+    else {
+        param.local_af = AF_INET;
+        thread_ctx = picoquic_start_network_thread(quic, &param, sockloop_short_wait_cb, &ctx, &ret);
+        if (thread_ctx == NULL) {
+            if (ret == 0) {
+                ret = -1;
+            }
+        }
+        else {
+            uint64_t start_time = picoquic_current_time();
+            uint64_t elapsed;
+            int nb_time_check;
+            int nb_max;
+
+            SLEEP(SOCKLOOP_SHORT_WAIT_DURATION_MS);
+            nb_time_check = ctx.nb_time_check;
+            elapsed = picoquic_current_time() - start_time;
+            picoquic_delete_network_thread(thread_ctx);
+            /* If every pass waits for the delay, there cannot be more passes than
+             * delays in the elapsed time. Allow a few more for the start of the loop. */
+            nb_max = (int)(elapsed / SOCKLOOP_SHORT_WAIT_DELAY) + 16;
+            if (nb_time_check == 0) {
+                DBG_PRINTF("%s", "The loop did not run");
+                ret = -1;
+            }
+#if defined(__linux__) && !defined(PICOQUIC_WITH_IO_URING)
+            else if (nb_time_check > nb_max) {
+                DBG_PRINTF("The loop did not wait: %d passes in %" PRIu64 " us, expected at most %d",
+                    nb_time_check, elapsed, nb_max);
+                ret = -1;
+            }
+#else
+            (void)nb_max;
+#endif
+        }
+        picoquic_free(quic);
+    }
+    return ret;
+}

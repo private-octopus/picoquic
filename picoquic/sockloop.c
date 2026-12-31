@@ -2151,10 +2151,28 @@ static void picoquic_packet_loop_set_dest_port(struct sockaddr_storage* addr_des
     }
 }
 
+/* On Linux, wait with ppoll(), whose timeout is expressed in nanoseconds, so
+ * the loop can wait for exactly the delay that picoquic asks for. poll() only
+ * waits for whole milliseconds. */
+#if defined(__linux__)
+#define PICOQUIC_LOOP_WITH_PPOLL
+#endif
+
+/* Shortest delay for which the loop waits for a socket event. For a shorter
+ * delay, the loop does not wait: it tries a nonblocking receive and then
+ * calls picoquic again. With ppoll() that is only needed when there is no
+ * delay at all. With poll(), a delay shorter than one millisecond cannot be
+ * waited for, and the loop keeps running until the delay has elapsed. */
+#ifdef PICOQUIC_LOOP_WITH_PPOLL
+#define PICOQUIC_LOOP_WAIT_MIN 1
+#else
+#define PICOQUIC_LOOP_WAIT_MIN 1000
+#endif
+
 /*
- * When the next wake delay is below poll's 1ms resolution, skip poll() and
- * try a nonblocking recv instead. Streams marked active already updated
- * picoquic wake time, so the loop should send without waiting.
+ * When the next wake delay is too short to wait for (see PICOQUIC_LOOP_WAIT_MIN),
+ * skip poll() and try a nonblocking recv instead. Streams marked active already
+ * updated picoquic wake time, so the loop should send without waiting.
  */
 static int picoquic_packet_loop_try_recv(
     picoquic_socket_ctx_t* s_ctx,
@@ -2244,6 +2262,11 @@ int picoquic_packet_loop_poll(
     picoquic_packet_loop_action_enum* action,
     int* socket_rank)
 {
+#ifdef PICOQUIC_LOOP_WITH_PPOLL
+    /* Picoquic expresses times in microseconds, and ppoll() takes the
+     * delay as a timespec: wait for exactly the requested delay. */
+    struct timespec delta_ts;
+#else
     /* Picoquic expresses times in microseconds, but the timeout 
      * parameter of poll() is in milliseconds. The code below converts
      * the microsecond delay to the nearest millisecond, which is a
@@ -2254,6 +2277,7 @@ int picoquic_packet_loop_poll(
      * slowing down operations. We may need to change this code later
      * based on experience */
     int delta_t_ms = (int)((delta_t + 500) / 1000);
+#endif
     int bytes_recv = 0;
     int i_poll = (thread_ctx->wake_up_defined) ? 1 : 0;
 
@@ -2287,7 +2311,16 @@ int picoquic_packet_loop_poll(
 
     picoquic_packet_loop_set_fds(poll_list, poll_list_size, s_ctx, nb_sockets, sqmux_ctx, nb_qmux_sockets,
         thread_ctx, current_time);
+#ifdef PICOQUIC_LOOP_WITH_PPOLL
+    if (delta_t < 0) {
+        delta_t = 0;
+    }
+    delta_ts.tv_sec = (time_t)(delta_t / 1000000);
+    delta_ts.tv_nsec = (long)((delta_t % 1000000) * 1000);
+    ret_poll = ppoll(poll_list, poll_max, &delta_ts, NULL);
+#else
     ret_poll = poll(poll_list, poll_max, delta_t_ms);
+#endif
 
     if (received_ecn != NULL) {
         *received_ecn = 0;
@@ -3284,12 +3317,15 @@ void* picoquic_packet_loop_v3(void* v_ctx)
             &addr_from, &addr_to, &if_index_to, &received_ecn,
             &received_buffer, &action, &socket_rank);
 #elif defined(PICOQUIC_WITH_POLL)
-        /* poll() is millisecond resolution. If picoquic already has send-ready
-         * streams (delta_t < 1ms), skip it and try a nonblocking recv so ACKs
-         * still land while we keep sending. select() does not need this shortcut:
-         * its timeout is a timeval in microseconds, so a sub-millisecond delta_t
-         * is already exact. QMux still needs poll for TCP events. */
-        if (delta_t < 1000 && nb_qmux_sockets == 0) {
+        /* If picoquic already has send-ready streams, skip the wait and try a
+         * nonblocking recv so ACKs still land while we keep sending. poll() is
+         * millisecond resolution, so that also applies there to any delay
+         * shorter than 1ms, at the cost of running the loop until the delay
+         * has elapsed. ppoll() waits for the exact delay instead. select() does
+         * not need this shortcut: its timeout is a timeval in microseconds, so a
+         * sub-millisecond delta_t is already exact. QMux still needs poll for
+         * TCP events. */
+        if (delta_t < PICOQUIC_LOOP_WAIT_MIN && nb_qmux_sockets == 0) {
             bytes_recv = picoquic_packet_loop_try_recv(
                 s_ctx, nb_sockets_available,
                 &addr_from, &addr_to, &if_index_to, &received_ecn,
