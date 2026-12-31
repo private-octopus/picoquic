@@ -2312,6 +2312,31 @@ int picoquic_packet_loop_select(picoquic_socket_ctx_t* s_ctx,
         *received_ecn = 0;
     }
 
+#ifndef _WINDOWS
+    /* Deliver first the datagrams that a previous call read from a socket and
+     * that wait in its receive batch. The socket is not readable on their
+     * account, so select would not report them. */
+    for (int i = 0; i < nb_sockets; i++) {
+        if (picoquic_recv_batch_pending(&s_ctx[i])) {
+            bytes_recv = picoquic_packet_loop_recv_socket(&s_ctx[i], addr_from,
+                addr_dest, dest_if, received_ecn,
+                buffer, buffer_max);
+            if (bytes_recv > 0) {
+                if (addr_dest->ss_family == AF_INET6) {
+                    ((struct sockaddr_in6*)addr_dest)->sin6_port = s_ctx[i].n_port;
+                }
+                else if (addr_dest->ss_family == AF_INET) {
+                    ((struct sockaddr_in*)addr_dest)->sin_port = s_ctx[i].n_port;
+                }
+                *socket_rank = i;
+                *action = picoquic_packet_loop_action_udp_received;
+                return bytes_recv;
+            }
+        }
+    }
+    bytes_recv = 0;
+#endif
+
     FD_ZERO(&readfds);
     FD_ZERO(&writefds);
 
