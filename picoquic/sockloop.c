@@ -419,6 +419,17 @@ static int picoquic_packet_loop_would_block(void)
 /* Size of a receive slot when coalescing is enabled: the largest train that the
  * kernel can return is a full UDP payload. */
 #define PICOQUIC_RECV_COALESCED_MAX 0x10000
+/* Number of slots used when coalescing is enabled. The loop delivers a whole
+ * batch before it looks at the other sockets or at the wake up pipe, and a
+ * slot may then hold a train of several tens of datagrams instead of one:
+ * fewer slots keep the batch short. Reading more trains per call does not
+ * improve the data rate. */
+#ifndef PICOQUIC_RECV_BATCH_COALESCED
+#define PICOQUIC_RECV_BATCH_COALESCED 8
+#endif
+#if PICOQUIC_RECV_BATCH_COALESCED > PICOQUIC_RECV_BATCH
+#error "PICOQUIC_RECV_BATCH_COALESCED cannot be larger than PICOQUIC_RECV_BATCH"
+#endif
 
 typedef struct st_picoquic_recv_batch {
     int count;
@@ -434,10 +445,11 @@ typedef struct st_picoquic_recv_batch {
     size_t seg_size[PICOQUIC_RECV_BATCH];
     /* Bytes of the current message (msgs[next]) already delivered. */
     size_t seg_offset;
-    /* The batch holds PICOQUIC_RECV_BATCH slots of slot_size bytes each, in
-     * buf: PICOQUIC_RECV_PKT_MAX bytes, or PICOQUIC_RECV_COALESCED_MAX if
-     * receive coalescing is enabled. The large slots cost address space, not
-     * memory: the system only backs the pages that received data touches. */
+    /* The batch reads into nb_slots slots of slot_size bytes each, in buf:
+     * PICOQUIC_RECV_BATCH slots of PICOQUIC_RECV_PKT_MAX bytes, or
+     * PICOQUIC_RECV_BATCH_COALESCED slots of PICOQUIC_RECV_COALESCED_MAX bytes
+     * if receive coalescing is enabled. */
+    int nb_slots;
     size_t slot_size;
     uint8_t* buf;
 } picoquic_recv_batch_t;
@@ -449,7 +461,7 @@ picoquic_recv_batch_prime(picoquic_recv_batch_t* b)
     if (b->primed) {
         return;
     }
-    for (i = 0; i < PICOQUIC_RECV_BATCH; i++) {
+    for (i = 0; i < b->nb_slots; i++) {
         memset(&b->msgs[i], 0, sizeof(b->msgs[i]));
         b->iov[i].iov_base = b->buf + (size_t)i * b->slot_size;
         b->iov[i].iov_len = b->slot_size;
@@ -532,13 +544,13 @@ picoquic_recv_batch_fill(picoquic_socket_ctx_t* s_ctx)
         return -1;
     }
     picoquic_recv_batch_prime(b);
-    for (i = 0; i < PICOQUIC_RECV_BATCH; i++) {
+    for (i = 0; i < b->nb_slots; i++) {
         b->msgs[i].msg_hdr.msg_namelen = sizeof(b->names[i]);
         b->msgs[i].msg_hdr.msg_controllen = sizeof(b->cmsg[i]);
         b->msgs[i].msg_hdr.msg_flags = 0;
         b->iov[i].iov_len = b->slot_size;
     }
-    n = recvmmsg(s_ctx->fd, b->msgs, PICOQUIC_RECV_BATCH, MSG_DONTWAIT, NULL);
+    n = recvmmsg(s_ctx->fd, b->msgs, b->nb_slots, MSG_DONTWAIT, NULL);
     if (n <= 0) {
         if (n < 0 && (errno == ENOSYS || errno == EOPNOTSUPP)) {
             /* This kernel has no recvmmsg. The caller falls back to recvmsg,
@@ -632,9 +644,10 @@ picoquic_recv_batch_alloc(picoquic_socket_ctx_t* s_ctx, int recv_coalesced)
             /* The io_uring loop does not read through the batch. */
             if (recv_coalesced) {
                 int on = 1;
-                b->buf = (uint8_t*)malloc((size_t)PICOQUIC_RECV_BATCH * PICOQUIC_RECV_COALESCED_MAX);
+                b->buf = (uint8_t*)malloc((size_t)PICOQUIC_RECV_BATCH_COALESCED * PICOQUIC_RECV_COALESCED_MAX);
                 if (b->buf != NULL) {
                     if (setsockopt(s_ctx->fd, SOL_UDP, UDP_GRO, &on, sizeof(on)) == 0) {
+                        b->nb_slots = PICOQUIC_RECV_BATCH_COALESCED;
                         b->slot_size = PICOQUIC_RECV_COALESCED_MAX;
                         s_ctx->supports_udp_recv_coalesced = 1;
                     }
@@ -648,6 +661,7 @@ picoquic_recv_batch_alloc(picoquic_socket_ctx_t* s_ctx, int recv_coalesced)
             (void)recv_coalesced;
 #endif
             if (b->buf == NULL) {
+                b->nb_slots = PICOQUIC_RECV_BATCH;
                 b->slot_size = PICOQUIC_RECV_PKT_MAX;
                 b->buf = (uint8_t*)malloc((size_t)PICOQUIC_RECV_BATCH * PICOQUIC_RECV_PKT_MAX);
             }

@@ -93,7 +93,8 @@ The `param` argument contains data to parameterize the packet loop:
   to coalesce the UDP packets that it receives, on Windows and on Linux
   (`UDP_GRO`, since Linux 5.0): a train of packets sent by the same peer
   is then read in a single message, and the loop delivers the packets of
-  the train to the stack one by one. Setting this flag also disables the
+  the train to the stack one by one. The loop then reads at most 8 trains
+  per call, instead of 32 packets. Setting this flag also disables the
   receive coalescing.
 
 * `extra_socket_required`: request to create a secondary socket, used
