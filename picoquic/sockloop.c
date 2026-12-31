@@ -2196,11 +2196,15 @@ static void picoquic_packet_loop_set_dest_port(struct sockaddr_storage* addr_des
 
 /* Shortest delay for which the loop waits for a socket event. For a shorter
  * delay, the loop does not wait: it tries a nonblocking receive and then
- * calls picoquic again. With ppoll() that is only needed when there is no
- * delay at all. With poll(), a delay shorter than one millisecond cannot be
- * waited for, and the loop keeps running until the delay has elapsed. */
+ * calls picoquic again, until the delay has elapsed.
+ * With poll(), a delay shorter than one millisecond cannot be waited for.
+ * With ppoll() it can, but the wake up may come late, by the timer slack of
+ * the thread (50 microseconds by default) or more. Pacing asks for delays of
+ * a few microseconds at high data rates, and its credit is limited to one
+ * quantum: a late wake up then loses credit and lowers the data rate. The
+ * loop thus only waits for delays that are long compared to that error. */
 #ifdef PICOQUIC_LOOP_WITH_PPOLL
-#define PICOQUIC_LOOP_WAIT_MIN 1
+#define PICOQUIC_LOOP_WAIT_MIN 100
 #else
 #define PICOQUIC_LOOP_WAIT_MIN 1000
 #endif
