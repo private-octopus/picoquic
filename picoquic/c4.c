@@ -71,6 +71,7 @@
 #define C4_DROP_RATE_1024 512 /* 50%, samples below this fraction of the nominal rate may signal a capacity drop */
 #define C4_ALPHA_PEAK 922 /* 90%, fraction of the peak rate used if application limited */
 #define C4_PEAK_RATIO_MIN 1536 /* 150%, ignore the peak rate if it is closer than that to the nominal rate */
+#define C4_PEAK_LOSS_1024 768 /* 75%, reduction of the peak rate after losses with a high delay */
 #define C4_PEAK_HOLD_ERAS 3 /* Number of era changes before using the peak rate again after a delay or CE signal */
 #define C4_ALPHA_DRAINING 768 /* 75 % */ /* was 896 */
 #define C4_ALPHA_DRAINING_MID 896 /* 7/8th -- as used in initial draining tests */
@@ -1536,6 +1537,21 @@ void c4_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_a
     }
 }
 
+/* Losses with a high delay show a full buffer: the link may be slower than when the peak rate was measured.
+ * Competition causes the same signals, so reduce the peak rate progressively. If the rate is also low, the high RTT
+ * is not jitter: do not re-enter Initial until the rate grows. */
+static void c4_reduce_peak_rate(picoquic_path_t* path_x, c4_state_t* c4_state)
+{
+    if (c4_state->was_app_limited && c4_state->recent_delay_excess > 0 && c4_state->alg_state != c4_recovery) {
+        uint64_t peak_rate = MULT1024(C4_PEAK_LOSS_1024, path_x->peak_bandwidth_estimate);
+
+        path_x->peak_bandwidth_estimate = (peak_rate > path_x->bandwidth_estimate) ? peak_rate : path_x->bandwidth_estimate;
+        if (path_x->bandwidth_estimate < MULT1024(C4_DROP_RATE_1024, c4_state->nominal_rate)) {
+            c4_state->is_after_drop = 1;
+        }
+    }
+}
+
 /* Reaction to ECN/CE or sustained losses.
  * This is more or less the same code as added to bbr.
  * This code is called if an ECN/EC event is received, 
@@ -1553,6 +1569,9 @@ static void c4_notify_congestion(
     c4_state->congestion_notified = 1;
     if (c_mode != c4_congestion_loss) {
         c4_state->peak_hold_eras = C4_PEAK_HOLD_ERAS;
+    }
+    else {
+        c4_reduce_peak_rate(path_x, c4_state);
     }
 
     if (c_mode == c4_congestion_ecn) {

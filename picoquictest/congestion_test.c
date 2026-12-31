@@ -2526,7 +2526,7 @@ static uint64_t c4_app_limited_test_era(picoquic_cnx_t* cnx, uint64_t rate, uint
 }
 
 /* After an application limited era, C4 paces at 90% of the peak rate if that is much more than the nominal rate.
- * Delay and CE signals suspend that for a few eras, losses do not. */
+ * Delay and CE signals suspend that for a few eras, losses do not. Losses with a high delay reduce the peak rate. */
 int c4_app_limited_peak_test(void)
 {
     int ret = 0;
@@ -2577,6 +2577,32 @@ int c4_app_limited_peak_test(void)
         if (ret == 0 && nb_low_checks == 0) {
             DBG_PRINTF("%s", "Low peak not tested in cruising");
             ret = -1;
+        }
+        for (int is_late = 0; ret == 0 && is_late < 2; is_late++) {
+            /* 8 losses while cruising, after an ACK with a normal or high delay */
+            uint64_t expected_peak = (is_late) ? (3 * high_peak) / 4 : high_peak;
+            uint64_t first_lost;
+
+            path_x->peak_bandwidth_estimate = high_peak;
+            for (int i = 0; i < 8 || (i < 40 && c4_review_test_state(cnx) != 2); i++) {
+                (void)c4_app_limited_test_era(cnx, rate, 50000, 0, 1, &simulated_time);
+            }
+            (void)c4_app_limited_test_era(cnx, rate, (is_late) ? 90000 : 50000, 0, 1, &simulated_time);
+            path_x->last_sender_limited_time = simulated_time;
+            c4_review_test_send(cnx, 16, 0);
+            first_lost = cnx->pkt_ctx[picoquic_packet_context_application].send_sequence - 16;
+            if (c4_review_test_state(cnx) != 2) {
+                DBG_PRINTF("C4 state %" PRIu64 " before losses, expected cruising", c4_review_test_state(cnx));
+                ret = -1;
+            }
+            for (uint64_t i = 0; i < 8; i++) {
+                c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, first_lost + i, &simulated_time);
+            }
+            if (path_x->peak_bandwidth_estimate + 1024 < expected_peak || path_x->peak_bandwidth_estimate > expected_peak + 1024) {
+                DBG_PRINTF("After losses, delay %s, peak %" PRIu64 ", expected %" PRIu64, (is_late) ? "high" : "normal",
+                    path_x->peak_bandwidth_estimate, expected_peak);
+                ret = -1;
+            }
         }
         path_x->peak_bandwidth_estimate = high_peak;
         for (int with_ce = 0; ret == 0 && with_ce < 2; with_ce++) {
