@@ -746,19 +746,20 @@ xdp_lookup_neigh(picoquic_af_xdp_t* x, const struct sockaddr* dest, int ifindex,
         return -1;
     }
 
-    if (is_known) {
-        /* The kernel does not see the frames sent by AF_XDP, so it would keep
-         * a stale entry for ever. Ask it to verify that the next hop is still there. */
-        (void)picoquic_neigh_probe(x->netlink_fd, &x->nl_seq, family, nexthop, addr_len, ifindex);
-    }
-    if (family == AF_INET && picoquic_arp_lookup(ifindex, nexthop, dmac) == 0) {
-        /* gateway (or on-link dest) from ARP */
-    } else if (picoquic_neigh_lookup(x->netlink_fd, &x->nl_seq, family, nexthop, addr_len, ifindex, dmac) != 0) {
+    int is_permanent = 0;
+    if ((family == AF_INET && picoquic_arp_lookup(ifindex, nexthop, dmac, &is_permanent) == 0) ||
+        picoquic_neigh_lookup(x->netlink_fd, &x->nl_seq, family, nexthop, addr_len, ifindex, dmac, &is_permanent) == 0) {
+        if (is_known && !is_permanent) {
+            /* The kernel does not see the frames sent by AF_XDP, so it would keep
+             * a stale entry for ever. Ask it to verify that the next hop is still there. */
+            (void)picoquic_neigh_probe(x->netlink_fd, &x->nl_seq, family, nexthop, addr_len, ifindex);
+        }
+    } else {
         /* Probe the next hop, not the peer. The kernel emits ARP or an
          * IPv6 Neighbor Solicitation; no application UDP is sent. */
         (void)picoquic_neigh_probe(x->netlink_fd, &x->nl_seq, family, nexthop, addr_len, ifindex);
-        if (family != AF_INET || picoquic_arp_lookup(ifindex, nexthop, dmac) != 0) {
-            if (picoquic_neigh_lookup(x->netlink_fd, &x->nl_seq, family, nexthop, addr_len, ifindex, dmac) != 0) {
+        if (family != AF_INET || picoquic_arp_lookup(ifindex, nexthop, dmac, &is_permanent) != 0) {
+            if (picoquic_neigh_lookup(x->netlink_fd, &x->nl_seq, family, nexthop, addr_len, ifindex, dmac, &is_permanent) != 0) {
                 return -1;
             }
         }

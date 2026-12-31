@@ -35,6 +35,7 @@ typedef struct st_picoquic_neigh_view_t {
     size_t dst_len;
     const uint8_t* lladdr;
     size_t lladdr_len;
+    int is_permanent;
 } picoquic_neigh_view_t;
 
 /* 0 and mac filled when view is the requested neighbor and has a unicast MAC. */
@@ -42,14 +43,19 @@ int picoquic_neigh_view_accept(const picoquic_neigh_view_t* view,
     int family, const uint8_t* addr, size_t addr_len, uint8_t mac[6]);
 
 #if defined(__linux__)
-int picoquic_arp_lookup(int ifindex, const uint8_t addr4[4], uint8_t mac[6]);
+/*
+ * The lookups set is_permanent if the entry was configured as static.
+ */
+int picoquic_arp_lookup(int ifindex, const uint8_t addr4[4], uint8_t mac[6], int* is_permanent);
 
 int picoquic_neigh_lookup(int netlink_fd, uint32_t* seq, int family,
-    const uint8_t* addr, size_t addr_len, int ifindex, uint8_t mac[6]);
+    const uint8_t* addr, size_t addr_len, int ifindex, uint8_t mac[6], int* is_permanent);
 
 /*
  * Ask the kernel to resolve the next hop. RTM_NEWNEIGH with NTF_USE makes
  * the kernel send ARP or a Neighbor Solicitation. No UDP datagram is sent.
+ * Do not call it for a permanent entry: since Linux 5.16 the entry would
+ * lose that state and expire if the next hop does not answer.
  * Returns 0 when the kernel accepts the request.
  */
 int picoquic_neigh_probe(int netlink_fd, uint32_t* seq, int family,
@@ -62,7 +68,7 @@ int picoquic_neigh_probe(int netlink_fd, uint32_t* seq, int family,
  * read another message.
  */
 int picoquic_neigh_scan_dump(const uint8_t* buf, size_t len,
-    int family, const uint8_t* addr, size_t addr_len, uint8_t mac[6]);
+    int family, const uint8_t* addr, size_t addr_len, uint8_t mac[6], int* is_permanent);
 #endif
 
 #ifdef __cplusplus
