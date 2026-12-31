@@ -350,6 +350,10 @@ int picoquic_win_recvmsg_async_finish(
 
 #endif
 
+#ifndef _WINDOWS
+static void picoquic_recv_batch_free(picoquic_socket_ctx_t* s_ctx);
+#endif
+
 void picoquic_packet_loop_close_socket(picoquic_socket_ctx_t* s_ctx)
 {
     if (s_ctx->fd != INVALID_SOCKET) {
@@ -366,11 +370,9 @@ void picoquic_packet_loop_close_socket(picoquic_socket_ctx_t* s_ctx)
         free(s_ctx->recv_buffer);
         s_ctx->recv_buffer = NULL;
     }
+#else
+    picoquic_recv_batch_free(s_ctx);
 #endif
-    if (s_ctx->recv_batch != NULL) {
-        free(s_ctx->recv_batch);
-        s_ctx->recv_batch = NULL;
-    }
 }
 
 
@@ -432,11 +434,10 @@ typedef struct st_picoquic_recv_batch {
     size_t seg_size[PICOQUIC_RECV_BATCH];
     /* Bytes of the current message (msgs[next]) already delivered. */
     size_t seg_offset;
-    /* The batch holds PICOQUIC_RECV_BATCH slots of slot_size bytes each, allocated
-     * after this structure: PICOQUIC_RECV_PKT_MAX bytes, or
-     * PICOQUIC_RECV_COALESCED_MAX if receive coalescing is enabled. The large
-     * slots cost address space, not memory: the system only backs the pages
-     * that received data touches. */
+    /* The batch holds PICOQUIC_RECV_BATCH slots of slot_size bytes each, in
+     * buf: PICOQUIC_RECV_PKT_MAX bytes, or PICOQUIC_RECV_COALESCED_MAX if
+     * receive coalescing is enabled. The large slots cost address space, not
+     * memory: the system only backs the pages that received data touches. */
     size_t slot_size;
     uint8_t* buf;
 } picoquic_recv_batch_t;
@@ -623,40 +624,54 @@ static void
 picoquic_recv_batch_alloc(picoquic_socket_ctx_t* s_ctx, int recv_coalesced)
 {
     if (s_ctx->recv_batch == NULL) {
-        picoquic_recv_batch_t* b = NULL;
-        size_t slot_size = PICOQUIC_RECV_PKT_MAX;
+        picoquic_recv_batch_t* b = (picoquic_recv_batch_t*)calloc(1, sizeof(picoquic_recv_batch_t));
 
         s_ctx->supports_udp_recv_coalesced = 0;
+        if (b != NULL) {
 #if !defined(PICOQUIC_WITH_IO_URING)
-        /* The io_uring loop does not read through the batch. */
-        if (recv_coalesced) {
-            int on = 1;
-            b = (picoquic_recv_batch_t*)malloc(sizeof(picoquic_recv_batch_t) +
-                (size_t)PICOQUIC_RECV_BATCH * PICOQUIC_RECV_COALESCED_MAX);
-            if (b != NULL) {
-                if (setsockopt(s_ctx->fd, SOL_UDP, UDP_GRO, &on, sizeof(on)) == 0) {
-                    slot_size = PICOQUIC_RECV_COALESCED_MAX;
-                    s_ctx->supports_udp_recv_coalesced = 1;
-                }
-                else {
-                    free(b);
-                    b = NULL;
+            /* The io_uring loop does not read through the batch. */
+            if (recv_coalesced) {
+                int on = 1;
+                b->buf = (uint8_t*)malloc((size_t)PICOQUIC_RECV_BATCH * PICOQUIC_RECV_COALESCED_MAX);
+                if (b->buf != NULL) {
+                    if (setsockopt(s_ctx->fd, SOL_UDP, UDP_GRO, &on, sizeof(on)) == 0) {
+                        b->slot_size = PICOQUIC_RECV_COALESCED_MAX;
+                        s_ctx->supports_udp_recv_coalesced = 1;
+                    }
+                    else {
+                        free(b->buf);
+                        b->buf = NULL;
+                    }
                 }
             }
-        }
 #else
-        (void)recv_coalesced;
+            (void)recv_coalesced;
 #endif
-        if (b == NULL) {
-            b = (picoquic_recv_batch_t*)malloc(sizeof(picoquic_recv_batch_t) +
-                (size_t)PICOQUIC_RECV_BATCH * slot_size);
-        }
-        if (b != NULL) {
-            memset(b, 0, sizeof(picoquic_recv_batch_t));
-            b->slot_size = slot_size;
-            b->buf = (uint8_t*)(b + 1);
+            if (b->buf == NULL) {
+                b->slot_size = PICOQUIC_RECV_PKT_MAX;
+                b->buf = (uint8_t*)malloc((size_t)PICOQUIC_RECV_BATCH * PICOQUIC_RECV_PKT_MAX);
+            }
+            if (b->buf == NULL) {
+                /* Without a batch, the socket is read with recvmsg. */
+                free(b);
+                b = NULL;
+            }
         }
         s_ctx->recv_batch = b;
+    }
+}
+
+static void
+picoquic_recv_batch_free(picoquic_socket_ctx_t* s_ctx)
+{
+    picoquic_recv_batch_t* b = (picoquic_recv_batch_t*)s_ctx->recv_batch;
+
+    if (b != NULL) {
+        if (b->buf != NULL) {
+            free(b->buf);
+        }
+        free(b);
+        s_ctx->recv_batch = NULL;
     }
 }
 #else
@@ -684,6 +699,13 @@ picoquic_recv_batch_alloc(picoquic_socket_ctx_t* s_ctx, int recv_coalesced)
 {
     (void)s_ctx;
     (void)recv_coalesced;
+}
+
+static void
+picoquic_recv_batch_free(picoquic_socket_ctx_t* s_ctx)
+{
+    /* No batch on this system. */
+    (void)s_ctx;
 }
 #endif
 #endif
