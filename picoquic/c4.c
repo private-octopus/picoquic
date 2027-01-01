@@ -69,6 +69,10 @@
 #define C4_PUSH_NO_GROWTH_MAX 1536 /* Stop pushing after 1.5 intervals without growth, in 1/1024th */
 #define C4_PUSH_EFFICIENCY_MIN 768 /* 75%, efficiency of the push required to move from Pushing to Initial */
 #define C4_DROP_RATE_1024 512 /* 50%, samples below this fraction of the nominal rate may signal a capacity drop */
+#define C4_ALPHA_PEAK 922 /* 90%, fraction of the peak rate used if application limited */
+#define C4_PEAK_RATIO_MIN 1536 /* 150%, ignore the peak rate if it is closer than that to the nominal rate */
+#define C4_PEAK_LOSS_1024 768 /* 75%, reduction of the peak rate after losses with a high delay */
+#define C4_PEAK_HOLD_ERAS 3 /* Number of era changes before using the peak rate again after a delay or CE signal */
 #define C4_ALPHA_DRAINING 768 /* 75 % */ /* was 896 */
 #define C4_ALPHA_DRAINING_MID 896 /* 7/8th -- as used in initial draining tests */
 
@@ -144,6 +148,8 @@ typedef struct st_c4_state_t {
 
     uint64_t delay_threshold;
     uint64_t recent_delay_excess;
+    int peak_hold_eras; /* Remaining era changes before the peak rate can be used */
+    uint64_t era_sender_limited_time; /* Last time the application limited the sender, as of the start of the era */
 
     uint64_t drop_start_time; /* Time of the first of successive signs of a capacity drop, 0 if none */
     uint64_t drop_end_sequence; /* First packet sent after the last reaction to a capacity drop */
@@ -169,6 +175,7 @@ typedef struct st_c4_state_t {
     unsigned int is_initial_after_push : 1; /* Initial entered from Pushing: the push increases progressively */
     unsigned int is_initial_seeded : 1; /* Initial entered at a remembered rate: eras without growth count even if limited */
     unsigned int era_was_blocked : 1; /* Flow control blocked the sender during this era */
+    unsigned int was_app_limited : 1; /* The application limited the sender during the previous era */
     unsigned int interval_was_blocked : 1; /* Same as era_was_blocked, per interval instead of per era */
     unsigned int use_seed_cwin : 1;
     unsigned int excess_ce_after_push : 1;
@@ -500,6 +507,22 @@ static uint64_t c4_base_rate(c4_state_t* c4_state)
     return base_rate;
 }
 
+/* The nominal rate of an application limited sender falls close to the application's rate under competition or losses.
+ * Sending large frames at the measured peak rate avoids delaying them. Returns 0 if the peak rate should not be used.
+ * Delay or CE signals show that a queue builds up, and suspend the rule. Losses do not, because they may be random. */
+static uint64_t c4_app_limited_rate(picoquic_path_t* path_x, c4_state_t* c4_state)
+{
+    uint64_t peak_rate = 0;
+
+    if (c4_state->was_app_limited && c4_state->peak_hold_eras == 0 && c4_state->alg_state != c4_initial) {
+        peak_rate = MULT1024(C4_ALPHA_PEAK, path_x->peak_bandwidth_estimate);
+        if (peak_rate <= MULT1024(C4_PEAK_RATIO_MIN, c4_state->nominal_rate)) {
+            peak_rate = 0;
+        }
+    }
+    return peak_rate;
+}
+
 static void c4_apply_rate_and_cwin(
     picoquic_path_t* path_x,
     c4_state_t* c4_state)
@@ -508,6 +531,7 @@ static void c4_apply_rate_and_cwin(
     uint64_t pacing_rate = MULT1024(c4_state->alpha_1024_current, base_rate);
     uint64_t quantum;
     uint64_t target_cwin = PICOQUIC_CWIN_INITIAL;
+    uint64_t peak_rate = c4_app_limited_rate(path_x, c4_state);
 
     c4_track_push(path_x, c4_state);
     if (c4_state->nominal_max_rtt != 0 && base_rate != 0) {
@@ -567,6 +591,14 @@ static void c4_apply_rate_and_cwin(
     }
     if (c4_state->nominal_max_rtt > 0 && pacing_rate < PICOQUIC_RATE_FROM_BYTES(PICOQUIC_CWIN_MINIMUM, c4_state->nominal_max_rtt)) {
         pacing_rate = PICOQUIC_RATE_FROM_BYTES(PICOQUIC_CWIN_MINIMUM, c4_state->nominal_max_rtt);
+    }
+    if (peak_rate > pacing_rate) {
+        uint64_t peak_cwin = PICOQUIC_BYTES_FROM_RATE(c4_state->nominal_max_rtt, peak_rate);
+
+        pacing_rate = peak_rate;
+        if (peak_cwin > target_cwin) {
+            target_cwin = peak_cwin;
+        }
     }
     path_x->cwin = target_cwin;
     /* set the quantum to 4 milliseconds (OK, 4/1.024 ms, for simplicity) */
@@ -643,6 +675,11 @@ static void c4_era_reset(
     c4_state->era_max_rtt = 0;
     c4_state->era_min_rtt = UINT64_MAX;
     c4_state->era_was_blocked = 0;
+    if (c4_state->peak_hold_eras > 0) {
+        c4_state->peak_hold_eras--;
+    }
+    c4_state->was_app_limited = (path_x->last_sender_limited_time != c4_state->era_sender_limited_time);
+    c4_state->era_sender_limited_time = path_x->last_sender_limited_time;
     c4_loss_window_roll(path_x, c4_state);
 }
 
@@ -1337,6 +1374,8 @@ static void c4_on_capacity_drop(picoquic_path_t* path_x, c4_state_t* c4_state, u
     if (c4_state->drop_undo_rtt < high_rtt) {
         c4_state->drop_undo_rtt = high_rtt;
     }
+    /* The peak rate predates the drop */
+    path_x->peak_bandwidth_estimate = 0;
     c4_state->drop_saved_rate = c4_state->nominal_rate;
     c4_state->drop_drained_sequence = UINT64_MAX;
     c4_state->drop_end_sequence = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
@@ -1498,6 +1537,21 @@ void c4_handle_ack(picoquic_path_t* path_x, c4_state_t* c4_state, picoquic_per_a
     }
 }
 
+/* Losses with a high delay show a full buffer: the link may be slower than when the peak rate was measured.
+ * Competition causes the same signals, so reduce the peak rate progressively. If the rate is also low, the high RTT
+ * is not jitter: do not re-enter Initial until the rate grows. */
+static void c4_reduce_peak_rate(picoquic_path_t* path_x, c4_state_t* c4_state)
+{
+    if (c4_state->was_app_limited && c4_state->recent_delay_excess > 0 && c4_state->alg_state != c4_recovery) {
+        uint64_t peak_rate = MULT1024(C4_PEAK_LOSS_1024, path_x->peak_bandwidth_estimate);
+
+        path_x->peak_bandwidth_estimate = (peak_rate > path_x->bandwidth_estimate) ? peak_rate : path_x->bandwidth_estimate;
+        if (path_x->bandwidth_estimate < MULT1024(C4_DROP_RATE_1024, c4_state->nominal_rate)) {
+            c4_state->is_after_drop = 1;
+        }
+    }
+}
+
 /* Reaction to ECN/CE or sustained losses.
  * This is more or less the same code as added to bbr.
  * This code is called if an ECN/EC event is received, 
@@ -1513,6 +1567,12 @@ static void c4_notify_congestion(
 {
     uint64_t beta = C4_BETA_LOSS_1024;
     c4_state->congestion_notified = 1;
+    if (c_mode != c4_congestion_loss) {
+        c4_state->peak_hold_eras = C4_PEAK_HOLD_ERAS;
+    }
+    else {
+        c4_reduce_peak_rate(path_x, c4_state);
+    }
 
     if (c_mode == c4_congestion_ecn) {
         /* C4 sends ECT(0): CE gets the same reduction as a loss (RFC 3168) */

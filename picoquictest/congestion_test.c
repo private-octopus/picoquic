@@ -2516,6 +2516,144 @@ int c4_capacity_drop_test(void)
     return ret;
 }
 
+/* One era at 10 Mb/s, 50 ms. If is_limited, the application limits the sender during that era. Return the pacing rate */
+static uint64_t c4_app_limited_test_era(picoquic_cnx_t* cnx, uint64_t rate, uint64_t rtt, uint64_t in_transit, int is_limited, uint64_t* simulated_time)
+{
+    if (is_limited) {
+        cnx->path[0]->last_sender_limited_time = *simulated_time;
+    }
+    return c4_capacity_drop_test_ack(cnx, rate, rtt, in_transit, simulated_time);
+}
+
+/* After an application limited era, C4 paces at 90% of the peak rate if that is much more than the nominal rate.
+ * Delay and CE signals suspend that for a few eras, losses do not. Losses with a high delay reduce the peak rate. */
+int c4_app_limited_peak_test(void)
+{
+    int ret = 0;
+    picoquic_quic_t* quic = NULL;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t simulated_time = 0;
+    const uint64_t rate = 1250000;
+    const uint64_t high_peak = 4 * rate;
+    const uint64_t low_peak = (8 * rate) / 5; /* 90% of that is less than 1.5 times the nominal rate */
+
+    if (c4_review_test_start(&quic, &cnx, &simulated_time) != 0) {
+        ret = -1;
+    }
+    else {
+        picoquic_path_t* path_x = cnx->path[0];
+        uint64_t pacing_rate = 0;
+        int nb_acks = 0;
+        int nb_low_checks = 0;
+
+        for (int i = 0; i < 20 || (i < 40 && c4_review_test_state(cnx) != 2); i++) {
+            pacing_rate = c4_app_limited_test_era(cnx, rate, 50000, 0, 0, &simulated_time);
+        }
+        for (int i = 0; ret == 0 && i < 40; i++) {
+            /* Test all C4 states: each era is limited or not, and the peak is high or low */
+            int is_limited = i & 1;
+            int is_high = (i >> 1) & 1;
+
+            path_x->peak_bandwidth_estimate = (is_high) ? high_peak : low_peak;
+            pacing_rate = c4_app_limited_test_era(cnx, rate, 50000, 0, is_limited, &simulated_time);
+            if (c4_review_test_state(cnx) == 0 ||
+                ((is_limited && is_high) ?
+                    (pacing_rate < (85 * high_peak) / 100 || pacing_rate > (95 * high_peak) / 100 ||
+                        path_x->cwin < PICOQUIC_BYTES_FROM_RATE(45000, pacing_rate)) :
+                    (pacing_rate > 2 * rate || path_x->cwin > PICOQUIC_BYTES_FROM_RATE(100000, 2 * rate)))) {
+                DBG_PRINTF("Era %d, c4 state %" PRIu64 ", pacing rate %" PRIu64 ", cwin %" PRIu64,
+                    i, c4_review_test_state(cnx), pacing_rate, path_x->cwin);
+                ret = -1;
+            }
+            if (is_limited && !is_high && c4_review_test_state(cnx) == 2) {
+                /* Cruising is not pushing: any increase would come from the peak rate */
+                nb_low_checks++;
+                if (pacing_rate > (11 * rate) / 10) {
+                    DBG_PRINTF("Era %d, pacing rate %" PRIu64 " with low peak", i, pacing_rate);
+                    ret = -1;
+                }
+            }
+        }
+        if (ret == 0 && nb_low_checks == 0) {
+            DBG_PRINTF("%s", "Low peak not tested in cruising");
+            ret = -1;
+        }
+        for (int is_late = 0; ret == 0 && is_late < 2; is_late++) {
+            /* 8 losses while cruising, after an ACK with a normal or high delay */
+            uint64_t expected_peak = (is_late) ? (3 * high_peak) / 4 : high_peak;
+            uint64_t first_lost;
+
+            path_x->peak_bandwidth_estimate = high_peak;
+            for (int i = 0; i < 8 || (i < 40 && c4_review_test_state(cnx) != 2); i++) {
+                (void)c4_app_limited_test_era(cnx, rate, 50000, 0, 1, &simulated_time);
+            }
+            (void)c4_app_limited_test_era(cnx, rate, (is_late) ? 90000 : 50000, 0, 1, &simulated_time);
+            path_x->last_sender_limited_time = simulated_time;
+            c4_review_test_send(cnx, 16, 0);
+            first_lost = cnx->pkt_ctx[picoquic_packet_context_application].send_sequence - 16;
+            if (c4_review_test_state(cnx) != 2) {
+                DBG_PRINTF("C4 state %" PRIu64 " before losses, expected cruising", c4_review_test_state(cnx));
+                ret = -1;
+            }
+            for (uint64_t i = 0; i < 8; i++) {
+                c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, first_lost + i, &simulated_time);
+            }
+            if (path_x->peak_bandwidth_estimate + 1024 < expected_peak || path_x->peak_bandwidth_estimate > expected_peak + 1024) {
+                DBG_PRINTF("After losses, delay %s, peak %" PRIu64 ", expected %" PRIu64, (is_late) ? "high" : "normal",
+                    path_x->peak_bandwidth_estimate, expected_peak);
+                ret = -1;
+            }
+        }
+        path_x->peak_bandwidth_estimate = high_peak;
+        for (int with_ce = 0; ret == 0 && with_ce < 2; with_ce++) {
+            int nb_eras = 0;
+
+            for (int i = 0; i < 4; i++) {
+                (void)c4_app_limited_test_era(cnx, rate, 50000, 0, 1, &simulated_time);
+            }
+            /* The signal ends the era, which must be application limited too */
+            path_x->last_sender_limited_time = simulated_time;
+            c4_review_test_send(cnx, 16, 0);
+            if (with_ce) {
+                path_x->ecn_ce_total_remote += 16;
+                c4_review_test_notify(cnx, picoquic_congestion_notification_ecn_ec, 0, &simulated_time);
+            }
+            else {
+                uint64_t first_lost = cnx->pkt_ctx[picoquic_packet_context_application].send_sequence - 16;
+
+                for (uint64_t i = 0; i < 8; i++) {
+                    c4_review_test_notify(cnx, picoquic_congestion_notification_repeat, first_lost + i, &simulated_time);
+                }
+            }
+            pacing_rate = path_x->pacing.rate;
+            if (c4_review_test_state(cnx) != 1) {
+                DBG_PRINTF("C4 state %" PRIu64 " after %s, expected recovery", c4_review_test_state(cnx), (with_ce) ? "CE" : "losses");
+                ret = -1;
+            }
+            while (nb_eras < 10 && pacing_rate < (85 * high_peak) / 100) {
+                nb_eras++;
+                pacing_rate = c4_app_limited_test_era(cnx, rate, 50000, 0, 1, &simulated_time);
+            }
+            if ((with_ce) ? (nb_eras < 2 || nb_eras > 3) : (nb_eras != 0)) {
+                DBG_PRINTF("After %s, peak rate used again after %d eras", (with_ce) ? "CE" : "losses", nb_eras);
+                ret = -1;
+            }
+        }
+        while (ret == 0 && nb_acks < 20 && path_x->peak_bandwidth_estimate > 0) {
+            /* Capacity drop: the peak rate is forgotten, even if the application limits the sender */
+            nb_acks++;
+            pacing_rate = c4_app_limited_test_era(cnx, rate / 10, 150000 + 9000 * (uint64_t)nb_acks, 200000, 1, &simulated_time);
+        }
+        if (ret == 0 && (path_x->peak_bandwidth_estimate > 0 || pacing_rate > rate / 2)) {
+            DBG_PRINTF("After %d ACKs, pacing rate %" PRIu64 ", peak %" PRIu64, nb_acks, pacing_rate, path_x->peak_bandwidth_estimate);
+            ret = -1;
+        }
+    }
+    picoquic_test_delete_minimal_cnx(&quic, &cnx);
+
+    return ret;
+}
+
 typedef enum {
     c4_spurious_loss_simple = 0,
     c4_spurious_loss_ce, /* CE marks confirm the congestion */
