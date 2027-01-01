@@ -467,11 +467,14 @@ int picoquic_is_ack_path_stalled(picoquic_cnx_t* cnx, picoquic_path_t* path_x, u
         cnx->latest_receive_time + path_x->smoothed_rtt > current_time);
 }
 
-/* True if data pinned to the backup path waits: the next ready stream, or lost data in the repeat queue. */
-static int picoquic_is_backup_path_pinned(picoquic_path_t* path_x, picoquic_stream_head_t* next_stream)
+/* True if the path has something to send: datagrams, queued frames, new or lost stream data.
+ * For a backup path, this only counts datagrams marked ready on that path and stream data pinned to it. */
+static int picoquic_is_path_data_ready(picoquic_cnx_t* cnx, picoquic_path_t* path_x)
 {
-    return ((next_stream != NULL && next_stream->affinity_path == path_x) ||
-        picoquic_first_data_repeat_packet(path_x->cnx, path_x) != NULL);
+    return (path_x->is_datagram_ready ||
+        (!path_x->path_is_backup && (cnx->is_datagram_ready || cnx->first_datagram != NULL || cnx->first_misc_frame != NULL)) ||
+        picoquic_find_ready_stream_path(cnx, path_x, 0) != NULL ||
+        picoquic_first_data_repeat_packet(cnx, path_x) != NULL);
 }
 
 /* Find available paths:
@@ -484,7 +487,6 @@ int picoquic_verify_path_available(picoquic_cnx_t* cnx, picoquic_path_t** next_p
     uint64_t best_available_retransmit = UINT64_MAX;
     uint64_t best_backup_retransmit = UINT64_MAX;
     uint64_t best_non_backup_retransmit = UINT64_MAX;
-    picoquic_stream_head_t* next_stream = picoquic_find_ready_stream(cnx);
 
     *min_retransmit = 0;
 
@@ -497,7 +499,8 @@ int picoquic_verify_path_available(picoquic_cnx_t* cnx, picoquic_path_t** next_p
                 cnx->congestion_alg->alg_init(path_x, cnx->congestion_alg_option_string, current_time);
             }
             /* Every backup path is a promotion candidate. A backup path with pinned data
-             * (picoquic_set_stream_path_affinity) is also available, so that the pinned data does not wait. */
+             * (picoquic_set_stream_path_affinity) or datagrams (picoquic_mark_datagram_ready_path) is also
+             * available, so that this data does not wait. */
             if (path_x->path_is_backup) {
                 if (backup_index < 0 || path_x->nb_retransmit < best_backup_retransmit) {
                     best_backup_retransmit = path_x->nb_retransmit;
@@ -507,7 +510,7 @@ int picoquic_verify_path_available(picoquic_cnx_t* cnx, picoquic_path_t** next_p
             else if (path_x->nb_retransmit < best_non_backup_retransmit) {
                 best_non_backup_retransmit = path_x->nb_retransmit;
             }
-            if (!path_x->path_is_backup || picoquic_is_backup_path_pinned(path_x, next_stream)) {
+            if (!path_x->path_is_backup || picoquic_is_path_data_ready(cnx, path_x)) {
                 if (path_x->nb_retransmit < best_available_retransmit) {
                     best_available_retransmit = path_x->nb_retransmit;
                     *next_path = path_x;
@@ -538,17 +541,16 @@ int picoquic_verify_path_available(picoquic_cnx_t* cnx, picoquic_path_t** next_p
  */
 
 /* A path is a candidate if it is validated, not demoted, has the fewest retransmits, and is not
- * a backup path. A backup path pinned by stream affinity (picoquic_set_stream_path_affinity) is
- * still a candidate, so that the pinned stream does not stall forever. */
-static int picoquic_is_path_candidate(picoquic_path_t* path_x, uint64_t min_retransmit, picoquic_stream_head_t* next_stream)
+ * a backup path. A backup path with pinned data, or with datagrams marked ready on that path, is still
+ * a candidate, so that this data does not stall forever. */
+static int picoquic_is_path_candidate(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t min_retransmit)
 {
     return (path_x->first_tuple->challenge_verified && !path_x->path_is_demoted && path_x->nb_retransmit <= min_retransmit &&
-        (!path_x->path_is_backup || picoquic_is_backup_path_pinned(path_x, next_stream)));
+        (!path_x->path_is_backup || picoquic_is_path_data_ready(cnx, path_x)));
 }
 
 /* Keep the nominal ack path unless in trouble, candidates changed, or a healthy path has rtt_min lower by 1/8. */
-static int picoquic_update_nominal_ack_path(picoquic_cnx_t* cnx, uint64_t current_time, uint64_t min_retransmit,
-    picoquic_stream_head_t* next_stream)
+static int picoquic_update_nominal_ack_path(picoquic_cnx_t* cnx, uint64_t current_time, uint64_t min_retransmit)
 {
     int i_min_rtt = -1;
     int i_nominal = -1;
@@ -559,7 +561,7 @@ static int picoquic_update_nominal_ack_path(picoquic_cnx_t* cnx, uint64_t curren
     for (int path_index = 0; path_index < cnx->nb_paths; path_index++) {
         picoquic_path_t* path_x = cnx->path[path_index];
         path_x->is_nominal_ack_path = 0;
-        if (picoquic_is_path_candidate(path_x, min_retransmit, next_stream)) {
+        if (picoquic_is_path_candidate(cnx, path_x, min_retransmit)) {
             int is_stalled = picoquic_is_ack_path_stalled(cnx, path_x, current_time, 1);
             nb_candidates++;
             if (path_x->unique_path_id == cnx->nominal_ack_path_id) {
@@ -601,9 +603,7 @@ void picoquic_sort_available_paths(picoquic_cnx_t* cnx, uint64_t current_time, u
     int fallback_cwin = -1;
     int fallback_pacing = -1;
     uint64_t pacing_time_next = UINT64_MAX;
-    picoquic_stream_head_t* next_stream = picoquic_find_ready_stream(cnx);
-    int is_cnx_data_ready = (cnx->is_datagram_ready || cnx->first_misc_frame != NULL);
-    int i_nominal = picoquic_update_nominal_ack_path(cnx, current_time, min_retransmit, next_stream);
+    int i_nominal = picoquic_update_nominal_ack_path(cnx, current_time, min_retransmit);
     int is_ack_needed = (i_nominal >= 0) ? picoquic_is_ack_needed(cnx, current_time, next_wake_time, 0, 0) : 0;
 
     /* Round robin: select the first path allowed by pacing that is the nominal path with an ACK due, or has data and window. */
@@ -611,7 +611,7 @@ void picoquic_sort_available_paths(picoquic_cnx_t* cnx, uint64_t current_time, u
         int path_index = (cnx->last_path_polled + 1 + k) % cnx->nb_paths;
         picoquic_path_t* path_x = cnx->path[path_index];
 
-        if (picoquic_is_path_candidate(path_x, min_retransmit, next_stream)) {
+        if (picoquic_is_path_candidate(cnx, path_x, min_retransmit)) {
             path_x->polled++;
             if (!picoquic_is_sending_authorized_by_pacing(cnx, path_x, current_time, &pacing_time_next)) {
                 path_x->paced++;
@@ -625,9 +625,7 @@ void picoquic_sort_available_paths(picoquic_cnx_t* cnx, uint64_t current_time, u
                     fallback_pacing = path_index;
                 }
             }
-            else if (is_cnx_data_ready || path_x->is_datagram_ready ||
-                (next_stream != NULL && (next_stream->affinity_path == NULL || next_stream->affinity_path == path_x)) ||
-                picoquic_first_data_repeat_packet(cnx, path_x) != NULL) {
+            else if (picoquic_is_path_data_ready(cnx, path_x)) {
                 selected = path_index;
             }
             else if (fallback_cwin < 0 || path_x->last_sent_time < cnx->path[fallback_cwin]->last_sent_time) {
@@ -649,7 +647,7 @@ void picoquic_sort_available_paths(picoquic_cnx_t* cnx, uint64_t current_time, u
     *next_tuple = (*next_path)->first_tuple;
 }
 
-/* Nothing was sent on path_x. Find the next path, in round robin order, that has new or lost stream data to send.
+/* Nothing was sent on path_x. Find the next path, in round robin order, that has something to send.
  * Skip the paths that are in PTO mode, or blocked by congestion control or pacing.
  * path_index is the index of the last path visited, and nb_visited is the number of paths visited. */
 picoquic_path_t* picoquic_find_next_path_with_data(picoquic_cnx_t* cnx, picoquic_path_t* path_x, int* path_index, int* nb_visited,
@@ -665,7 +663,7 @@ picoquic_path_t* picoquic_find_next_path_with_data(picoquic_cnx_t* cnx, picoquic
         path_i = cnx->path[*path_index];
         if (path_i != path_x && path_i->first_tuple->challenge_verified && !path_i->path_is_demoted && path_i->nb_retransmit == 0 &&
             path_i->bytes_in_transit < path_i->cwin && path_i->bytes_in_transit < cnx->quic->cwin_max &&
-            (picoquic_find_ready_stream_path(cnx, path_i, 0) != NULL || picoquic_first_data_repeat_packet(cnx, path_i) != NULL) &&
+            picoquic_is_path_data_ready(cnx, path_i) &&
             picoquic_is_sending_authorized_by_pacing(cnx, path_i, current_time, next_wake_time)) {
             next_path = path_i;
             next_path->selected++;

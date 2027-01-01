@@ -6008,102 +6008,85 @@ int multipath_nominal_ack_path_test(void)
     return ret;
 }
 
-/* Prepare several packets at the same time. Paths 1 and 2 both have data to send, so they must take turns. */
-static int multipath_stream_af_turns(picoquic_cnx_t* cnx, uint64_t current_time)
+/* Set up a connection with two or three verified paths. Path 2 uses the same addresses and links as path 1. */
+static int multipath_stream_af_init(picoquic_test_tls_api_ctx_t** p_test_ctx, int nb_paths, uint8_t test_id, uint64_t* simulated_time)
 {
-    int ret = 0;
-    int last_path = 0;
-    int nb_sent = 0;
-    size_t length = 1;
-    uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
-    struct sockaddr_storage addr_to;
-    struct sockaddr_storage addr_from;
-    int if_index = 0;
-
-    while (ret == 0 && nb_sent < 4 && length > 0) {
-        uint64_t sent_1 = cnx->path[1]->bytes_sent;
-        uint64_t sent_2 = cnx->path[2]->bytes_sent;
-
-        ret = picoquic_prepare_packet_ex(cnx, current_time, buffer, sizeof(buffer), &length, &addr_to, &addr_from, &if_index, NULL);
-        if (ret == 0 && (cnx->path[1]->bytes_sent > sent_1 || cnx->path[2]->bytes_sent > sent_2)) {
-            int path = (cnx->path[1]->bytes_sent > sent_1) ? 1 : 2;
-            if (path == last_path) {
-                DBG_PRINTF("Path %d sent twice in a row, after %d packets", path, nb_sent);
-                ret = -1;
-            }
-            last_path = path;
-            nb_sent++;
-        }
-    }
-    if (ret == 0 && nb_sent < 4) {
-        DBG_PRINTF("Only %d packets sent on paths 1 and 2", nb_sent);
-        ret = -1;
-    }
-    return ret;
-}
-
-/* A large stream is pinned to path 0, and a small stream to path 1. The small stream must not wait for path 0.
- * The third path is idle if there is no backup path. If paths 1 and 2 are backup paths, both have a small stream. */
-static int multipath_stream_af_ready_one(int is_server_sending, int nb_backup)
-{
-    uint64_t simulated_time = 0;
     uint64_t loss_mask = 0;
-    uint64_t time_out;
-    uint64_t large_stream_id = (is_server_sending) ? 1 : 0;
-    uint64_t small_stream_id = large_stream_id + 4;
-    size_t large_size = 400000;
-    size_t small_size = 60000;
-    uint8_t* data = (uint8_t*)calloc(1, large_size);
-    int nb_paths = (nb_backup == 1) ? 2 : 3;
-    int was_active = 0;
     picoquic_test_tls_api_ctx_t* test_ctx = NULL;
     picoquic_connection_id_t initial_cid = { {0x1b, 0x11, 0xaf, 4, 5, 6, 7, 8}, 8 };
     picoquic_tp_t server_parameters;
     int ret;
 
-    initial_cid.id[3] = (uint8_t)(3 * is_server_sending + nb_backup);
-    ret = tls_api_init_ctx_ex2(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
-        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 1, 0, &initial_cid,
+    initial_cid.id[3] = test_id;
+    ret = tls_api_init_ctx_ex2(p_test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, simulated_time, NULL, NULL, 0, 1, 0, &initial_cid,
         8, 0, 0, 0);
 
-    if (ret == 0 && (test_ctx == NULL || data == NULL)) {
+    if (ret == 0 && (test_ctx = *p_test_ctx) == NULL) {
         ret = -1;
     }
 
     if (ret == 0) {
         multipath_init_params(&server_parameters, 0);
+        server_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
         picoquic_set_default_tp(test_ctx->qserver, &server_parameters);
         test_ctx->cnx_client->local_parameters.initial_max_path_id = 3;
+        test_ctx->cnx_client->local_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
         picoquic_start_client_cnx(test_ctx->cnx_client);
-        ret = tls_api_connection_loop(test_ctx, &loss_mask, 2 * test_ctx->s_to_c_link->microsec_latency, &simulated_time);
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 2 * test_ctx->s_to_c_link->microsec_latency, simulated_time);
     }
 
     if (ret == 0) {
-        ret = wait_client_connection_ready(test_ctx, &simulated_time);
+        ret = wait_client_connection_ready(test_ctx, simulated_time);
     }
 
     if (ret == 0) {
         ret = multipath_test_add_links(test_ctx, 0);
     }
 
-    if (ret == 0) {
+    for (int i = 1; ret == 0 && i < nb_paths; i++) {
         ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*)&test_ctx->server_addr,
-            (struct sockaddr*)&test_ctx->client_addr_2, simulated_time);
-    }
-
-    if (ret == 0) {
-        ret = wait_multipath_ready(test_ctx, &simulated_time);
-    }
-
-    if (ret == 0 && nb_paths == 3) {
-        /* Path 2 uses the same addresses and links as path 1 */
-        ret = picoquic_probe_new_path(test_ctx->cnx_client, (struct sockaddr*)&test_ctx->server_addr,
-            (struct sockaddr*)&test_ctx->client_addr_2, simulated_time);
+            (struct sockaddr*)&test_ctx->client_addr_2, *simulated_time);
+        if (ret == 0 && i == 1) {
+            ret = wait_multipath_ready(test_ctx, simulated_time);
+        }
     }
 
     if (ret == 0) {
         /* Let the path setup complete */
-        ret = tls_api_wait_for_timeout(test_ctx, &simulated_time, 1000000);
+        ret = tls_api_wait_for_timeout(test_ctx, simulated_time, 1000000);
+    }
+
+    for (int i = 0; ret == 0 && i < 2; i++) {
+        picoquic_cnx_t* cnx = (i == 0) ? test_ctx->cnx_client : test_ctx->cnx_server;
+
+        if (cnx->nb_paths != nb_paths || !cnx->path[nb_paths - 1]->first_tuple->challenge_verified) {
+            DBG_PRINTF("Expected %d paths, got %d, last one verified: %d", nb_paths, cnx->nb_paths,
+                cnx->path[cnx->nb_paths - 1]->first_tuple->challenge_verified);
+            ret = -1;
+        }
+    }
+
+    return ret;
+}
+
+/* A large stream is pinned to path 0, and a small stream to path 1. The small stream must not wait for path 0.
+ * Path 1 is a backup path, or there is an idle third path. */
+static int multipath_stream_af_ready_one(int is_server_sending, int is_backup)
+{
+    uint64_t simulated_time = 0;
+    uint64_t time_out;
+    uint64_t large_stream_id = (is_server_sending) ? 1 : 0;
+    uint64_t small_stream_id = large_stream_id + 4;
+    size_t large_size = 400000;
+    size_t small_size = 60000;
+    uint8_t* data = (uint8_t*)calloc(1, large_size);
+    int was_active = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    int ret = multipath_stream_af_init(&test_ctx, (is_backup) ? 2 : 3, (uint8_t)(2 * is_server_sending + is_backup), &simulated_time);
+
+    if (data == NULL) {
+        ret = -1;
     }
 
     if (ret == 0) {
@@ -6111,36 +6094,22 @@ static int multipath_stream_af_ready_one(int is_server_sending, int nb_backup)
         picoquic_cnx_t* cnx_receive = (is_server_sending) ? test_ctx->cnx_client : test_ctx->cnx_server;
         picoquic_stream_head_t* stream = NULL;
 
-        if (cnx->nb_paths != nb_paths || !cnx->path[nb_paths - 1]->first_tuple->challenge_verified) {
-            DBG_PRINTF("Expected %d paths, got %d, last one verified: %d", nb_paths, cnx->nb_paths,
-                cnx->path[cnx->nb_paths - 1]->first_tuple->challenge_verified);
+        cnx->path[1]->path_is_backup = is_backup;
+        if (picoquic_add_to_stream(cnx, large_stream_id, data, large_size, 1) != 0 ||
+            picoquic_set_stream_path_affinity(cnx, large_stream_id, 0) != 0 ||
+            picoquic_add_to_stream(cnx, small_stream_id, data, small_size, 1) != 0 ||
+            picoquic_set_stream_path_affinity(cnx, small_stream_id, 1) != 0) {
+            DBG_PRINTF("%s", "Cannot queue the streams");
             ret = -1;
         }
-        else {
-            for (int i = 1; i <= nb_backup; i++) {
-                cnx->path[i]->path_is_backup = 1;
-            }
-            if (picoquic_add_to_stream(cnx, large_stream_id, data, large_size, 1) != 0 ||
-                picoquic_set_stream_path_affinity(cnx, large_stream_id, 0) != 0 ||
-                picoquic_add_to_stream(cnx, small_stream_id, data, small_size, 1) != 0 ||
-                picoquic_set_stream_path_affinity(cnx, small_stream_id, 1) != 0 ||
-                (nb_backup == 2 && (picoquic_add_to_stream(cnx, small_stream_id + 4, data, small_size, 1) != 0 ||
-                    picoquic_set_stream_path_affinity(cnx, small_stream_id + 4, 2) != 0))) {
-                DBG_PRINTF("%s", "Cannot queue the streams");
-                ret = -1;
-            }
-        }
-        if (ret == 0 && nb_backup == 2) {
-            ret = multipath_stream_af_turns(cnx, simulated_time);
-        }
         time_out = simulated_time + 100000;
-        while (ret == 0 && nb_backup < 2 && simulated_time < time_out &&
+        while (ret == 0 && simulated_time < time_out &&
             ((stream = picoquic_find_stream(cnx_receive, small_stream_id)) == NULL || stream->consumed_offset < small_size)) {
             ret = tls_api_one_sim_round(test_ctx, &simulated_time, time_out, &was_active);
         }
-        if (ret == 0 && nb_backup < 2 && (stream == NULL || stream->consumed_offset < small_size)) {
+        if (ret == 0 && (stream == NULL || stream->consumed_offset < small_size)) {
             DBG_PRINTF("Server sending: %d, backup: %d, received only %" PRIu64 " bytes of the small stream",
-                is_server_sending, nb_backup, (stream == NULL) ? 0 : stream->consumed_offset);
+                is_server_sending, is_backup, (stream == NULL) ? 0 : stream->consumed_offset);
             ret = -1;
         }
     }
@@ -6159,8 +6128,148 @@ int multipath_stream_af_ready_test(void)
 {
     int ret = 0;
 
-    for (int i = 0; ret == 0 && i < 6; i++) {
-        ret = multipath_stream_af_ready_one(i / 3, i % 3);
+    for (int i = 0; ret == 0 && i < 4; i++) {
+        ret = multipath_stream_af_ready_one(i / 2, i % 2);
+    }
+
+    return ret;
+}
+
+/* The paths that have something to send must take turns. By default, each path has a pinned stream. */
+typedef struct st_multipath_turns_case_t {
+    int nb_paths;
+    int is_backup; /* Paths 1 and 2 are backup paths */
+    int is_datagram; /* Paths 1 and 2 have datagrams marked ready, instead of streams */
+    int is_cwin_blocked; /* Congestion control blocks path 0 */
+    int is_flow_blocked; /* Flow control blocks all streams */
+    int is_path_0_empty; /* Path 0 has datagrams marked ready, but the application does not provide any */
+    int is_queued; /* Datagrams are queued for any path: a backup path must not send them */
+} multipath_turns_case_t;
+
+static const multipath_turns_case_t multipath_turns_cases[] = {
+    { 2, 0, 0, 0, 0, 0, 0 },
+    { 3, 0, 0, 0, 0, 0, 0 },
+    { 3, 1, 0, 1, 0, 0, 0 },
+    { 2, 1, 1, 0, 0, 0, 0 },
+    { 2, 1, 1, 1, 0, 0, 0 },
+    { 2, 1, 1, 0, 1, 0, 0 },
+    { 2, 0, 0, 0, 0, 1, 0 },
+    { 2, 1, 0, 0, 0, 0, 1 }
+};
+
+static int multipath_turns_datagram_send(picoquic_cnx_t* UNUSED(cnx), uint64_t unique_path_id, uint8_t* bytes,
+    size_t length, void* UNUSED(datagram_ctx))
+{
+    size_t provided = (unique_path_id == 0) ? 0 : length;
+    uint8_t* buffer = picoquic_provide_datagram_buffer_ex(bytes, provided, picoquic_datagram_active_this_path_only);
+
+    if (buffer != NULL) {
+        memset(buffer, 0, provided);
+    }
+    return 0;
+}
+
+static int multipath_turns_one(int is_server_sending, int case_id)
+{
+    const multipath_turns_case_t* spec = &multipath_turns_cases[case_id];
+    const int nb_calls = 42;
+    uint64_t simulated_time = 0;
+    size_t stream_size = 100000;
+    uint8_t* data = (uint8_t*)calloc(1, stream_size);
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    int ret = multipath_stream_af_init(&test_ctx, spec->nb_paths, (uint8_t)(0x10 + 0x10 * is_server_sending + case_id), &simulated_time);
+
+    if (data == NULL) {
+        ret = -1;
+    }
+
+    if (ret == 0) {
+        picoquic_cnx_t* cnx = (is_server_sending) ? test_ctx->cnx_server : test_ctx->cnx_client;
+        int is_path_0_silent = spec->is_cwin_blocked || spec->is_flow_blocked || spec->is_path_0_empty;
+        int expected = nb_calls / (spec->nb_paths - is_path_0_silent);
+        int nb_sent[3] = { 0, 0, 0 };
+
+        test_ctx->datagram_send_fn = multipath_turns_datagram_send;
+        picoquic_enable_path_callbacks(cnx, 1);
+
+        for (int i = 0; ret == 0 && i < spec->nb_paths; i++) {
+            picoquic_path_t* path_x = cnx->path[i];
+
+            path_x->cwin = (i == 0 && spec->is_cwin_blocked) ? 0 : 1000000;
+            picoquic_update_pacing_rate(path_x, 1.25e9, 0x10000);
+            path_x->path_is_backup = (i > 0 && spec->is_backup);
+            if ((i == 0) ? spec->is_path_0_empty : spec->is_datagram) {
+                ret = picoquic_mark_datagram_ready_path(cnx, path_x->unique_path_id, 1);
+            }
+            else {
+                uint64_t stream_id = 4 * (uint64_t)i + is_server_sending;
+                if ((ret = picoquic_add_to_stream(cnx, stream_id, data, stream_size, 1)) == 0) {
+                    ret = picoquic_set_stream_path_affinity(cnx, stream_id, path_x->unique_path_id);
+                }
+            }
+        }
+        if (spec->is_flow_blocked) {
+            cnx->maxdata_remote = cnx->data_sent;
+        }
+
+        for (int i = 0; ret == 0 && i < nb_calls; i++) {
+            uint8_t buffer[PICOQUIC_MAX_PACKET_SIZE];
+            uint8_t datagram[100] = { 0 };
+            uint64_t bytes_sent[3] = { 0, 0, 0 };
+            picoquic_misc_frame_header_t* first_datagram;
+            size_t length = 0;
+            struct sockaddr_storage addr_to;
+            struct sockaddr_storage addr_from;
+            int if_index = 0;
+
+            for (int j = 0; j < spec->nb_paths; j++) {
+                bytes_sent[j] = cnx->path[j]->bytes_sent;
+            }
+            if (spec->is_queued) {
+                ret = picoquic_queue_datagram_frame(cnx, sizeof(datagram), datagram);
+            }
+            first_datagram = cnx->first_datagram;
+            simulated_time += 100;
+            if (ret == 0) {
+                ret = picoquic_prepare_packet_ex(cnx, simulated_time, buffer, sizeof(buffer), &length, &addr_to, &addr_from, &if_index, NULL);
+            }
+            for (int j = 0; j < spec->nb_paths; j++) {
+                int is_sent = (cnx->path[j]->bytes_sent > bytes_sent[j]);
+                nb_sent[j] += is_sent;
+                if (is_sent && cnx->path[j]->path_is_backup && cnx->first_datagram != first_datagram) {
+                    DBG_PRINTF("Queued datagram sent on backup path %d", j);
+                    ret = -1;
+                }
+            }
+        }
+
+        for (int i = 0; ret == 0 && i < spec->nb_paths; i++) {
+            int expected_i = (i == 0 && is_path_0_silent) ? 0 : expected;
+            if (nb_sent[i] < expected_i - 1 || nb_sent[i] > expected_i + 1) {
+                DBG_PRINTF("Server sending: %d, case %d: packets per path: %d, %d, %d, expected %d on path %d", is_server_sending, case_id,
+                    nb_sent[0], nb_sent[1], nb_sent[2], expected_i, i);
+                ret = -1;
+            }
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+    }
+    if (data != NULL) {
+        free(data);
+    }
+
+    return ret;
+}
+
+int multipath_turns_test(void)
+{
+    int ret = 0;
+    int nb_cases = (int)(sizeof(multipath_turns_cases) / sizeof(multipath_turns_case_t));
+
+    for (int i = 0; ret == 0 && i < 2 * nb_cases; i++) {
+        ret = multipath_turns_one(i / nb_cases, i % nb_cases);
     }
 
     return ret;
