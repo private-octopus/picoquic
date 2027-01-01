@@ -6011,7 +6011,6 @@ int multipath_nominal_ack_path_test(void)
 /* Set up a connection with two or three verified paths. Path 2 uses the same addresses and links as path 1. */
 static int multipath_stream_af_init(picoquic_test_tls_api_ctx_t** p_test_ctx, int nb_paths, uint8_t test_id, uint64_t* simulated_time)
 {
-    uint64_t loss_mask = 0;
     picoquic_test_tls_api_ctx_t* test_ctx = NULL;
     picoquic_connection_id_t initial_cid = { {0x1b, 0x11, 0xaf, 4, 5, 6, 7, 8}, 8 };
     picoquic_tp_t server_parameters;
@@ -6033,7 +6032,7 @@ static int multipath_stream_af_init(picoquic_test_tls_api_ctx_t** p_test_ctx, in
         test_ctx->cnx_client->local_parameters.initial_max_path_id = 3;
         test_ctx->cnx_client->local_parameters.max_datagram_frame_size = PICOQUIC_MAX_PACKET_SIZE;
         picoquic_start_client_cnx(test_ctx->cnx_client);
-        ret = tls_api_connection_loop(test_ctx, &loss_mask, 2 * test_ctx->s_to_c_link->microsec_latency, simulated_time);
+        ret = tls_api_connection_loop(test_ctx, &test_ctx->loss_mask_default, 2 * test_ctx->s_to_c_link->microsec_latency, simulated_time);
     }
 
     if (ret == 0) {
