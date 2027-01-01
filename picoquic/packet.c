@@ -102,8 +102,9 @@ int picoquic_screen_initial_packet(
         /* Unexpected packet. Reject, drop and log. */
         ret = PICOQUIC_ERROR_INITIAL_TOO_SHORT;
     }
-    else if (ph->dest_cnx_id.id_len < PICOQUIC_ENFORCED_INITIAL_CID_LENGTH) {
-        /* Initial CID too short -- ignore the packet */
+    else if (ph->dest_cnx_id.id_len < PICOQUIC_ENFORCED_INITIAL_CID_LENGTH && ph->token_length == 0) {
+        /* Initial CID too short -- ignore the packet. After a Retry, the CID was
+         * chosen by the server and may be shorter: this is checked with the token. */
         ret = PICOQUIC_ERROR_INITIAL_CID_TOO_SHORT;
     }
     else if (ph->has_reserved_bit_set) {
@@ -164,6 +165,11 @@ int picoquic_screen_initial_packet(
             if (has_bad_token && !is_new_token) {
                 /* sending a bad retry token is fatal, sending an old new token is not */
                 ret = PICOQUIC_ERROR_INVALID_TOKEN;
+            }
+            else if (ph->dest_cnx_id.id_len < PICOQUIC_ENFORCED_INITIAL_CID_LENGTH &&
+                (!has_good_token || is_new_token)) {
+                /* Only a valid Retry token shows that the server chose this CID */
+                ret = PICOQUIC_ERROR_INITIAL_CID_TOO_SHORT;
             }
             else if (!has_good_token && (quic->force_check_token || quic->max_half_open_before_retry <= quic->current_number_half_open || is_address_blocked)) {
                 /* tokens are required before accepting new connections, so ask to queue a retry packet. */
@@ -1439,7 +1445,8 @@ int picoquic_incoming_client_initial(
             (*pcnx)->cnx_state = picoquic_state_handshake_failure;
         }
         else if ((*pcnx)->cnx_state == picoquic_state_server_init && 
-            (*pcnx)->initial_cnxid.id_len < PICOQUIC_ENFORCED_INITIAL_CID_LENGTH) {
+            (*pcnx)->initial_cnxid.id_len < PICOQUIC_ENFORCED_INITIAL_CID_LENGTH &&
+            (*pcnx)->original_cnxid.id_len == 0) {
             (*pcnx)->local_error = PICOQUIC_TRANSPORT_PROTOCOL_VIOLATION;
             (*pcnx)->cnx_state = picoquic_state_handshake_failure;
         }

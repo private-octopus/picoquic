@@ -133,6 +133,8 @@ int tls_api_very_long_with_err_test(void);
 int tls_api_very_long_congestion_test(void);
 int tls_api_retry_test(void);
 int tls_api_retry_large_test(void);
+int tls_api_retry_short_cid_test(void);
+int tls_api_retry_short_cid_token_test(void);
 int ackrange_test(void);
 int ack_of_ack_test(void);
 int ack_disorder_test(void);

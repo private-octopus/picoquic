@@ -362,6 +362,8 @@ static const picoquic_test_def_t test_table[] = {
     { "many_short_loss", many_short_loss_test },
     { "retry", tls_api_retry_test },
     { "retry_large", tls_api_retry_large_test},
+    { "retry_short_cid", tls_api_retry_short_cid_test},
+    { "retry_short_cid_token", tls_api_retry_short_cid_token_test},
     { "retry_token", tls_retry_token_test },
     { "retry_token_valid", tls_retry_token_valid_test },
     { "retry_token_bad_rcid", tls_retry_token_bad_rcid_test },
