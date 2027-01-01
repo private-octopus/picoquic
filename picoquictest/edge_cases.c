@@ -27,6 +27,7 @@
 #include "picoquictest_internal.h"
 #include "tls_api.h"
 #include "picoquic_qlog.h"
+#include "picoquic_lb.h"
 
 
 /* This file includes a series of tests covering edge cases, typically
@@ -1835,6 +1836,93 @@ int initial_pto_srv_test(void)
     return ret;
 }
 
+/* An Initial packet that carries the connection ID chosen by the server only
+ * validates the client's address if that ID has at least 64 bits of entropy
+ * (RFC 9000, section 8.1). Otherwise, the amplification limit must remain until
+ * the first Handshake packet arrives, and the connection must still complete.
+ */
+static int initial_cid_entropy_test_one(uint8_t cid_length, int use_lb, int expect_validated)
+{
+    int ret = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    size_t length = 0;
+    uint64_t simulated_time = 0;
+    uint64_t loss_mask = 0;
+    picoquic_connection_id_t initial_cid = { { 0x94, 0x01, 0xe2, 0, 0, 0, 0, 0}, 8 };
+
+    initial_cid.id[3] = cid_length;
+    initial_cid.id[4] = (uint8_t)use_lb;
+
+    ret = tls_api_init_ctx_ex(&test_ctx, PICOQUIC_INTERNAL_TEST_VERSION_1,
+        PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, &simulated_time, NULL, NULL, 0, 1, 0, &initial_cid);
+
+    if (ret == 0) {
+        if (use_lb) {
+            picoquic_load_balancer_config_t lb_config = { 0 };
+            lb_config.method = picoquic_load_balancer_cid_clear;
+            lb_config.server_id_length = 2;
+            lb_config.connection_id_length = cid_length;
+            lb_config.server_id64 = 0x0102;
+            ret = picoquic_lb_compat_cid_config(test_ctx->qserver, &lb_config);
+        }
+        else {
+            ret = picoquic_set_default_connection_id_length(test_ctx->qserver, cid_length);
+        }
+    }
+
+    if (ret == 0) {
+        ret = picoquic_start_client_cnx(test_ctx->cnx_client);
+    }
+    /* Send the first Initial packet, to create the server connection */
+    if (ret == 0) {
+        ret = initial_pto_prepare(test_ctx, &simulated_time, &length);
+    }
+    if (ret == 0 && test_ctx->cnx_server->initial_validated) {
+        DBG_PRINTF("%s", "Address validated by the first packet");
+        ret = -1;
+    }
+    /* Repeat it, with the connection ID chosen by the server */
+    if (ret == 0) {
+        test_ctx->cnx_client->path[0]->first_tuple->p_remote_cnxid->cnx_id =
+            test_ctx->cnx_server->path[0]->first_tuple->p_local_cnxid->cnx_id;
+        ret = initial_pto_wait(test_ctx, &simulated_time, simulated_time + 5000000, &length);
+    }
+    if (ret == 0 && (length == 0 || (int)test_ctx->cnx_server->initial_validated != expect_validated)) {
+        DBG_PRINTF("CID length %d, lb %d: sent %zu bytes, validated = %d, expected %d", cid_length, use_lb,
+            length, (int)test_ctx->cnx_server->initial_validated, expect_validated);
+        ret = -1;
+    }
+    /* In all cases, the handshake completes and validates the address */
+    if (ret == 0) {
+        ret = tls_api_connection_loop(test_ctx, &loss_mask, 0, &simulated_time);
+    }
+    if (ret == 0 && (!TEST_CLIENT_READY || !TEST_SERVER_READY || !test_ctx->cnx_server->initial_validated)) {
+        ret = -1;
+    }
+
+    if (test_ctx != NULL) {
+        if (use_lb) {
+            picoquic_lb_compat_cid_config_free(test_ctx->qserver);
+        }
+        tls_api_delete_ctx(test_ctx);
+        test_ctx = NULL;
+    }
+
+    return ret;
+}
+
+int initial_cid_entropy_test(void)
+{
+    int ret = initial_cid_entropy_test_one(8, 0, 1);
+
+    if (ret == 0) {
+        ret = initial_cid_entropy_test_one(7, 0, 0);
+    }
+    if (ret == 0) {
+        ret = initial_cid_entropy_test_one(8, 1, 0);
+    }
+    return ret;
+}
 
 /* Test of out of order crypto packets.
 * We test that by injecting a crypto handshake frame with an
