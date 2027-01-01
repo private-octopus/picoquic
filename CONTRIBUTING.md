@@ -18,8 +18,9 @@ differently because of them. We do expect that:
 
 Please do not advertise tools in commit messages, PR descriptions, comments or code. This includes
 lines such as "Generated with ..." or "Written with ...", and "Co-authored-by" lines that name a tool.
-Many tools add these lines by default: please remove them before submitting. Crediting people is
-always welcome. Similarly, the author of each commit must be a person, not a tool.
+Many tools add these lines by default: please remove them before submitting.
+Similarly, the author of each commit must be a person, not a tool. Crediting people is
+always welcome. 
 
 The same rules apply to issues. If a tool found a problem, verify it before filing the issue, and explain how to
 reproduce it.
