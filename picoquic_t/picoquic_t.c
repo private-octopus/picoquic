@@ -991,6 +991,8 @@ static const picoquic_test_def_t test_table[] = {
     { "multipath_stream_af_repeat", multipath_stream_af_repeat_test },
     { "multipath_stream_af_break", multipath_stream_af_break_test },
     { "multipath_stream_af_backup_loss", multipath_stream_af_backup_loss_test },
+    { "multipath_stream_af_ready", multipath_stream_af_ready_test },
+    { "multipath_turns", multipath_turns_test },
     { "multipath_stream_af_promote", multipath_stream_af_promote_test },
     { "multipath_standup", multipath_standup_test },
     { "multipath_discovery", multipath_discovery_test },

@@ -1064,8 +1064,8 @@ picoquic_stream_head_t* picoquic_find_ready_stream_path(picoquic_cnx_t* cnx, pic
                     has_data = 0;
                 }
                 else if (path_x->path_is_backup && stream->affinity_path != path_x) {
-                    /* A backup path is only usable here because some stream has been
-                     * explicitly pinned to it (see picoquic_sort_available_paths /
+                    /* A backup path is only usable here because some stream or datagrams have
+                     * been explicitly pinned to it (see picoquic_sort_available_paths /
                      * picoquic_verify_path_available). Do not let unpinned streams
                      * piggyback on that packet just because there happens to be room --
                      * the whole point of "backup" is that ordinary traffic stays off it. */
@@ -1256,18 +1256,25 @@ uint8_t* picoquic_format_available_stream_frames(picoquic_cnx_t * cnx, picoquic_
     return bytes_next;
 }
 
+/* Datagrams that are not for a specific path can be sent on any path, except a backup path if there are other paths. */
+static int picoquic_is_any_path_datagram_allowed(picoquic_cnx_t* cnx, picoquic_path_t* path_x)
+{
+    return !(cnx->is_multipath_enabled && cnx->nb_paths > 1 && path_x->path_is_backup);
+}
+
 /* sending of datagrams */
 static uint8_t* picoquic_prepare_datagram_ready(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint8_t* bytes_next, uint8_t* bytes_max,
     int is_first_in_packet, int* more_data, int* is_pure_ack, int* datagram_tried_and_failed, int* datagram_sent, int* ret)
 {
     uint8_t* bytes0 = bytes_next;
+    int is_any_path_allowed = picoquic_is_any_path_datagram_allowed(cnx, path_x);
 
-    if (cnx->first_datagram != NULL) {
+    if (cnx->first_datagram != NULL && is_any_path_allowed) {
         bytes_next = picoquic_format_first_datagram_frame(cnx, bytes_next, bytes_max, is_first_in_packet, more_data, is_pure_ack);
         *more_data |= (cnx->first_datagram != NULL);
     }
     else {
-        while (cnx->is_datagram_ready || path_x->is_datagram_ready) {
+        while ((cnx->is_datagram_ready && is_any_path_allowed) || path_x->is_datagram_ready) {
             uint8_t* dg_start = bytes_next;
             bytes_next = picoquic_format_ready_datagram_frame(cnx, path_x, bytes_next, bytes_max,
                 more_data, is_pure_ack, ret);
@@ -1342,7 +1349,8 @@ uint8_t* picoquic_prepare_stream_and_datagrams(picoquic_cnx_t* cnx, picoquic_pat
         /* Find the highest priority level for which there is something to send, then
         * format the frames to send at that level. Repeat in a loop until the
         * packet is full or there is nothing more to send. */
-        uint64_t datagram_present = cnx->first_datagram != NULL || cnx->is_datagram_ready || path_x->is_datagram_ready;
+        uint64_t datagram_present = path_x->is_datagram_ready ||
+            ((cnx->first_datagram != NULL || cnx->is_datagram_ready) && picoquic_is_any_path_datagram_allowed(cnx, path_x));
         picoquic_stream_head_t* first_stream = picoquic_find_ready_stream_path(cnx,
             (cnx->is_multipath_enabled) ? path_x : NULL, 0);
         picoquic_packet_t* first_repeat = picoquic_first_data_repeat_packet(cnx, path_x);

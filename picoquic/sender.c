@@ -3684,6 +3684,8 @@ int picoquic_prepare_packet_ex(picoquic_cnx_t* cnx,
         picoquic_tuple_t* tuple = NULL;
         uint64_t initial_next_time;
         size_t coalesced_packet_size = 0;
+        int path_index = cnx->last_path_polled; /* Round robin index before the path selection */
+        int nb_paths_visited = 0;
 
         picoquic_handle_send_paths(cnx, current_time, &next_wake_time,
             &path_x, &tuple, p_addr_to, p_addr_from, if_index,
@@ -3798,6 +3800,24 @@ int picoquic_prepare_packet_ex(picoquic_cnx_t* cnx,
                     if (cnx->quic->dont_coalesce_init || tuple != path_x->first_tuple) {
                         break;
                     }
+                }
+            }
+
+            if (ret == 0 && *send_length == 0 && coalesced_packet_size == 0 &&
+                cnx->is_multipath_enabled && cnx->cnx_state == picoquic_state_ready) {
+                /* Nothing was sent on this path. Another path may have data to send, for example from a stream pinned to it. */
+                picoquic_path_t* next_path = picoquic_find_next_path_with_data(cnx, path_x, &path_index, &nb_paths_visited,
+                    current_time, &next_wake_time);
+                if (next_path != NULL) {
+                    path_x = next_path;
+                    tuple = path_x->first_tuple;
+                    picoquic_set_path_addresses_from_tuple(tuple, p_addr_to, p_addr_from, if_index);
+                    if (send_msg_size != NULL) {
+                        *send_msg_size = path_x->send_mtu;
+                    }
+                    /* Keep the earliest wake time of the paths already visited */
+                    initial_next_time = next_wake_time;
+                    continue;
                 }
             }
 
