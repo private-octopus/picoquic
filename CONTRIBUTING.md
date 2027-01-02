@@ -41,8 +41,8 @@ To report a vulnerability, see the [security policy](SECURITY.md).
 * Add new tests to the table in `picoquic_t/picoquic_t.c` or `picohttp_t/picohttp_t.c`, and to the Visual Studio
   unit tests in `UnitTest1/unittest1.cpp`.
 * Follow the style of the surrounding code. Indent with 4 spaces, not tabs. Keep comments short.
-* Avoid Gotos.
-* As much as possible avoid returning from the middle of a function as that could bypass cleanup functions and make maintenance harder.
-* No single instruction if branches, always use surrounding curly braces.
+* Do not use `goto`.
+* Avoid returning from the middle of a function as that could bypass cleanup functions and make maintenance harder.
+* Always use surrounding curly braces for if branches, even if single instruction.
 * Make sure that the code compiles without warnings on Windows, Linux and MacOS. The CI checks that, and all the
   tests must pass before we merge.
