@@ -4206,7 +4206,7 @@ int tls_retry_token_bad_rcid_test(void)
     return ret;
 }
 
-int tls_api_retry_test_one(int large_client_hello)
+int tls_api_retry_test_one(int large_client_hello, uint8_t server_cid_length)
 {
     uint64_t simulated_time = 0;
     const uint64_t target_time = 230000ull;
@@ -4219,7 +4219,12 @@ int tls_api_retry_test_one(int large_client_hello)
             test_ctx->cnx_client->test_large_chello = 1;
         }
         picoquic_set_qlog(test_ctx->qclient, ".");
-        ret = picoquic_start_client_cnx(test_ctx->cnx_client);
+        if (server_cid_length > 0) {
+            ret = picoquic_set_default_connection_id_length(test_ctx->qserver, server_cid_length);
+        }
+        if (ret == 0) {
+            ret = picoquic_start_client_cnx(test_ctx->cnx_client);
+        }
     }
 
 
@@ -4249,13 +4254,118 @@ int tls_api_retry_test_one(int large_client_hello)
 
 int tls_api_retry_test(void)
 {
-    return tls_api_retry_test_one(0);
+    return tls_api_retry_test_one(0, 0);
 }
 
 int tls_api_retry_large_test(void)
 {
-    return tls_api_retry_test_one(1);
+    return tls_api_retry_test_one(1, 0);
 }
+
+int tls_api_retry_short_cid_test(void)
+{
+    return tls_api_retry_test_one(0, 7);
+}
+
+/* The server only accepts an Initial packet with a connection ID shorter than
+ * 8 bytes if it carries a valid Retry token issued for that connection ID.
+ */
+typedef enum {
+    retry_short_cid_no_token = 0,
+    retry_short_cid_new_token,
+    retry_short_cid_other_cid,
+    retry_short_cid_valid
+} retry_short_cid_token_enum;
+
+static int retry_short_cid_token_test_one(retry_short_cid_token_enum token_case, int expect_accepted)
+{
+    int ret = 0;
+    uint64_t simulated_time = 0;
+    picoquic_test_tls_api_ctx_t* test_ctx = NULL;
+    picoquic_connection_id_t odcid = { { 1, 2, 3, 4, 5, 6, 7, 8 }, 8 };
+    picoquic_connection_id_t short_cid = { { 11, 12, 13, 14, 15, 16, 17 }, 7 };
+    picoquic_connection_id_t other_cid = { { 21, 22, 23, 24, 25, 26, 27 }, 7 };
+    uint8_t token[256];
+    size_t token_length = 0;
+    uint8_t packet[PICOQUIC_MAX_PACKET_SIZE];
+    size_t packet_length = 0;
+
+    ret = tls_api_init_ctx_ex(&test_ctx, 0, PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN,
+        &simulated_time, NULL, NULL, 0, 1, 0, &short_cid);
+
+    if (ret == 0 && token_case != retry_short_cid_no_token) {
+        /* Tokens from NEW_TOKEN frames do not contain the original connection ID */
+        ret = picoquic_prepare_retry_token(test_ctx->qserver, (struct sockaddr*)&test_ctx->client_addr, simulated_time,
+            (token_case == retry_short_cid_new_token) ? &picoquic_null_connection_id : &odcid,
+            (token_case == retry_short_cid_new_token) ? &picoquic_null_connection_id :
+            ((token_case == retry_short_cid_other_cid) ? &other_cid : &short_cid),
+            1, token, sizeof(token), &token_length);
+        if (ret == 0) {
+            test_ctx->cnx_client->retry_token = (uint8_t*)malloc(token_length);
+            if (test_ctx->cnx_client->retry_token == NULL) {
+                ret = -1;
+            }
+            else {
+                memcpy(test_ctx->cnx_client->retry_token, token, token_length);
+                test_ctx->cnx_client->retry_token_length = (uint16_t)token_length;
+            }
+        }
+    }
+
+    if (ret == 0) {
+        /* The packet number must be larger than the one in the token */
+        test_ctx->cnx_client->pkt_ctx[picoquic_packet_context_initial].send_sequence = 2;
+        ret = picoquic_start_client_cnx(test_ctx->cnx_client);
+    }
+
+    if (ret == 0) {
+        struct sockaddr_storage addr_to;
+        struct sockaddr_storage addr_from;
+
+        ret = picoquic_prepare_packet(test_ctx->cnx_client, simulated_time, packet, sizeof(packet), &packet_length,
+            &addr_to, &addr_from, NULL);
+        if (ret == 0 && packet_length == 0) {
+            ret = -1;
+        }
+    }
+
+    if (ret == 0) {
+        /* The server drops rejected packets silently, and does not create a connection */
+        ret = picoquic_incoming_packet(test_ctx->qserver, packet, packet_length, (struct sockaddr*)&test_ctx->client_addr,
+            (struct sockaddr*)&test_ctx->server_addr, 0, 0, simulated_time);
+        if (ret == 0 && (test_ctx->qserver->cnx_list != NULL) != expect_accepted) {
+            DBG_PRINTF("Short CID, token case %d: expected %s", (int)token_case,
+                (expect_accepted) ? "accepted" : "rejected");
+            ret = -1;
+        }
+    }
+
+    if (test_ctx != NULL) {
+        tls_api_delete_ctx(test_ctx);
+        test_ctx = NULL;
+    }
+
+    return ret;
+}
+
+int tls_api_retry_short_cid_token_test(void)
+{
+    int ret = retry_short_cid_token_test_one(retry_short_cid_no_token, 0);
+
+    if (ret == 0) {
+        ret = retry_short_cid_token_test_one(retry_short_cid_new_token, 0);
+    }
+    if (ret == 0) {
+        ret = retry_short_cid_token_test_one(retry_short_cid_other_cid, 0);
+    }
+    if (ret == 0) {
+        /* Verify that the other cases were not rejected for another reason */
+        ret = retry_short_cid_token_test_one(retry_short_cid_valid, 1);
+    }
+
+    return ret;
+}
+
 /*
 * verify that a connection is correctly established
 * if the client does not initially provide a key share

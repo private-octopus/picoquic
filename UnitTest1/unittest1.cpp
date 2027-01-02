@@ -1671,6 +1671,20 @@ namespace UnitTest1
             Assert::AreEqual(ret, 0);
         }
 
+        TEST_METHOD(retry_short_cid)
+        {
+            int ret = tls_api_retry_short_cid_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
+        TEST_METHOD(retry_short_cid_token)
+        {
+            int ret = tls_api_retry_short_cid_token_test();
+
+            Assert::AreEqual(ret, 0);
+        }
+
         TEST_METHOD(retry_token)
         {
             int ret = tls_retry_token_test();
