@@ -192,6 +192,106 @@ When the affinity is set, picoquic will wait until the path is ready
 to send queued data for that stream, or to issue the callback
 `picoquic_callback_prepare_to_send` for that stream.
 
+### Choosing paths for streams
+
+Pinning is most useful when the application opens many streams, for example
+one stream per request or per message. By default, picoquic spreads each
+stream over all paths that are not backup paths, but the application can
+choose a path for each new stream and keep that stream's data on a single
+path.
+
+The path created during connection setup has the unique path ID 0, and
+picoquic does not raise `picoquic_callback_path_available` for it at that
+time. The application adds path 0 to its list itself, and learns the other
+paths from the path callbacks, which it enables with
+`picoquic_enable_path_callbacks`, or with
+`picoquic_enable_path_callbacks_default` for all new connections. Picoquic
+does not raise path callbacks for events that happen before the application
+enables these callbacks. In these callbacks, the `stream_id` argument carries
+the unique path ID. Picoquic will raise `picoquic_callback_path_available`
+each time an address of a path passes validation: for a new path, for a
+suspended path that is available again, and for a new address after NAT
+rebinding or migration. The callback can come for path 0, and again for a path
+that the application already knows. The application adds the path to its list
+on `picoquic_callback_path_available` if the path is not there yet, and drops
+the path on `picoquic_callback_path_suspended` or
+`picoquic_callback_path_deleted`. The application reads the state of a path
+with the API `picoquic_get_path_quality`:
+~~~
+int picoquic_get_path_quality(picoquic_cnx_t* cnx, uint64_t unique_path_id,
+    picoquic_path_quality_t* quality);
+~~~
+The fields `rtt`, `rtt_min`, `cwin`, `bytes_in_transit` and `pacing_rate` of
+`picoquic_path_quality_t` are the most useful to choose a path. The
+application can also subscribe to the callback
+`picoquic_callback_path_quality_changed`, which will tell it when the RTT or
+data rate of a path changes beyond a threshold:
+~~~
+int picoquic_subscribe_to_quality_update_per_path(picoquic_cnx_t* cnx,
+    uint64_t unique_path_id, uint64_t pacing_rate_delta, uint64_t rtt_delta);
+void picoquic_subscribe_to_quality_update(picoquic_cnx_t* cnx,
+    uint64_t pacing_rate_delta, uint64_t rtt_delta);
+~~~
+The callback carries no values and does not report changes of `cwin` or
+`bytes_in_transit`, which change with each packet, so the application still
+calls `picoquic_get_path_quality` when it chooses a path.
+
+Two simple policies are:
+
+- lowest RTT with room: choose the path with the smallest `rtt` among the
+  paths that still have room in their congestion window
+  (`bytes_in_transit < cwin`). This policy suits short streams that
+  are sensitive to delay.
+
+- earliest estimated completion: estimate when the stream would be
+  delivered on each path, for example in microseconds as
+  `rtt / 2 + (bytes_in_transit + stream_size) * 1000000 / rate`. Here,
+  `rtt` is in microseconds, `stream_size` in bytes, and `rate` in bytes
+  per second. The `rate` is `pacing_rate`, but `pacing_rate` is 0 until
+  picoquic computes a rate for the path. In that case, check that `rtt` is
+  not 0, and estimate the rate as `cwin * 1000000 / rtt`. Then choose the
+  path with the earliest estimate. A path with a higher RTT and a lower rate
+  than another path gets the stream only when that other path has enough
+  data in flight.
+
+The API `picoquic_set_stream_path_affinity` only works on a stream and a path
+that already exist, and returns -1 otherwise. The application can create the
+stream with `picoquic_set_app_stream_ctx`, set the affinity, and only then
+mark the stream active or queue data, so picoquic will send no data before the
+application sets the affinity. If the application uses a stream context, it
+passes the same context again when it queues data with
+`picoquic_add_to_stream_with_ctx`, or when it marks the stream active with
+`picoquic_mark_active_stream`. The API `picoquic_add_to_stream` sets the
+stream context to NULL, and `picoquic_mark_active_stream_v2` leaves it
+unchanged. If no path has room, the application can leave the stream without
+affinity, and picoquic will send it on any path that is not a backup path. The
+application should not pin streams to a path that it marked as backup with
+`picoquic_set_path_status`, because picoquic will send a pinned stream on its
+path even if that path is a backup path.
+
+The application remains in charge after the choice. If picoquic deletes the
+affinity path, it will also clear the affinity and send the stream data on any
+path that is not a backup path. Picoquic will raise
+`picoquic_callback_path_suspended` only when it starts to validate a validated
+path again. Timeouts and path demotion do not raise it yet. If the path is
+suspended, sending new data on the stream will wait until the path is
+available again or until picoquic deletes the path.
+
+If the quality of the path degrades, for example with a growing `lost` or
+`timer_losses` count, the stream stays on that path. It will wait while
+timeouts stop picoquic from sending new data on the path, but lost data will
+not wait. If the path is in timeout or no longer usable, picoquic will send
+the lost data again on any path that is not a backup path. When the path is
+suspended or degraded, the application can move the stream by calling
+`picoquic_set_stream_path_affinity` with another path ID, or clear the
+affinity with the path ID `UINT64_MAX`.
+
+A stream with an affinity uses a single path, and a large transfer on that
+stream will not use the capacity of the other paths, so the application should
+leave such a stream without affinity. The application chooses the path per
+stream, not per packet, and picoquic will not move a stream to a better path
+by itself.
+
 ## Receiving stream data
 
 When stream data are received, the contents are queued temporarily until
