@@ -1404,6 +1404,16 @@ void picoquic_ignore_incoming_handshake(
 }
 
 /*
+ * RFC 9000 section 8.1: receiving a connection ID chosen by the server only
+ * validates the client's address if that ID has at least 64 bits of entropy.
+ * If a callback sets the ID, we can't tell how much of it is random.
+ */
+static int picoquic_is_cnxid_validating_address(picoquic_cnx_t* cnx, const picoquic_connection_id_t* cnxid)
+{
+    return cnxid->id_len >= PICOQUIC_VALIDATING_CID_LENGTH && cnx->quic->cnx_id_callback_fn == NULL;
+}
+
+/*
  * Processing of an incoming client initial packet,
  * on an unknown connection context.
  */
@@ -1423,7 +1433,7 @@ int picoquic_incoming_client_initial(
     int ret = 0;
 
     if (ret == 0) {
-        if ((*pcnx)->path[0]->first_tuple->p_local_cnxid->cnx_id.id_len > 0 &&
+        if (picoquic_is_cnxid_validating_address(*pcnx, &(*pcnx)->path[0]->first_tuple->p_local_cnxid->cnx_id) &&
             picoquic_compare_connection_id(&ph->dest_cnx_id, &(*pcnx)->path[0]->first_tuple->p_local_cnxid->cnx_id) == 0) {
             (*pcnx)->initial_validated = 1;
         }

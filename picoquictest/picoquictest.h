@@ -506,6 +506,7 @@ int stream_state_local_reuse_test(void);
 int add_to_stream_fin_only_wakes_cnx_test(void);
 int initial_pto_test(void);
 int initial_pto_srv_test(void);
+int initial_cid_entropy_test(void);
 int ready_to_send_test(void);
 int ready_to_skip_test(void);
 int ready_to_zero_test(void);

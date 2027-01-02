@@ -655,6 +655,7 @@ static const picoquic_test_def_t test_table[] = {
     { "add_to_stream_fin_only_wakes_cnx", add_to_stream_fin_only_wakes_cnx_test },
     { "initial_pto", initial_pto_test },
     { "initial_pto_srv", initial_pto_srv_test },
+    { "initial_cid_entropy", initial_cid_entropy_test },
     { "ready_to_send", ready_to_send_test },
     { "ready_to_skip", ready_to_skip_test },
     { "ready_to_zfin", ready_to_zfin_test },

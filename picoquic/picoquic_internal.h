@@ -40,6 +40,7 @@ extern "C" {
 #define PICOQUIC_GSO_BATCH_MAX 65507 /* Largest UDP payload over IPv4. Linux refuses larger GSO batches. */
 #define PICOQUIC_CHALLENGE_RESERVE 64 /* amplification budget kept for each challenge repeat */
 #define PICOQUIC_ENFORCED_INITIAL_CID_LENGTH 8
+#define PICOQUIC_VALIDATING_CID_LENGTH 8 /* 64 bits of entropy, RFC 9000 section 8.1 */
 #define PICOQUIC_PRACTICAL_MAX_MTU 1440
 #define PICOQUIC_MIN_STREAM_DATA_FRAGMENT 512
 #define PICOQUIC_RETRY_SECRET_SIZE 64
